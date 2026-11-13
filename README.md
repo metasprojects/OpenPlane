@@ -27,8 +27,8 @@ OpenPlane is a free, open-source app for Nuclear Option planes. It does three th
   release lists the SHA-256 of its files in `SHA256SUMS.txt`, so you can check your download.
 - **Starter planes without the app:** `OpenPlane-starter-planes.zip` holds the four starter planes; unzip it into the
   game's planes folder (below).
-- **The mod only (NOMM, Steam Deck, servers):** with NOMM, install OpenPlane from its list once OpenPlane is in its
-  registry (NOMNOM); NOMM adds Blueprinter too and uses `OpenPlane-nomm.zip` by itself. By hand: unzip
+- **The mod only (NOMM, Steam Deck, servers):** with NOMM, install OpenPlane from its list (it is in the NOMNOM
+  registry); NOMM adds Blueprinter too and uses `OpenPlane-nomm.zip` by itself. By hand: unzip
   `OpenPlane-mod.zip` into the Nuclear Option folder (the one with `NuclearOption.exe`) and install
   [Blueprinter](https://github.com/nikkorap/NOBlueprinter-Releases) 2.1.1 or newer. Use one or the other: the OpenPlane
   app sees a copy NOMM installed and leaves it to NOMM.
@@ -54,7 +54,7 @@ OpenPlane is a free, open-source app for Nuclear Option planes. It does three th
    Settings). Tick several planes on the Share screen to send them as one **plane pack** (a `.zip`). Importing a plane
    you already have changes nothing; a plane pack also updates older versions of the same planes (the old ones go to
    "Deleted planes"). Liveries and missions for OpenPlane planes can go on the Steam Workshop through Nuclear Option's
-   own uploader, tagged "Mod Required". Uploading plane files themselves to the Workshop will come once the game's
+   own uploader, tagged "Mod Required" (Shockfront said that's fine). Uploading plane files themselves to the Workshop will come once the game's
    developers agree.
 
 Nuclear Option loads planes when it starts: after saving or importing a plane, restart the game to fly it.

@@ -72,7 +72,7 @@ namespace OpenPlane.Core.Builder
         /// are pictures beyond the reading limits (<see cref="OplanePackage.Limits"/>), so the file always reopens whole.
         /// </summary>
         public static void Write(string path, PlaneSpec spec, GeneratedPlane plane, ImportReport? report = null, byte[]? thumbnailPng = null,
-            IDictionary<string, byte[]>? referenceImages = null)
+            IDictionary<string, byte[]>? referenceImages = null, IDictionary<string, byte[]>? decalImages = null)
         {
             var baked = Bake(spec, plane);
             baked.Id = plane.Design.Id;
@@ -92,7 +92,7 @@ namespace OpenPlane.Core.Builder
             var temp = full + ".saving";
             try
             {
-                OplanePackage.Write(temp, plane.Design, plane.Meshes, report, thumbnailPng);
+                OplanePackage.Write(temp, plane.Design, plane.Meshes, report, thumbnailPng, decalImages);
                 using (var zip = ZipFile.Open(temp, ZipArchiveMode.Update))
                 {
                     WriteBytes(zip, SpecEntry, new UTF8Encoding(false).GetBytes(OplanePackage.ToJson(baked)), CompressionLevel.Optimal);

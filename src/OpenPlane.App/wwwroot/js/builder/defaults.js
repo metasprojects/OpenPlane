@@ -119,6 +119,7 @@ export const INSTRUMENT_KINDS = {
   hud: { label: 'Head-up display', name: 'Head-up display', size: 0.14 },
   mirror: { label: 'Mirror', name: 'Mirror', size: 0.16 },
   lever: { label: 'Lever', name: 'Lever', size: 0.12 },
+  warning: { label: 'Warning light', name: 'Master caution', size: 0.03, reads: 'master' },
 };
 
 /**
@@ -186,5 +187,48 @@ export function reference(analysis, image, view, aspect) {
   return {
     id: newId('ref'), name: (view === 'side' ? 'Side' : view === 'front' ? 'Front' : 'Top') + ' reference', image, view,
     center: view === 'side' ? [round(mid), 0] : view === 'front' ? [0, 0] : [0, round(mid)], width_m: round(width), rotation_deg: 0, opacity: 0.5, visible: true, locked: false,
+  };
+}
+
+// ---------------------------------------------------------------- helicopters
+
+/** A turboshaft: power for the rotors, behind the cockpit on top of the body. */
+export function turboshaft(analysis) {
+  const L = layout(analysis);
+  return {
+    id: newId('eng'), name: 'Turboshaft', type: 'shaft', source_type: null, title: null, position: [0, round(L.top + 0.2), round(L.cgZ - 0.6)], mirror: false,
+    variant: 'turboshaft', sizing: 'thrust', turbine_temp_k: 1400, afterburner: false, thrust_kn: 0, afterburner_kn: 0, diameter_m: 0.5, power_kw: 1000, prop_diameter_m: 0, estimated: false,
+  };
+}
+
+/** A main rotor over the balance point, sized to the body (radius about half its length). */
+export function mainRotor(analysis, extra = {}) {
+  const L = layout(analysis);
+  const R = Math.max(4, Math.min(10, round(L.length * 0.52)));
+  return {
+    id: newId('rotor'), name: 'Main rotor', role: 'main', position: [0, round(L.top + 0.6), round(L.cgZ)], tilt_deg: 3, push_left: false,
+    radius_m: R, blades: 4, chord_m: round(Math.max(0.25, R * 0.065)), rpm: Math.round(215 / R * 60 / (2 * Math.PI)), direction: 'ccw',
+    collective_max_deg: 14, cyclic_deg: 10, material: null, ...extra,
+  };
+}
+
+/** A tail rotor (or ducted fan, or NOTAR tail) at the end of the body. */
+export function tailRotor(analysis, role = 'tail') {
+  const L = layout(analysis);
+  const R = role === 'fan' ? 0.8 : role === 'notar' ? 0.4 : Math.max(0.6, round(L.length * 0.1));
+  return {
+    id: newId('rotor'), name: role === 'fan' ? 'Ducted fan' : role === 'notar' ? 'NOTAR tail' : 'Tail rotor', role,
+    position: [role === 'tail' ? 0.3 : 0, round((L.top + L.bottom) / 2 + 0.6), round(L.tail + 0.3)], tilt_deg: 0, push_left: false,
+    radius_m: R, blades: role === 'fan' ? 10 : 4, chord_m: role === 'fan' ? 0.12 : round(Math.max(0.1, R * 0.17)),
+    rpm: Math.round(210 / R * 60 / (2 * Math.PI)), direction: 'ccw', collective_max_deg: 14, cyclic_deg: 10, material: null,
+  };
+}
+
+/** Skids under the body (left and right as a mirrored pair). */
+export function skid(analysis) {
+  const L = layout(analysis);
+  return {
+    id: newId('gear'), name: 'Skids', kind: 'skid', position: [0.95, round(L.bottom + 0.4), round(L.cgZ)], mirror: true,
+    strut_length: 0.45, wheel_radius: 0.05, travel: 0.05, skid_length_m: Math.max(2, round(L.length * 0.3)), steerable: false, brakes: false, retractable: false,
   };
 }

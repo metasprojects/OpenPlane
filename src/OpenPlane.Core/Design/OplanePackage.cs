@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -80,7 +81,8 @@ namespace OpenPlane.Core.Design
         /// Writes the plane atomically: the file at <paramref name="path"/> is either the complete new plane or untouched.
         /// Refuses designs with numbers that aren't finite, or meshes that point at missing corners.
         /// </summary>
-        public static void Write(string path, AircraftDesign design, IList<MeshData> meshes, ImportReport? report = null, byte[]? thumbnailPng = null)
+        public static void Write(string path, AircraftDesign design, IList<MeshData> meshes, ImportReport? report = null, byte[]? thumbnailPng = null,
+                                 IDictionary<string, byte[]>? decalImages = null)
         {
             DesignValidator.Check(design, meshes);
             var full = Path.GetFullPath(path);
@@ -99,6 +101,13 @@ namespace OpenPlane.Core.Design
                     {
                         var e = zip.CreateEntry(ThumbnailEntry, CompressionLevel.NoCompression);
                         using (var s = e.Open()) s.Write(thumbnailPng, 0, thumbnailPng.Length);
+                    }
+                    // The pictures the decals use (each once); a decal whose picture isn't given is written without it.
+                    foreach (var name in (design.Decals ?? new List<DecalDef>()).Select(x => x.Image).Distinct())
+                    {
+                        if (decalImages == null || !decalImages.TryGetValue(name, out var bytes) || bytes == null || Decals.Kind(bytes) == null || bytes.LongLength > Decals.MaxImageBytes) continue;
+                        var e = zip.CreateEntry(Decals.Folder + name, CompressionLevel.NoCompression);
+                        using (var s = e.Open()) s.Write(bytes, 0, bytes.Length);
                     }
                 }
                 ReplaceFile(temp, full);
@@ -120,6 +129,8 @@ namespace OpenPlane.Core.Design
         {
             public Contents(AircraftDesign design, List<MeshData> meshes, ImportReport? report, byte[]? thumbnail, string contentHash = "")
             { Design = design; Meshes = meshes; Report = report; Thumbnail = thumbnail; ContentHash = contentHash; }
+            /// <summary>The decals' pictures, by name (only those the design uses, PNG or JPEG, within the limits).</summary>
+            public Dictionary<string, byte[]> DecalImages { get; } = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             public AircraftDesign Design { get; }
             public List<MeshData> Meshes { get; }
             public ImportReport? Report { get; }
@@ -194,7 +205,19 @@ namespace OpenPlane.Core.Design
                     try { thumb = ReadBytes(t, Limits.MaxThumbnailBytes); }
                     catch (InvalidDataException) { thumb = null; }
                 }
-                return new Contents(design, meshes, report, thumb, HashContent(designBytes, meshesBytes));
+                var contents = new Contents(design, meshes, report, thumb, HashContent(designBytes, meshesBytes));
+                foreach (var name in (design.Decals ?? new List<DecalDef>()).Select(x => x.Image).Distinct())
+                {
+                    var de = zip.GetEntry(Decals.Folder + name);
+                    if (de == null) continue;
+                    try
+                    {
+                        var bytes = ReadBytes(de, Decals.MaxImageBytes);
+                        if (Decals.Kind(bytes) != null) contents.DecalImages[name] = bytes;
+                    }
+                    catch (InvalidDataException) { } // a picture too big or damaged: the decal is left out
+                }
+                return contents;
             }
         }
 

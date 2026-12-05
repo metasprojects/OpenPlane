@@ -3,6 +3,7 @@ import { api, getStatus } from '../api.js';
 import { html, esc, modal, showError, toast, pickFolder, copyText, openLink, confirmDialog } from '../ui.js';
 import { icon } from '../icons.js';
 import { applyTheme, refreshHeader } from '../app.js';
+import { COMMANDS, FIXED, loadKeys, saveKeys, customKeys, keysFor, keyParts, commandFor, comboOf, withKey, withDefault, labelOf } from '../builder/keymap.js';
 
 export async function render(main, args, query) {
   const page = html(`<div class="page">
@@ -11,23 +12,146 @@ export async function render(main, args, query) {
       <section class="card pad" id="paths-card" aria-labelledby="paths-h"><div class="section-title"><h2 id="paths-h">Game and folders</h2></div><div id="paths"></div></section>
       <section class="card pad" aria-labelledby="mod-h"><div class="section-title"><h2 id="mod-h">OpenPlane mod</h2></div><div id="mod"></div></section>
       <section class="card pad" id="multiplayer" aria-labelledby="mp-h"><div class="section-title"><h2 id="mp-h">Multiplayer: games you host</h2></div><div id="mp"></div></section>
+      <section class="card pad" id="own-airframe" aria-labelledby="oa-h"><div class="section-title"><h2 id="oa-h">Experimental: own airframe</h2></div><div id="oa"></div></section>
       <section class="card pad" aria-labelledby="deck-h"><div class="section-title"><h2 id="deck-h">Steam Deck and Linux</h2></div><div id="deck"></div></section>
       <section class="card pad" aria-labelledby="you-h"><div class="section-title"><h2 id="you-h">You and appearance</h2></div><div id="you"></div></section>
+      <section class="card pad" id="keys-card" aria-labelledby="keys-h"><div class="section-title"><h2 id="keys-h">Builder keys</h2></div><div id="keys"></div></section>
       <section class="card pad" id="help" aria-labelledby="help-h"><div class="section-title"><h2 id="help-h">Help and problems</h2></div><div id="help-body"></div></section>
       <section class="card pad" aria-labelledby="about-h"><div class="section-title"><h2 id="about-h">About OpenPlane</h2></div><div id="about"></div></section>
     </div>
   </div>`);
   main.append(page);
   const ctx = { page };
-  await Promise.all([drawPaths(ctx), drawMod(ctx), drawMultiplayer(ctx)]);
+  await Promise.all([drawPaths(ctx), drawMod(ctx), drawMultiplayer(ctx), drawOwnAirframe(ctx)]);
   drawDeck(ctx);
   await drawYou(ctx);
+  await drawKeys(ctx);
   drawHelp(ctx);
   drawAbout(ctx);
   if (query.get('focus') === 'game') page.querySelector('#game-dir')?.focus();
   if (query.get('focus') === 'mod') page.querySelector('#mod')?.scrollIntoView();
+  if (query.get('section') === 'keys') page.querySelector('#keys-card')?.scrollIntoView({ block: 'start' });
   if (query.get('section') === 'multiplayer') page.querySelector('#multiplayer')?.scrollIntoView({ block: 'start' });
   return { title: 'Settings' };
+}
+
+// ---------------------------------------------------------------- own airframe (the mod's [Experimental] OwnAirframe)
+
+async function drawOwnAirframe(ctx) {
+  const host = ctx.page.querySelector('#oa');
+  let r, planes = [];
+  try {
+    [r, planes] = await Promise.all([api.get('/api/own-airframe'), api.get('/api/planes').then(d => d.planes.filter(p => !p.error)).catch(() => [])]);
+  } catch (e) { host.innerHTML = `<div class="notice bad">${icon('warn')}<div>${esc(e.message)}</div></div>`; return; }
+  // A plane is picked by its plane id; anything else in the setting (part of a name, written by hand) is kept as it is.
+  const keyOf = p => p.design_id || p.name;
+  const known = new Set(planes.map(p => keyOf(p).toLowerCase()));
+  const extra = (r.planes || []).filter(x => !known.has(x.toLowerCase()));
+  const chosen = new Set((r.planes || []).map(x => x.toLowerCase()));
+  const off = !r.available;
+  const el = html(`<div style="display:flex;flex-direction:column;gap:12px">
+      <p class="muted">A preview of OpenPlane 0.2. A plane on its own airframe flies on its own wings, tail, control surfaces, landing
+         gear and fuel tanks, and is hit where its own parts are, instead of riding on the stock plane's. It is still being
+         tested: single player is best for now. Planes on their own airframe only join lobbies where everyone has the same setting.</p>
+      ${r.available ? '' : `<div class="notice warn">${icon('warn')}<div>${esc(r.note || 'Install the OpenPlane mod first.')}</div></div>`}
+      <div role="radiogroup" aria-label="Which planes fly on their own airframe" style="display:flex;flex-direction:column;gap:6px">
+        <label class="check"><input type="radio" name="oa-mode" value="off" ${r.mode === 'off' ? 'checked' : ''} ${off ? 'disabled' : ''}><span>Off: every plane rides on its stock plane (as in 0.1)</span></label>
+        <label class="check"><input type="radio" name="oa-mode" value="all" ${r.mode === 'all' ? 'checked' : ''} ${off ? 'disabled' : ''}><span>Every OpenPlane plane</span></label>
+        <label class="check"><input type="radio" name="oa-mode" value="some" ${r.mode === 'some' ? 'checked' : ''} ${off ? 'disabled' : ''}><span>Only the planes I pick</span></label>
+      </div>
+      <div id="oa-planes" style="display:flex;flex-direction:column;gap:4px;padding-left:24px" ${r.mode === 'some' ? '' : 'hidden'}>
+        ${planes.length || extra.length ? '' : '<span class="muted small">No planes yet.</span>'}
+        ${planes.map(p => `<label class="check"><input type="checkbox" value="${esc(keyOf(p))}" ${chosen.has(keyOf(p).toLowerCase()) ? 'checked' : ''} ${off ? 'disabled' : ''}><span>${esc(p.name)}</span></label>`).join('')}
+        ${extra.map(x => `<label class="check"><input type="checkbox" value="${esc(x)}" checked ${off ? 'disabled' : ''}><span>Planes with "${esc(x)}" in their name</span></label>`).join('')}
+      </div>
+      <div class="btn-row"><button type="button" class="btn primary" id="oa-save" disabled>Save</button><span class="muted small" id="oa-msg"></span></div>
+    </div>`);
+  host.replaceChildren(el);
+  const save = el.querySelector('#oa-save');
+  const mode = () => el.querySelector('input[name=oa-mode]:checked')?.value || 'off';
+  el.querySelectorAll('input').forEach(i => i.addEventListener('change', () => {
+    el.querySelector('#oa-planes').hidden = mode() !== 'some';
+    save.disabled = off;
+    el.querySelector('#oa-msg').textContent = '';
+  }));
+  save.onclick = async () => {
+    try {
+      save.disabled = true;
+      const picked = [...el.querySelectorAll('#oa-planes input:checked')].map(i => i.value);
+      if (mode() === 'some' && !picked.length) { toast('Pick at least one plane, or choose Off.', { kind: 'bad' }); save.disabled = false; return; }
+      r = await api.put('/api/own-airframe', { mode: mode(), planes: picked });
+      el.querySelector('#oa-msg').textContent = r.note || 'Saved.';
+    } catch (e) { save.disabled = false; showError(e); }
+  };
+}
+
+// ---------------------------------------------------------------- builder keys
+
+async function drawKeys(ctx) {
+  const host = ctx.page.querySelector('#keys');
+  await loadKeys();
+  let map = customKeys();
+  const kbd = combo => keyParts(combo).map(p => `<kbd>${esc(p)}</kbd>`).join('+');
+  const draw = (note = '') => {
+    const groups = new Map();
+    for (const c of COMMANDS) { if (!groups.has(c.group)) groups.set(c.group, []); groups.get(c.group).push(c); }
+    const el = html(`<div style="display:flex;flex-direction:column;gap:12px">
+      <p class="muted">The builder starts with Blender's keys. To change one, click it and press the new key (with Ctrl, Alt or Shift
+         if you like). No number pad? Give the views other keys here. Esc, Ctrl+S, the number pad's 8, 2, 4 and 6, and the keys
+         used while moving something (X, Y, Z, numbers, Enter) always stay the same.</p>
+      <div class="keys-list">${[...groups].map(([g, list]) => `<div class="keys-group"><h3>${esc(g)}</h3>${list.map(c => {
+        const ks = keysFor(c.id, map);
+        return `<div class="keys-row"><span class="keys-label">${esc(c.label)}</span>
+          <button type="button" class="btn small keys-btn" data-change="${c.id}" aria-label="${esc(c.label)}: ${esc(ks.join(' or ') || 'no key')}. Click to change.">${ks.length ? ks.map(kbd).join(' <span class="faint">or</span> ') : '<span class="faint">No key</span>'}</button>
+          ${c.id in map ? `<button type="button" class="btn small ghost" data-reset="${c.id}" title="Back to ${esc(labelOf(c.id))}'s Blender key">Default</button>` : ''}</div>`;
+      }).join('')}</div>`).join('')}</div>
+      <div class="btn-row"><button type="button" class="btn" id="keys-reset" ${Object.keys(map).length ? '' : 'disabled'}>Reset all to Blender's keys</button><span class="muted small" id="keys-msg">${esc(note)}</span></div>
+    </div>`);
+    host.replaceChildren(el);
+    el.querySelectorAll('[data-change]').forEach(b => b.onclick = () => change(b.dataset.change));
+    el.querySelectorAll('[data-reset]').forEach(b => b.onclick = () => apply(withDefault(map, b.dataset.reset)));
+    el.querySelector('#keys-reset').onclick = () => apply({ map: {}, takenFrom: [] });
+  };
+  const apply = async ({ map: next, takenFrom }) => {
+    try {
+      map = await saveKeys(next);
+      draw(takenFrom.length ? `Saved. ${takenFrom.map(labelOf).join(', ')} no longer ${takenFrom.length > 1 ? 'have' : 'has'} that key.` : 'Saved.');
+    } catch (e) { showError(e); }
+  };
+  const change = async id => {
+    const combo = await captureKey(labelOf(id));
+    if (!combo) return;
+    if (FIXED.has(combo)) { toast(`${combo} always does the same thing in the builder, so it can't be given to ${labelOf(id)}. Pick another key.`, { kind: 'bad' }); return; }
+    const other = commandFor(combo, map);
+    if (other === id) return;
+    if (other && !await confirmDialog({
+      title: `${combo} is already used for ${labelOf(other)}`,
+      body: `Use <kbd>${esc(combo)}</kbd> for ${esc(labelOf(id))} instead? ${esc(labelOf(other))} loses it.`,
+      confirm: `Use it for ${labelOf(id)}`, cancel: 'Keep it as it is',
+    })) return;
+    apply(withKey(map, id, combo));
+  };
+  draw();
+}
+
+/** Waits for one key press (with its modifiers): resolves with its text ("Ctrl+Shift+A"), or null for Esc or Cancel. */
+function captureKey(label) {
+  let onKey;
+  return modal(close => {
+    // Added before the dialog's own key handler, so Tab and Enter are keys here too; Esc still closes the dialog.
+    onKey = e => {
+      if (e.key === 'Escape') return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      const combo = comboOf(e);
+      if (combo) close(combo);
+    };
+    document.addEventListener('keydown', onKey, true);
+    const el = html(`<div style="display:contents"><h2 tabindex="-1" autofocus style="outline:none">New key for ${esc(label)}</h2>
+      <p class="muted">Press the key now, with Ctrl, Alt or Shift if you like. Esc cancels.</p>
+      <div class="btn-row"><button type="button" class="btn">Cancel</button></div></div>`);
+    el.querySelector('.btn').onclick = () => close(null);
+    return el;
+  }, { label: `New key for ${label}` }).then(v => { document.removeEventListener('keydown', onKey, true); return v || null; });
 }
 
 // ---------------------------------------------------------------- multiplayer (the mod's [Multiplayer] settings)

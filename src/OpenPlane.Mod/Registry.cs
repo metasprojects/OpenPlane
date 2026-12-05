@@ -67,6 +67,7 @@ namespace OpenPlane.Mod
             public List<MeshData>? Meshes;
             public string Source = "";
             public string ContentHash = "";
+            public Dictionary<string, byte[]>? DecalImages;
         }
 
         public static void RegisterAll()
@@ -111,7 +112,7 @@ namespace OpenPlane.Mod
                                               "Give one of them a new id in the OpenPlane app (Duplicate or Save as makes a copy with its own id).");
                         continue;
                     }
-                    var p = new Pending { Key = key, Design = c.Design, Meshes = c.Meshes, Source = file, ContentHash = c.ContentHash };
+                    var p = new Pending { Key = key, Design = c.Design, Meshes = c.Meshes, Source = file, ContentHash = c.ContentHash, DecalImages = c.DecalImages };
                     byKey[key] = p;
                     pending.Add(p);
                 }
@@ -136,8 +137,24 @@ namespace OpenPlane.Mod
                 var report = PlaneReports.For(Path.GetFileName(p.Source), p.Key, p.Design?.Name ?? "OpenPlane Test");
                 try
                 {
+                    // Helicopters can be designed in the builder before the mod can fly them: leave them out, clearly.
+                    if (p.Design != null && p.Design.IsHelicopter() && !Plugin.Helicopters.Value)
+                    {
+                        Plugin.Log.LogInfo($"{p.Key}: a helicopter; this version of the mod builds planes only, so it was left out.");
+                        report.Skipped = "It's a helicopter. This version of the OpenPlane mod flies planes only; helicopters come in a later update.";
+                        continue;
+                    }
                     var donorKey = p.Design?.Donor ?? Plugin.CloneTestDonor.Value;
                     donor = FindDonor(donorKey);
+                    // A helicopter only on a stock helicopter (FindDonor falls back to a plane).
+                    if (donor != null && p.Design != null && p.Design.IsHelicopter() != PlaneBuilder.IsHelicopterDonor(donor))
+                    {
+                        Plugin.Log.LogWarning($"{p.Key}: built on {donor.jsonKey}, which is {(p.Design.IsHelicopter() ? "not a helicopter" : "a helicopter")}; skipped.");
+                        report.Skipped = p.Design.IsHelicopter()
+                            ? $"It's a helicopter, and \"{donorKey}\" isn't a stock helicopter in this version of the game. Pick the SAH-46 Chicane or the UH-80 Ibis in OpenPlane."
+                            : $"It's a plane built on a stock helicopter (\"{donorKey}\"). Pick a stock plane in OpenPlane.";
+                        continue;
+                    }
                     if (donor == null)
                     {
                         Plugin.Log.LogWarning($"{p.Key}: no stock plane to build on; skipped.");
@@ -147,7 +164,7 @@ namespace OpenPlane.Mod
 
                     string name = p.Design?.Name ?? "OpenPlane Test";
                     def = CloneDefinition(donor, p.Key, name, taken, out hash);
-                    if (p.Design != null) PlaneBuilder.Apply(def, donor, p.Design, p.Meshes ?? new List<MeshData>(), report);
+                    if (p.Design != null) PlaneBuilder.Apply(def, donor, p.Design, p.Meshes ?? new List<MeshData>(), report, p.DecalImages);
                     AddToEncyclopedia(enc, def);
                     added = true;
                     Planes.Add(new RegisteredPlane(p.Key, def, donor, p.Design, p.ContentHash, hash));
@@ -326,7 +343,9 @@ namespace OpenPlane.Mod
         /// </summary>
         private static string MakeSignature(IEnumerable<RegisteredPlane> planes)
         {
-            var items = planes.Select(p => p.Key + ":" + p.ContentHash + ":" + p.PrefabHash.ToString(CultureInfo.InvariantCulture))
+            // A plane flying on its own airframe (0.2 preview) is a different plane in the game from the same file on a stock one.
+            var items = planes.Select(p => p.Key + ":" + p.ContentHash + ":" + p.PrefabHash.ToString(CultureInfo.InvariantCulture)
+                                           + (PlaneBuilder.OwnAirframe.Contains(p.Definition) ? ":own" + PlaneBuilder.OwnAirframeVersion : ""))
                               .OrderBy(s => s, StringComparer.Ordinal).ToList();
             if (items.Count == 0) return "none";
             var joined = "openplane-" + Plugin.Version + "|" + string.Join("|", items);

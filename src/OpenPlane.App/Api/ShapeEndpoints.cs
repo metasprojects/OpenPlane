@@ -33,17 +33,25 @@ public static class ShapeEndpoints
             return ApiJson.Ok(RunOp(body));
         });
 
-        app.MapPost("/api/shapes/import-obj", async (HttpRequest req) =>
+        // A 3D model as a shape: .obj, .stl, .glb or .gltf (by the name's extension), ?units= auto|m|cm|mm|in|ft, ?up= auto|y|z.
+        // import-obj is the 0.1 name, kept for old pages.
+        async Task<IResult> ImportModel(HttpRequest req)
         {
-            var name = Path.GetFileNameWithoutExtension(Path.GetFileName(req.Query["name"].ToString()));
-            using var ms = await ApiJson.ReadBody(req, MaxObjBytes, () => new UserFacingException("That .obj file is over 64 MB. Simplify the model first."));
-            if (ms.Length == 0) throw new UserFacingException("That .obj file is empty.");
-            var text = new UTF8Encoding(false).GetString(ms.GetBuffer(), 0, (int)ms.Length);
-            var r = ShapeMesh.ImportObj(text);
-            var shape = new ShapeSpec { Id = ShapeMesh.NewId(), Name = string.IsNullOrWhiteSpace(name) ? "Imported model" : name, Source = "obj" };
+            var fileName = Path.GetFileName(req.Query["name"].ToString());
+            var name = Path.GetFileNameWithoutExtension(fileName);
+            var ext = Path.GetExtension(fileName).ToLowerInvariant();
+            if (!ShapeMesh.ModelExtensions.Contains(ext)) ext = "";
+            using var ms = await ApiJson.ReadBody(req, MaxObjBytes, () => new UserFacingException("That model file is over 64 MB. Simplify it first, or export it as binary .stl or .glb (they are smaller)."));
+            if (ms.Length == 0) throw new UserFacingException("That model file is empty.");
+            var options = new ImportOptions { Units = req.Query["units"].ToString() is { Length: > 0 } u ? u : "auto", Up = req.Query["up"].ToString() is { Length: > 0 } up ? up : "auto" };
+            var r = ShapeMesh.ImportModel(ms.ToArray(), fileName, options);
+            var source = ext.Length > 0 ? ext.TrimStart('.') : "model";
+            var shape = new ShapeSpec { Id = ShapeMesh.NewId(), Name = string.IsNullOrWhiteSpace(name) ? "Imported model" : name, Source = source };
             r.Mesh.WriteTo(shape);
             return ApiJson.Ok(new { shape, triangles = r.Triangles, warning = r.Warning });
-        });
+        }
+        app.MapPost("/api/shapes/import", ImportModel);
+        app.MapPost("/api/shapes/import-obj", ImportModel);
 
         app.MapPost("/api/shapes/from-mesh", async (HttpRequest req) =>
         {
@@ -60,6 +68,17 @@ public static class ShapeEndpoints
         {
             using var ms = await ApiJson.ReadBody(req, ReferenceStore.MaxBytes, () => new UserFacingException($"That picture is over {ReferenceStore.MaxBytes / 1024 / 1024} MB; reference pictures can be up to {ReferenceStore.MaxBytes / 1024 / 1024} MB."));
             var bytes = ms.ToArray();
+            var image = s.References.Add(bytes);
+            var size = ReferenceStore.Size(bytes);
+            return ApiJson.Ok(new { image, width = size?.width, height = size?.height });
+        });
+
+        // Decal pictures: PNG or JPEG (what the game can load), up to 4 MB, kept with the reference pictures (named by content).
+        app.MapPost("/api/decals", async (HttpRequest req) =>
+        {
+            using var ms = await ApiJson.ReadBody(req, OpenPlane.Core.Design.Decals.MaxImageBytes, () => new UserFacingException($"That picture is over {OpenPlane.Core.Design.Decals.MaxImageBytes / 1024 / 1024} MB; decal pictures can be up to {OpenPlane.Core.Design.Decals.MaxImageBytes / 1024 / 1024} MB."));
+            var bytes = ms.ToArray();
+            if (OpenPlane.Core.Design.Decals.Kind(bytes) == null) throw new UserFacingException("Decal pictures can be PNG or JPEG files (PNG keeps see-through parts).");
             var image = s.References.Add(bytes);
             var size = ReferenceStore.Size(bytes);
             return ApiJson.Ok(new { image, width = size?.width, height = size?.height });

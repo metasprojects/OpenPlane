@@ -26,7 +26,70 @@ namespace OpenPlane.Mod
             if (ac != null)
                 sb.AppendLine($"cockpit part: {(ac.cockpit != null ? Path(root, ac.cockpit.transform) : "none")}; cockpitRenderers {ac.cockpitRenderers?.Length}; exteriorRenderers {ac.exteriorRenderers?.Length}");
             Walk(root, root, 0, sb);
+            sb.AppendLine();
+            var ps = def.aircraftParameters;
+            if (ps?.airfoils != null)
+                for (int i = 0; i < ps.airfoils.Length; i++)
+                {
+                    var a = ps.airfoils[i];
+                    if (a == null) continue;
+                    string Curve(AnimationCurve? c) => c == null ? "none" : string.Join(" ", Enumerable.Range(-12, 25).Select(k => $"{k * 5}:{c.Evaluate(k * 5 * Mathf.Deg2Rad):0.###}"));
+                    sb.AppendLine($"# airfoil {i} \"{a.name}\" lift (deg:CL) {Curve(a.liftCoef)}");
+                    sb.AppendLine($"# airfoil {i} \"{a.name}\" drag (deg:CD) {Curve(a.dragCoef)}");
+                }
+            sb.AppendLine("# joints (part -> connected part: break force / torque as stored; the game multiplies both by 10)");
+            foreach (var p in def.unitPrefab.GetComponentsInChildren<AeroPart>(true))
+                foreach (var j in p.joints ?? new PartJoint[0])
+                    if (j != null)
+                        sb.AppendLine($"{Path(root, p.transform)} -> {(j.connectedPart != null ? Path(root, j.connectedPart.transform) : "(parent part)")}: {j.breakForce:0} N / {j.breakTorque:0} Nm" +
+                                      $"{(j.anchor != null ? " anchor " + Path(root, j.anchor) : "")}{(j.tensor != null ? " tensor " + Path(root, j.tensor.transform) : "")}, part mass {p.mass:0} kg, area {p.wingArea:0.##} m2, hit points {p.hitPoints:0}, structural {p.structuralThreshold:0}, critical {p.criticalPart}");
+            sb.AppendLine();
+            sb.AppendLine("# references between objects of the plane (component.field -> target)");
+            var inside = new System.Collections.Generic.HashSet<Transform>(def.unitPrefab.GetComponentsInChildren<Transform>(true));
+            foreach (var c in def.unitPrefab.GetComponentsInChildren<Component>(true))
+            {
+                if (c == null || c is Transform || c.GetType().Assembly.GetName().Name != "Assembly-CSharp") continue;
+                var refs = new System.Collections.Generic.List<string>();
+                CollectRefs(c, c.GetType().Name, 0, inside, root, refs);
+                foreach (var r in refs) sb.AppendLine($"{Path(root, c.transform)}: {r}");
+            }
             File.WriteAllText(path, sb.ToString());
+        }
+
+        /// <summary>Serialized fields (public or [SerializeField], nested serializable classes, arrays and lists) that point at objects of the plane.</summary>
+        private static void CollectRefs(object o, string prefix, int depth, System.Collections.Generic.HashSet<Transform> inside, Transform root, System.Collections.Generic.List<string> refs)
+        {
+            if (o == null || depth > 3) return;
+            for (var type = o.GetType(); type != null && type != typeof(MonoBehaviour) && type != typeof(object); type = type.BaseType)
+                foreach (var f in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                {
+                    if (f.IsNotSerialized || (!f.IsPublic && f.GetCustomAttribute<SerializeField>() == null)) continue;
+                    object? v;
+                    try { v = f.GetValue(o); } catch { continue; }
+                    Describe(v, prefix + "." + f.Name, depth, inside, root, refs);
+                }
+        }
+
+        private static void Describe(object? v, string name, int depth, System.Collections.Generic.HashSet<Transform> inside, Transform root, System.Collections.Generic.List<string> refs)
+        {
+            switch (v)
+            {
+                case null: return;
+                case string _: return;
+                case UnityEngine.Object uo:
+                    if (!uo) return;
+                    var t = uo is Component comp ? comp.transform : uo is GameObject go ? go.transform : null;
+                    if (t != null && inside.Contains(t)) refs.Add($"{name} -> {Path(root, t)}:{uo.GetType().Name}");
+                    return;
+                case System.Collections.IList list:
+                    for (int i = 0; i < list.Count && i < 64; i++) Describe(list[i], $"{name}[{i}]", depth + 1, inside, root, refs);
+                    return;
+                default:
+                    var type = v.GetType();
+                    if (type.IsPrimitive || type.IsEnum || type.Namespace == "UnityEngine" || !type.IsSerializable) return;
+                    CollectRefs(v, name, depth + 1, inside, root, refs);
+                    return;
+            }
         }
 
         private static void Walk(Transform root, Transform t, int depth, StringBuilder sb)

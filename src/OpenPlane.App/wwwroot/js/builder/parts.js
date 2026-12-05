@@ -6,16 +6,16 @@ import {
 } from './geometry.js';
 
 export const LISTS = {
-  fuselage: 'fuselages', shape: 'shapes', wing: 'wings', engine: 'engines', gear: 'gear', hardpoint: 'hardpoints', gun: 'guns',
-  instrument: 'instruments', light: 'lights', reference: 'references',
+  fuselage: 'fuselages', shape: 'shapes', wing: 'wings', engine: 'engines', rotor: 'rotors', gear: 'gear', hardpoint: 'hardpoints', gun: 'guns',
+  instrument: 'instruments', light: 'lights', reference: 'references', decal: 'decals',
 };
 export const KIND_LABEL = {
-  plane: 'Plane', fuselage: 'Fuselage', shape: 'Shape', wing: 'Wing', engine: 'Engine', gear: 'Landing gear', hardpoint: 'Hardpoint',
-  gun: 'Gun', cockpit: 'Cockpit', instrument: 'Instrument', light: 'Light', reference: 'Reference image',
+  plane: 'Plane', fuselage: 'Fuselage', shape: 'Shape', wing: 'Wing', engine: 'Engine', rotor: 'Rotor', gear: 'Landing gear', hardpoint: 'Hardpoint',
+  gun: 'Gun', cockpit: 'Cockpit', instrument: 'Instrument', light: 'Light', reference: 'Reference image', decal: 'Decal',
 };
 export const KIND_ICON = {
-  fuselage: 'body', shape: 'cube', wing: 'wing', engine: 'engine', gear: 'gear', hardpoint: 'weapon', gun: 'weapon', cockpit: 'cockpit',
-  instrument: 'prop', light: 'magic', reference: 'image', plane: 'plane',
+  fuselage: 'body', shape: 'cube', wing: 'wing', engine: 'engine', rotor: 'prop', gear: 'gear', hardpoint: 'weapon', gun: 'weapon', cockpit: 'cockpit',
+  instrument: 'prop', light: 'magic', reference: 'image', decal: 'image', plane: 'plane',
 };
 
 export const keyOf = (kind, id) => `${kind}:${id}`;
@@ -73,7 +73,7 @@ export function getItem(spec, key) {
 /** Every part's key, in outliner order. */
 export function allKeys(spec) {
   const out = [];
-  for (const kind of ['fuselage', 'shape', 'wing', 'engine', 'gear', 'hardpoint', 'gun'])
+  for (const kind of ['fuselage', 'shape', 'wing', 'engine', 'rotor', 'gear', 'hardpoint', 'gun'])
     for (const it of spec[LISTS[kind]] || []) out.push(keyOf(kind, it.id));
   if (spec.cockpit) out.push('cockpit:cockpit');
   for (const kind of ['instrument', 'light'])
@@ -155,7 +155,13 @@ export function applyToPart(spec, key, orig, op, ctx) {
   if (!it || !orig) return null;
   const P = op.pivot;
   switch (kind) {
-    case 'engine': case 'gear': case 'hardpoint': case 'gun': case 'cockpit': case 'instrument': case 'light': {
+    case 'decal': {
+      it.position = r4(xfPoint(orig.position || [0, 0, 0], op));
+      if (op.type === 'scale') { const f = Math.abs(evenFactor(op.s)); it.width_m = R3(Math.max(0.02, (+orig.width_m || 1) * f)); it.height_m = R3(Math.max(0.02, (+orig.height_m || 1) * f)); }
+      if (op.type === 'rotate' && !ctx?.multi) return 'Turn a decal with "Turned" in its Properties; Rotate only moves it.';
+      return null;
+    }
+    case 'engine': case 'rotor': case 'gear': case 'hardpoint': case 'gun': case 'cockpit': case 'instrument': case 'light': {
       it.position = r4(xfPoint(orig.position || [0, 0, 0], op));
       // The pilot's eye goes along with the seat.
       if (kind === 'cockpit' && Array.isArray(orig.eye)) it.eye = r4(vec.add(orig.eye, vec.sub(it.position, orig.position || [0, 0, 0])));
@@ -167,8 +173,11 @@ export function applyToPart(spec, key, orig, op, ctx) {
         const f = Math.abs(op.s[0]);
         if (kind === 'gear') { it.strut_length = R3(orig.strut_length * f); it.wheel_radius = R3(orig.wheel_radius * f); }
         if (kind === 'engine') { it.diameter_m = R3(orig.diameter_m * f); it.prop_diameter_m = R3(orig.prop_diameter_m * f); }
+        if (kind === 'rotor') { it.radius_m = R3(orig.radius_m * f); it.chord_m = R3(orig.chord_m * f); }
+        if (kind === 'gear' && orig.kind === 'skid') it.skid_length_m = R3(orig.skid_length_m * f);
       }
       if (kind === 'engine' || kind === 'gear' || kind === 'cockpit') if (op.type === 'rotate' && !ctx?.multi) return 'Engines, wheels and the cockpit only move; turning them has no effect in the game.';
+      if (kind === 'rotor' && op.type === 'rotate' && !ctx?.multi) return "Rotors only move here; tilt a main rotor's mast in its Properties.";
       return null;
     }
     case 'shape': {

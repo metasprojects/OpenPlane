@@ -28,6 +28,7 @@ namespace OpenPlane.Core.Builder
             new PlaneTemplate("trainer", "Trainer", "A forgiving propeller plane with a straight wing. Slow, stable and easy to land.", Trainer),
             new PlaneTemplate("fighter", "Fighter", "A single-jet fighter with a swept wing and an afterburner. Fast and agile.", Fighter),
             new PlaneTemplate("bomber", "Bomber", "A large twin-jet bomber with a long, slightly swept wing and lots of hardpoints.", Bomber),
+            new PlaneTemplate("flyingwing", "Flying wing", "Experimental: a tailless flying wing with split rudders at its wingtips, two buried jets and internal bays. Flies on the stock plane's tail; lands poorly.", FlyingWing),
             new PlaneTemplate("strike", "Strike fighter", "A twin-jet multirole strike fighter with an all-moving V-tail, internal bays, wing pylons and a full cockpit. Built on the KR-67 Ifrit.", StrikeFighter),
             new PlaneTemplate("blank", "Blank", "An empty plane. Add a fuselage, wings, an engine and a cockpit yourself.", Blank),
         };
@@ -291,7 +292,7 @@ namespace OpenPlane.Core.Builder
             });
             s.Wings.Add(new WingSpec
             {
-                Id = "wing3", Name = "Fin", Root = new[] { 0, 1.6, -7.8 }, Span = 4.6, RootChord = 4.6, TipChord = 1.8,
+                Id = "wing3", Name = "Fin", Root = new[] { 0, 1.6, -7.8 }, Span = 4.0, RootChord = 5.0, TipChord = 2.1,
                 SweepDeg = 35, Vertical = true, Mirror = false,
                 Surfaces = new List<SurfaceSpec> { new SurfaceSpec { Type = "rudder", FromPct = 0, ToPct = 100, ChordPct = 32 } },
             });

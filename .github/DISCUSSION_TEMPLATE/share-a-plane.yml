@@ -1,0 +1,32 @@
+title: "[Plane] "
+labels: [plane]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share a plane you built or converted. Drag its `.oplane` file into the box below (or a plane pack `.zip` from
+        **Share > Share all as a pack**). Everyone in a multiplayer game needs the same planes, so a pack is the easy way
+        to fly together.
+  - type: input
+    id: name
+    attributes:
+      label: Plane name
+    validations:
+      required: true
+  - type: textarea
+    id: file
+    attributes:
+      label: The plane file
+      description: Drag the .oplane file (or the pack .zip) here.
+    validations:
+      required: true
+  - type: textarea
+    id: about
+    attributes:
+      label: About it
+      description: What it's for, how it flies, the loadout you like, and a screenshot.
+  - type: input
+    id: own-airframe
+    attributes:
+      label: Tested on its own airframe?
+      description: Yes, no, or not yet.

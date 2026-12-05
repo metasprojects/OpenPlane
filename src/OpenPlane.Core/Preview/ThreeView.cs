@@ -106,6 +106,21 @@ namespace OpenPlane.Core.Preview
         }
 
         /// <summary>A tiny RGBA canvas with triangle fill and a PNG writer.</summary>
+        /// <summary>A roundel picture (blue, white and red rings on a see-through square) as a PNG: for test planes' decals.</summary>
+        public static byte[] RoundelPng(int size = 128)
+        {
+            var c = new Canvas(size, size);
+            double r0 = size / 2.0;
+            byte[] blue = { 29, 60, 143, 255 }, white = { 255, 255, 255, 255 }, red = { 216, 30, 30, 255 };
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    double d = System.Math.Sqrt((x + 0.5 - r0) * (x + 0.5 - r0) + (y + 0.5 - r0) * (y + 0.5 - r0)) / r0;
+                    if (d <= 1) c.Set(x, y, d < 0.38 ? red : d < 0.7 ? white : blue);
+                }
+            return c.ToPng();
+        }
+
         private sealed class Canvas
         {
             private readonly int _w, _h;

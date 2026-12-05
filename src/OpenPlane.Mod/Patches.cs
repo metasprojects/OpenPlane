@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using HarmonyLib;
 using NuclearOption.MissionEditorScripts;
 using NuclearOption.SavedMission;
@@ -27,8 +28,15 @@ namespace OpenPlane.Mod
                 foreach (var plane in Registry.Planes)
                 {
                     if (Array.IndexOf(list, plane.Definition) >= 0) continue;
-                    if (Array.IndexOf(list, plane.Donor) < 0) continue;
+                    // A plane on a stock airframe goes where its stock plane does. One on its own airframe goes to hangars of stock
+                    // planes (not helicopter pads) at least 90 % as wide as it, whose taxiways take its wings, and that it fits:
+                    // the 28 m Heron fits none of the KR-67's shelters, and at a fighter base it stuck a wing on a building.
+                    bool own = PlaneBuilder.OwnAirframe.Contains(plane.Definition);
+                    float span = plane.Definition.width;
+                    if (own ? !list.Any(a => a != null && !Registry.IsOurs(a) && !IsHelicopter(a) && a.width >= 0.9f * span)
+                            : Array.IndexOf(list, plane.Donor) < 0) continue;
                     if (!RunwayLongEnough(__instance, hangar, plane.Definition)) continue;
+                    if (!HangarFits(__instance, hangar, plane.Definition)) continue;
                     list = list.AddToArray(plane.Definition);
                     added.Add(plane.Definition.unitName);
                     changed = true;
@@ -77,6 +85,64 @@ namespace OpenPlane.Mod
 
         private static readonly HashSet<string> Skipped = new HashSet<string>();
         private static readonly HashSet<string> LoggedSkip = new HashSet<string>();
+        private static readonly Dictionary<AircraftDefinition, bool> Helicopters = new Dictionary<AircraftDefinition, bool>();
+
+        private static bool IsHelicopter(AircraftDefinition a)
+        {
+            if (!Helicopters.TryGetValue(a, out var heli))
+                Helicopters[a] = heli = a.unitPrefab != null && (a.unitPrefab.GetComponentInChildren<RotorShaft>(true) != null || a.unitPrefab.GetComponentInChildren<SwashRotor>(true) != null);
+            return heli;
+        }
+
+        /// <summary>Each hangar's room, measured once: its width every 0.5 m up from the floor (0.5 to 8 m) and its height.</summary>
+        private static readonly Dictionary<Hangar, (float[] width, float height)> Room = new Dictionary<Hangar, (float[], float)>();
+        private const float RoomStep = 0.5f;
+
+        /// <summary>
+        /// A plane on its own airframe has its own wings' hit boxes, so it must fit the hangar it starts in (the 28 m Heron
+        /// spawned in a fighter shelter and broke its wings on the walls). The room is measured once per hangar from where planes
+        /// appear, rays to both sides at each height (shelters are arched: wide at the floor, narrow up high) and one up; a side
+        /// with nothing within 40 m is open. Each wing and fin tip must fit the width at its own height. Planes on a stock
+        /// airframe keep the stock plane's hit boxes and are offered as before.
+        /// </summary>
+        private static bool HangarFits(Airbase? airbase, Hangar hangar, AircraftDefinition def)
+        {
+            if (!PlaneBuilder.OwnAirframe.Contains(def) || !PlaneBuilder.Outline.TryGetValue(def, out var outline)) return true;
+            var s = hangar.GetSpawnTransform();
+            if (s == null) return true;
+            if (!Room.TryGetValue(hangar, out var room))
+            {
+                int mask = ~(PhysicsLayers.ExclusionZonesMask.value | PhysicsLayers.IgnoreCollisionsMask.value);
+                float Side(Vector3 from, Vector3 dir) => Physics.Raycast(from, dir, out var hit, 40f, mask, QueryTriggerInteraction.Ignore) ? hit.distance : 40f;
+                var widths = new float[16];
+                for (int i = 0; i < widths.Length; i++)
+                {
+                    var from = s.position + s.up * (RoomStep * (i + 1));
+                    widths[i] = Side(from, s.right) + Side(from, -s.right);
+                }
+                float height = Physics.Raycast(s.position + s.up * 0.5f, s.up, out var top, 40f, mask, QueryTriggerInteraction.Ignore) ? top.distance + 0.5f : 40f;
+                room = (widths, height);
+                Room[hangar] = room;
+            }
+            float WidthAt(float h)
+            {
+                int i = Mathf.Clamp(Mathf.FloorToInt(h / RoomStep) - 1, 0, room.width.Length - 1), j = Mathf.Clamp(i + 1, 0, room.width.Length - 1);
+                return h > RoomStep * (room.width.Length + 1) ? room.width[room.width.Length - 1] : Mathf.Min(room.width[i], room.width[j]);
+            }
+            string? why = null;
+            foreach (var (half, rootY) in outline)
+            {
+                float h = rootY + def.spawnOffset.y;
+                if (h + 0.3f > room.height) { why = $"its top is {h:0.0} m up and the hangar is {room.height:0.0} m tall"; break; }
+                // 0.75 m to spare each side: door frames and posts sit inside the walls the rays find.
+                if (h > 0.2f && 2 * half + 1.5f > WidthAt(h)) { why = $"it is {2 * half:0.0} m wide {h:0.0} m up, where the hangar is {WidthAt(h):0.0} m wide"; break; }
+            }
+            if (why == null) return true;
+            string where = (airbase != null ? airbase.name + "/" : "") + hangar.name;
+            if (LoggedSkip.Add("room|" + where + "|" + def.jsonKey))
+                Plugin.Log.LogInfo($"\"{def.unitName}\" isn't offered at {where}: {why}.");
+            return false;
+        }
     }
 
     /// <summary>

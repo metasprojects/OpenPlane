@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Collections.Generic;
 using System.IO;
 
@@ -15,7 +16,7 @@ namespace OpenPlane.Core.Design
         public const int MaxMaterials = 1024, MaxInstruments = 512, MaxLights = 512;
         /// <summary>No point of a plane is further than this from its origin (metres): a bigger number is a damaged file.</summary>
         public const double MaxCoordinate = 1000;
-        private static readonly HashSet<string> Roles = new HashSet<string> { "aileron", "elevator", "rudder", "flap", "elevon", "ruddervator", "flaperon", "airbrake", "slat", "fixed", "other", "canard", "spoiler" };
+        private static readonly HashSet<string> Roles = new HashSet<string> { "aileron", "elevator", "rudder", "flap", "elevon", "ruddervator", "flaperon", "airbrake", "slat", "fixed", "other", "canard", "spoiler", "split-rudder" };
 
         public static void Check(AircraftDesign d, IList<MeshData> meshes)
         {
@@ -89,6 +90,13 @@ namespace OpenPlane.Core.Design
                 Point(w.RootLeading, at + ".root_leading"); Point(w.RootTrailing, at + ".root_trailing");
                 Point(w.TipLeading, at + ".tip_leading"); Point(w.TipTrailing, at + ".tip_trailing");
                 Point(w.Up, at + ".up");
+                if (w.Swing != null)
+                {
+                    Point(w.Swing.Pivot, at + ".swing.pivot");
+                    Num(w.Swing.SweptDeg, at + ".swing.swept_deg");
+                    w.Swing.SweptDeg = System.Math.Max(0, System.Math.Min(80, w.Swing.SweptDeg));
+                    if (w.Swing.Mode != SwingDef.Manual) w.Swing.Mode = SwingDef.Auto;
+                }
                 if (System.Math.Abs(w.Up[0]) + System.Math.Abs(w.Up[1]) + System.Math.Abs(w.Up[2]) < 1e-9) w.Up = new double[] { 0, 1, 0 };   // no direction: lift straight up
                 Num(w.RootTwistDeg, at + ".root_twist_deg"); Num(w.TipTwistDeg, at + ".tip_twist_deg");
                 Num(w.ThicknessRatio, at + ".thickness_ratio");
@@ -160,8 +168,21 @@ namespace OpenPlane.Core.Design
                 var at = $"hardpoints[{i}]";
                 h.OriginalPayload ??= "empty";
                 h.Allows ??= new List<string>();
+                h.Allows = h.Allows.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct().ToList();
                 Point(h.Position, at + ".position");
                 Vector(h.Rotation, 4, at + ".rotation");
+            }
+
+            d.Decals ??= new List<DecalDef>();
+            if (d.Decals.Count > Decals.MaxDecals) throw Bad($"decals: {d.Decals.Count} decals; a plane can have up to {Decals.MaxDecals}");
+            if (d.Decals.Select(x => x?.Image).Distinct().Count() > Decals.MaxImages) throw Bad($"decals: more than {Decals.MaxImages} pictures");
+            for (int i = 0; i < d.Decals.Count; i++)
+            {
+                var x = d.Decals[i] ?? throw Bad($"decals[{i}] is empty");
+                var at = $"decals[{i}]";
+                if (!Decals.IsImageName(x.Image)) throw Bad($"{at}.image isn't a decal picture name");
+                Point(x.Position, at + ".position"); Point(x.Normal, at + ".normal"); Point(x.Up, at + ".up");
+                Num(x.WidthM, at + ".width_m"); Num(x.HeightM, at + ".height_m"); Num(x.DepthM, at + ".depth_m"); Num(x.Opacity, at + ".opacity");
             }
 
             for (int i = 0; i < d.Guns.Count; i++)

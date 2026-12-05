@@ -12,7 +12,7 @@ import { renderOutliner, startRename } from '../builder/outliner.js';
 import { Modal } from '../builder/transform.js';
 import { showMenu, closeMenu, menuOpen, cheatSheet, firstRunTips } from '../builder/menus.js';
 import {
-  LISTS, KIND_LABEL, keyOf, parseKey, getItem, allKeys, itemName, originOf, medianOf, applyToPart, duplicatePart, addPart, removePart, xfPoint, eyeOf,
+  LISTS, KIND_LABEL, keyOf, parseKey, getItem, allKeys, itemName, originOf, medianOf, applyToPart, duplicatePart, addPart, removePart, xfPoint, eyeOf, newId,
 } from '../builder/parts.js';
 import {
   editModes, buildElements, selectedVerts, allIds, elementPoint, convertSelection, mirrorPartner, overlayFor, writeVerts,
@@ -22,6 +22,7 @@ import { vec, meshCenter, panelsPivot, orderedRings, clampSides, ringOffsets, re
 import * as D from '../builder/defaults.js';
 import { reportGroups, stabilityPill } from './convert.js';
 import { listDrafts, renderDrafts, newDraftId } from '../drafts.js';
+import { loadKeys, keyLabel, firstKey, shortKey, keyParts, comboOf, commandFor, COMMANDS } from '../builder/keymap.js';
 
 export async function render(main, args) {
   const target = args[0];
@@ -61,6 +62,7 @@ export async function render(main, args) {
     return {};
   }
   doc.spec = normalize(doc.spec);
+  await loadKeys();
   return builder(main, doc);
 }
 
@@ -88,14 +90,22 @@ async function templatePicker(main) {
   try {
     const [templates] = await Promise.all([api.get('/api/templates'), renderDrafts(page.querySelector('#drafts'), go)]);
     const grid = page.querySelector('#templates');
-    grid.replaceChildren(...templates.map(t => {
+    const card = t => {
       const c = html(`<button type="button" class="card template-card">
           <span class="thumb ${t.id === 'blank' ? 'blank' : ''}">${t.id === 'blank' ? icon('plus', 'big') : `<img src="/api/templates/${t.id}/thumb" alt="">`}</span>
           <span class="body"><strong>${esc(t.name)}</strong><span>${esc(t.description)}</span></span>
         </button>`);
       c.onclick = () => startFromTemplate(t.id);
       return c;
-    }));
+    };
+    const helis = templates.filter(t => t.group === 'helicopter');
+    grid.replaceChildren(...templates.filter(t => t.group !== 'helicopter').map(card));
+    if (helis.length) {
+      // Helicopters: a preview. The builder draws them and checks how they hover; the game flies them from the helicopter update.
+      grid.after(html(`<div class="section-title" style="margin-top:18px"><h2>Helicopters <span class="pill">preview</span></h2></div>`),
+        html(`<p class="muted small">Design and check a helicopter now: rotors, tail rotor or ducted fan, skids, and how it hovers. The game flies them from the helicopter update on; until then the mod leaves them out.</p>`),
+        (() => { const g = html(`<div class="template-grid"></div>`); g.append(...helis.map(card)); return g; })());
+    }
   } catch (e) { showError(e); }
   return { title: 'Build' };
 }
@@ -112,11 +122,12 @@ async function startFromTemplate(id) {
 
 // ---------------------------------------------------------------- the builder
 
+// Each tool's key is its command's key (Settings can change it).
 const TOOLS = [
-  { id: 'select', label: 'Select', icon: 'select', keys: 'W', title: 'Select (W): click parts, drag a box' },
-  { id: 'move', label: 'Move', icon: 'move', keys: 'G', title: 'Move tool: drag the arrows (G moves with the mouse)' },
-  { id: 'rotate', label: 'Rotate', icon: 'rotate', keys: 'R', title: 'Rotate tool: drag the rings (R rotates with the mouse)' },
-  { id: 'scale', label: 'Scale', icon: 'scale', keys: 'S', title: 'Scale tool: drag the handles (S scales with the mouse)' },
+  { id: 'select', label: 'Select', icon: 'select', cmd: 'tool-select', title: k => `Select${k ? ` (${k})` : ''}: click parts, drag a box` },
+  { id: 'move', label: 'Move', icon: 'move', cmd: 'grab', title: k => `Move tool: drag the arrows${k ? ` (${k} moves with the mouse)` : ''}` },
+  { id: 'rotate', label: 'Rotate', icon: 'rotate', cmd: 'rotate', title: k => `Rotate tool: drag the rings${k ? ` (${k} rotates with the mouse)` : ''}` },
+  { id: 'scale', label: 'Scale', icon: 'scale', cmd: 'scale', title: k => `Scale tool: drag the handles${k ? ` (${k} scales with the mouse)` : ''}` },
 ];
 const UNDO_BUDGET = 120e6; // characters of undo history
 
@@ -186,7 +197,8 @@ function builder(main, doc) {
   // ------------------------------------------------------------ commands
 
   const C = {};
-  const cmd = (id, o) => { C[id] = { id, ...o }; };
+  const MAPPED = new Set(COMMANDS.map(c => c.id));
+  const cmd = (id, o) => { C[id] = { id, ...o }; if (MAPPED.has(id)) C[id].keys = keyLabel(id); };
   const run = (id, ...a) => { const c = C[id]; if (!c) return; if (c.enabled && !c.enabled()) { if (c.why) say(c.why()); return; } c.run(...a); };
   const tip = id => { const c = C[id]; return c ? `${c.label}${c.keys ? ` (${c.keys})` : ''}` : ''; };
 
@@ -266,7 +278,7 @@ function builder(main, doc) {
     say(next ? `Smoothing on: ${1 << next}× the rings between your rings (in the game too).` : 'Smoothing off.');
   } });
   cmd('addReference', { label: 'Add a reference image', group: 'Object', icon: 'image', run: (view = null, file = null) => addReference(typeof view === 'string' ? view : null, file) });
-  cmd('importObj', { label: 'Import an .obj shape', group: 'Object', icon: 'import', run: (file = null) => importObj(file) });
+  cmd('importObj', { label: 'Import a 3D model as a shape (.obj, .stl, .glb)', group: 'Object', icon: 'import', run: (file = null) => importObj(file) });
 
   // ------------------------------------------------------------ the 3D view
 
@@ -333,7 +345,7 @@ function builder(main, doc) {
       || (el.dataset.cmd === 'viewRight' && (r.view === 'right' || r.view === 'left')) || (el.dataset.cmd === 'viewUser' && r.view === 'user' && !r.cockpit)
       || (el.dataset.cmd === 'viewCockpit' && !!r.cockpit))));
     const o = root.querySelector('#vp-header [data-cmd=ortho]');
-    if (o) { o.setAttribute('aria-pressed', String(r.orthographic)); o.title = `${r.orthographic ? 'Orthographic' : 'Perspective'}: click to switch (Numpad 5)`; }
+    if (o) { o.setAttribute('aria-pressed', String(r.orthographic)); o.title = `${r.orthographic ? 'Orthographic' : 'Perspective'}: click to switch${firstKey('ortho') ? ` (${firstKey('ortho')})` : ''}`; }
   }
 
   $('#vp-header').addEventListener('click', e => {
@@ -353,8 +365,8 @@ function builder(main, doc) {
 
   function renderShelf() {
     const sh = $('#toolshelf');
-    const tool = t => `<button type="button" class="tool" data-tool="${t.id}" aria-pressed="${S.tool === t.id}" title="${esc(t.title)}">${icon(t.icon)}<span class="t">${t.label}</span><kbd>${t.keys}</kbd></button>`;
-    const act = (id, label, keys) => `<button type="button" class="tool" data-cmd="${id}" title="${esc(tip(id))}" ${C[id].enabled && !C[id].enabled() ? 'disabled' : ''}>${icon(C[id].icon)}<span class="t">${label}</span>${keys ? `<kbd>${keys}</kbd>` : ''}</button>`;
+    const tool = t => { const k = firstKey(t.cmd); return `<button type="button" class="tool" data-tool="${t.id}" aria-pressed="${S.tool === t.id}" title="${esc(t.title(k))}">${icon(t.icon)}<span class="t">${t.label}</span>${k ? `<kbd>${esc(shortKey(k))}</kbd>` : ''}</button>`; };
+    const act = (id, label) => { const keys = shortKey(firstKey(id)); return `<button type="button" class="tool" data-cmd="${id}" title="${esc(tip(id))}" ${C[id].enabled && !C[id].enabled() ? 'disabled' : ''}>${icon(C[id].icon)}<span class="t">${label}</span>${keys ? `<kbd>${esc(keys)}</kbd>` : ''}</button>`; };
     let out = TOOLS.map(tool).join('');
     out += '<div class="shelf-sep"></div>';
     if (!inEdit()) {
@@ -388,20 +400,25 @@ function builder(main, doc) {
   }
 
   function updateStatus() {
-    const k = (keys, what) => `<span class="hint">${keys.split(' ').map(x => `<kbd>${esc(x)}</kbd>`).join('')} ${esc(what)}</span>`;
+    // A hint: fixed key names, or [command ids] whose own keys show (a command with no key drops out).
+    const k = (keys, what) => {
+      const list = Array.isArray(keys) ? keys.map(firstKey).filter(Boolean) : keys.split(' ');
+      return list.length ? `<span class="hint">${list.map(x => `<kbd>${esc(x)}</kbd>`).join('')} ${esc(what)}</span>` : '';
+    };
     let hints;
     if (S.modal) hints = [k('Mouse', 'adjust'), k('X Y Z', 'axis'), k('Shift+X', 'plane'), k('0-9', 'exact value'), k('Ctrl', 'snap'), k('Enter', 'confirm'), k('Esc', 'cancel')];
     else if (S.pending?.type === 'loopcut') hints = [k('Click', 'cut here'), k('Esc', 'cancel')];
+    else if (S.pending?.type === 'decal') hints = [k('Click', 'place the picture'), k('Esc', 'cancel')];
     else if (S.pending?.type === 'calibrate') hints = [k('Click', S.pending.pts.length ? 'second point' : 'first point'), k('Esc', 'cancel')];
     else if (inEdit()) {
       const kind = editKind();
-      hints = [k('Click', 'select'), k('Shift+Click', 'add'), k('A', 'all'), k('G R S', 'move, rotate, scale')];
-      if (kind === 'fuselage') hints.push(k('1 2', 'vertex, ring'), k('E', 'extrude ring'), k('Ctrl+R', 'loop cut'), k('O', 'falloff'));
-      if (kind === 'shape') hints.push(k('1 2 3', 'vert, edge, face'), k('E', 'extrude'), k('I', 'inset'), k('Ctrl+R', 'loop cut'), k('M', 'merge'));
-      if (kind === 'wing') hints.push(k('1 3', 'corners, strips'));
-      hints.push(k('Tab', 'done'));
-    } else if (S.selected.length) hints = [k('G', 'move'), k('R', 'rotate'), k('S', 'scale'), k('Shift+D', 'duplicate'), k('X', 'delete'), k('H', 'hide'), k('Tab', 'edit'), k('F', 'frame'), k('Right-click', 'menu')];
-    else hints = [k('Click', 'select'), k('Drag', 'box select'), k('Shift+A', 'add'), k('Middle-drag', 'orbit'), k('Wheel', 'zoom'), k('?', 'all shortcuts')];
+      hints = [k('Click', 'select'), k('Shift+Click', 'add'), k(['selectAll'], 'all'), k(['grab', 'rotate', 'scale'], 'move, rotate, scale')];
+      if (kind === 'fuselage') hints.push(k(['modeVert', 'modeEdge'], 'vertex, ring'), k(['extrude'], 'extrude ring'), k(['loopcut'], 'loop cut'), k(['prop'], 'falloff'));
+      if (kind === 'shape') hints.push(k(['modeVert', 'modeEdge', 'modeFace'], 'vert, edge, face'), k(['extrude'], 'extrude'), k(['inset'], 'inset'), k(['loopcut'], 'loop cut'), k(['merge'], 'merge'));
+      if (kind === 'wing') hints.push(k(['modeVert', 'modeFace'], 'corners, strips'));
+      hints.push(k(['toggleEdit'], 'done'));
+    } else if (S.selected.length) hints = [k(['grab'], 'move'), k(['rotate'], 'rotate'), k(['scale'], 'scale'), k(['duplicate'], 'duplicate'), k(['delete'], 'delete'), k(['hide'], 'hide'), k(['toggleEdit'], 'edit'), k(['frameSel'], 'frame'), k('Right-click', 'menu')];
+    else hints = [k('Click', 'select'), k('Drag', 'box select'), k(['add'], 'add'), k('Middle-drag', 'orbit'), k('Wheel', 'zoom'), k(['help'], 'all shortcuts')];
     const parts = allKeys(S.spec).filter(x => !x.startsWith('reference')).length;
     const stat = inEdit() ? `${countOf(S.edit.mode, S.edit.sel.size)} selected` : `${S.selected.length ? `${S.selected.length} of ` : ''}${parts} parts`;
     $('#statusbar').innerHTML = `${S.status ? `<span class="hint" style="color:var(--text)">${esc(S.status)}</span>` : hints.join('')}<span class="grow"></span><span class="stat">${esc(stat)}</span>`;
@@ -590,7 +607,7 @@ function builder(main, doc) {
       edit: inEdit() ? { ...S.edit, proportional: S.view.prop } : null,
       change, select: k => select(k), run: id => run(id),
       actions: {
-        autoGear, resize: resizePlane, makeEditable, calibrate, preset: id => applyRingPreset(id),
+        autoGear, resize: resizePlane, makeEditable, calibrate, placeDecal, cockpitKit, preset: id => applyRingPreset(id),
         setSides: n => setSides(n),
         selectRing: i => { enterEditOn(key, 'ring'); S.edit.sel = new Set([i]); S.edit.active = i; editSelChanged(); },
         insertRingAfter: n => insertRingAfter(n), addEndRing: nose => addEndRing(nose),
@@ -1129,7 +1146,7 @@ function builder(main, doc) {
         { label: 'Sphere', icon: 'cube', run: () => prim('sphere') },
         { label: 'Cone', icon: 'cube', run: () => prim('cone') },
         { label: 'Capsule', icon: 'cube', run: () => prim('capsule') },
-        { label: 'Import .obj…', icon: 'import', run: () => importObj() },
+        { label: 'Import a 3D model (.obj, .stl, .glb)…', icon: 'import', run: () => importObj() },
       ],
       wings: [
         { label: 'Wing', icon: 'wing', run: () => put('wing', D.wing(a)) },
@@ -1139,9 +1156,35 @@ function builder(main, doc) {
       engines: [
         { label: 'Jet engine', icon: 'engine', run: () => put('engine', D.jet(a)) },
         { label: 'Propeller engine', icon: 'engine', run: () => put('engine', D.prop(a)) },
+        { label: 'Turboshaft (helicopter)', icon: 'engine', run: () => put('engine', D.turboshaft(a)) },
+      ],
+      rotors: [
+        { label: 'Main rotor', icon: 'prop', run: () => put('rotor', D.mainRotor(a)) },
+        { label: 'Tail rotor', icon: 'prop', run: () => put('rotor', D.tailRotor(a, 'tail')) },
+        { label: 'Ducted fan (fenestron)', icon: 'prop', run: () => put('rotor', D.tailRotor(a, 'fan')) },
+        { label: 'NOTAR tail', icon: 'prop', run: () => put('rotor', D.tailRotor(a, 'notar')) },
+        'sep',
+        { label: 'Coaxial pair (no tail rotor)', icon: 'prop', run: () => {
+          const lower = D.mainRotor(a, { name: 'Lower rotor', direction: 'ccw', blades: 3 });
+          const upper = D.mainRotor(a, { name: 'Upper rotor', direction: 'cw', blades: 3, position: [0, lower.position[1] + 0.8, lower.position[2]] });
+          change(s => { addPart(s, 'rotor', lower); addPart(s, 'rotor', upper); }, true, { outline: true });
+          setSelection([keyOf('rotor', lower.id), keyOf('rotor', upper.id)]);
+          say('Added two rotors turning opposite ways, one above the other. Coaxial helicopters need OpenPlane\'s own rotor system, coming after the first helicopter update.', 7000);
+        } },
+        { label: 'Tandem pair (front and back)', icon: 'prop', run: () => {
+          const L = D.layout(a);
+          const front = D.mainRotor(a, { name: 'Front rotor', direction: 'ccw', blades: 3 });
+          const R = Math.max(4, Math.min(8, Math.round(L.length * 0.33 * 100) / 100));
+          front.radius_m = R; front.position = [0, front.position[1], Math.round((L.nose - R * 0.8) * 100) / 100];
+          const rear = { ...D.mainRotor(a, { name: 'Rear rotor', direction: 'cw', blades: 3 }), radius_m: R, position: [0, front.position[1] + 0.9, Math.round((L.tail + R * 0.8) * 100) / 100] };
+          change(s => { addPart(s, 'rotor', front); addPart(s, 'rotor', rear); }, true, { outline: true });
+          setSelection([keyOf('rotor', front.id), keyOf('rotor', rear.id)]);
+          say('Added two rotors turning opposite ways, front and back (the rear one higher so the blades clear). Tandem helicopters need OpenPlane\'s own rotor system, coming after the first helicopter update.', 7000);
+        } },
       ],
       gear: [
         { label: 'Wheel', icon: 'gear', run: () => put('gear', D.gear(a)) },
+        { label: 'Skids (helicopter)', icon: 'gear', run: () => put('gear', D.skid(a)) },
         { label: 'Auto-place all gear', icon: 'magic', run: () => autoGear() },
       ],
       weapons: [
@@ -1162,12 +1205,14 @@ function builder(main, doc) {
       { label: 'Body or shape', icon: 'body', sub: groups.bodies },
       { label: 'Wing, tail or fin', icon: 'wing', sub: groups.wings },
       { label: 'Engine', icon: 'engine', sub: groups.engines },
+      { label: 'Rotor (helicopter)', icon: 'prop', sub: groups.rotors },
       { label: 'Landing gear', icon: 'gear', sub: groups.gear },
       { label: 'Weapon', icon: 'weapon', sub: groups.weapons },
       { label: 'Cockpit', icon: 'cockpit', disabled: !!S.spec.cockpit, run: () => put('cockpit', D.cockpit(a)) },
       { label: 'Instrument', icon: 'prop', sub: groups.instruments },
       { label: 'Light', icon: 'magic', sub: groups.lights },
       'sep',
+      { label: 'Decal (picture on the skin)…', icon: 'image', run: () => addDecal() },
       { label: 'Reference image', icon: 'image', sub: groups.references },
     ]);
   }
@@ -1181,18 +1226,49 @@ function builder(main, doc) {
     });
   }
 
+  // A 3D model as a shape: .obj, .stl (most CAD programs export it), .glb or .gltf. Asks for the units and which way is up
+  // (remembered per file type), then the server reads it (simplified when it has too many triangles).
+  const MODEL_ACCEPT = '.obj,.stl,.glb,.gltf';
+  const MODEL_RX = /\.(obj|stl|glb|gltf)$/i;
+  async function importOptions(f) {
+    const ext = (f.name.match(MODEL_RX)?.[1] || 'obj').toLowerCase();
+    const memo = `openplane-import-${ext}`;
+    let last = {};
+    try { last = JSON.parse(localStorage.getItem(memo) || '{}'); } catch { }
+    const units = [['auto', 'Automatic (guess from the size)'], ['m', 'Metres'], ['cm', 'Centimetres'], ['mm', 'Millimetres (most CAD)'], ['in', 'Inches'], ['ft', 'Feet']];
+    const ups = [['auto', ext === 'stl' ? 'Automatic (Z up for .stl)' : 'Automatic (Y up)'], ['y', 'Y up (Blender .obj/.glb, most games)'], ['z', 'Z up (most CAD programs)']];
+    const opt = (list, v) => list.map(([k, l]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${esc(l)}</option>`).join('');
+    return modal(close => {
+      const el = html(`<div style="display:contents"><h2>Import "${esc(f.name)}"</h2>
+        <p class="muted small">It comes in as a shape you can move, scale and edit. A model with more than 200,000 triangles is simplified.</p>
+        <label class="field"><span class="label">Units it was made in</span><select id="imp-units">${opt(units, last.units || 'auto')}</select></label>
+        <label class="field"><span class="label">Which way is up in it</span><select id="imp-up">${opt(ups, last.up || 'auto')}</select></label>
+        <div class="btn-row"><button type="button" class="btn primary" id="imp-go">Import</button><button type="button" class="btn" id="imp-cancel">Cancel</button></div></div>`);
+      el.querySelector('#imp-go').onclick = () => {
+        const v = { units: el.querySelector('#imp-units').value, up: el.querySelector('#imp-up').value };
+        try { localStorage.setItem(memo, JSON.stringify(v)); } catch { }
+        close(v);
+      };
+      el.querySelector('#imp-cancel').onclick = () => close(null);
+      return el;
+    }, { label: 'Import a 3D model' }).then(v => v || null);
+  }
+
   async function importObj(file = null) {
-    const f = file || await pickFile('.obj');
+    const f = file || await pickFile(MODEL_ACCEPT);
     if (!f) return;
+    if (!MODEL_RX.test(f.name)) { toast(`OpenPlane imports .obj, .stl, .glb and .gltf models; "${f.name}" isn't one. Export it as one of those first.`, { kind: 'bad', timeout: 9000 }); return; }
+    const o = await importOptions(f);
+    if (!o) return;
     try {
-      const r = await api.upload(`/api/shapes/import-obj?name=${encodeURIComponent(f.name)}`, f);
+      const r = await api.upload(`/api/shapes/import?name=${encodeURIComponent(f.name)}&units=${encodeURIComponent(o.units)}&up=${encodeURIComponent(o.up)}`, f);
       exitEdit();
       let k;
       change(s => { k = addPart(s, 'shape', r.shape); }, true, { outline: true });
       setSelection([k]);
       vp.frameBox(vp.boxOf([k]));
       toast(r.warning || `Imported "${r.shape.name}" (${(r.triangles || 0).toLocaleString()} triangles) as a shape.`, { kind: r.warning ? 'info' : 'good', timeout: 9000 });
-    } catch (e) { showError(e, "Couldn't import the .obj:"); }
+    } catch (e) { showError(e, "Couldn't import the model:"); }
   }
 
   async function makeEditable() {
@@ -1208,6 +1284,48 @@ function builder(main, doc) {
       const n = (r.shape.vertices || []).length;
       say(`"${r.shape.name}" is now a shape you can edit (${n.toLocaleString()} vertices). Press Tab to edit it.`, 7000);
     } catch (e) { showError(e, "Couldn't make it editable:"); }
+  }
+
+  // A decal: a PNG or JPEG picture placed by clicking the skin (it faces the way the skin does there).
+  async function addDecal(file = null) {
+    const f = file || await pickFile('image/png,image/jpeg,.png,.jpg,.jpeg');
+    if (!f) return;
+    try {
+      const r = await api.upload(`/api/decals?name=${encodeURIComponent(f.name)}`, f);
+      const aspect = r.width && r.height ? r.height / r.width : 1;
+      exitEdit();
+      S.pending = { type: 'decal', image: r.image, name: f.name.replace(/\.[a-z0-9]+$/i, '') || 'Decal', aspect };
+      hideGizmo();
+      say('Click on the plane where the picture goes.', 8000);
+      updateStatus();
+    } catch (e) { showError(e, "Couldn't add the picture:"); }
+  }
+
+  // A cockpit kit (analog jet, glass, helicopter) put in around the pilot's eye by the server (CockpitKits); it replaces the
+  // kit put in before and keeps the plane's own parts.
+  async function cockpitKit(kind) {
+    if (!S.spec.cockpit) { say('Add a cockpit first (Add, Cockpit).'); return; }
+    try {
+      const r = await api.post('/api/cockpit/kit', { spec: S.spec, kind });
+      change(s => {
+        const own = (list, starter = []) => (list || []).filter(x => !String(x.id || '').startsWith('ck-') && !starter.includes(x.id));
+        const kit = list => (list || []).filter(x => String(x.id || '').startsWith('ck-'));
+        s.shapes = [...own(s.shapes, ['panel']), ...kit(r.spec.shapes)];
+        s.instruments = [...own(s.instruments, ['airspeed', 'horizon', 'altimeter', 'compass']), ...kit(r.spec.instruments)];
+        for (const m of r.spec.materials || []) if (!(s.materials || []).some(x => x.id === m.id)) (s.materials ||= []).push(m);
+        s.cockpit = { ...s.cockpit, hud: r.spec.cockpit?.hud || undefined };
+      }, true, { outline: true });
+      say("Cockpit kit in. Look at it from the pilot's seat (Numpad 0).", 6000);
+    } catch (e) { showError(e, "Couldn't put the kit in:"); }
+  }
+
+  function placeDecal() {
+    const d = getItem(S.spec, S.active);
+    if (!d || parseKey(S.active).kind !== 'decal') return;
+    S.pending = { type: 'decal', key: S.active };
+    hideGizmo();
+    say('Click on the plane where the picture goes.', 8000);
+    updateStatus();
   }
 
   async function addReference(view = null, file = null) {
@@ -1347,6 +1465,23 @@ function builder(main, doc) {
         renderHeader(); editSelChanged();
         say('Ring added. G moves it, S scales it.');
       } else await shapeOp('loopcut', { edge: t.edge, cuts: 1, factor: 0.5 });
+      updateStatus(); updateGizmo();
+      return;
+    }
+    if (p.type === 'decal') {
+      const hit = vp.pickSurface(e.clientX, e.clientY);
+      if (!hit) { say('Click on the plane itself (its body or wings).'); return; }
+      S.pending = null;
+      const r4 = v => v.map(x => Math.round(x * 1e4) / 1e4);
+      if (p.key) change(s => { const it = getItem(s, p.key); it.position = r4(hit.point); it.normal = r4(hit.normal); }, true);
+      else {
+        const w = 1;
+        const d = { id: newId('decal'), name: p.name, image: p.image, position: r4(hit.point), normal: r4(hit.normal), rotation_deg: 0, width_m: w, height_m: Math.round(w * p.aspect * 1000) / 1000, depth_m: 0.5, opacity: 1, mirror: Math.abs(hit.point[0]) > 0.3 };
+        let k;
+        change(s => { k = addPart(s, 'decal', d); }, true, { outline: true });
+        setSelection([k]);
+        say('Decal placed. Set its size on the right; G moves it.', 6000);
+      }
       updateStatus(); updateGizmo();
       return;
     }
@@ -1495,26 +1630,26 @@ function builder(main, doc) {
     if (inEdit()) {
       const k = editKind();
       const items = [
-        { label: 'Move', icon: 'move', keys: 'G', run: () => run('grab') },
-        { label: 'Rotate', icon: 'rotate', keys: 'R', run: () => run('rotate') },
-        { label: 'Scale', icon: 'scale', keys: 'S', run: () => run('scale') },
+        { label: 'Move', icon: 'move', keys: firstKey('grab'), run: () => run('grab') },
+        { label: 'Rotate', icon: 'rotate', keys: firstKey('rotate'), run: () => run('rotate') },
+        { label: 'Scale', icon: 'scale', keys: firstKey('scale'), run: () => run('scale') },
         'sep',
       ];
-      if (k === 'fuselage') items.push({ label: 'Extrude ring', icon: 'extrude', keys: 'E', run: () => run('extrude') }, { label: 'Loop cut', icon: 'loopcut', keys: 'Ctrl+R', run: () => run('loopcut') },
+      if (k === 'fuselage') items.push({ label: 'Extrude ring', icon: 'extrude', keys: firstKey('extrude'), run: () => run('extrude') }, { label: 'Loop cut', icon: 'loopcut', keys: firstKey('loopcut'), run: () => run('loopcut') },
         { label: 'Cross-section', icon: 'ring', sub: [['circle', 'Circle'], ['oval', 'Oval'], ['square', 'Rounded square'], ['teardrop', 'Teardrop'], ['flat', 'Flat bottom']].map(([id, l]) => ({ label: l, run: () => applyRingPreset(id) })) },
-        { label: 'Delete ring', icon: 'trash', keys: 'X', run: () => run('delete') },
-        { label: `Smooth the body: ${['off', '×2', '×4', '×8'][+getItem(S.spec, S.edit.key).smooth || 0]}`, icon: 'smooth', keys: 'Shift+S', run: () => run('smoothBody') });
-      if (k === 'shape') items.push({ label: 'Extrude', icon: 'extrude', keys: 'E', run: () => run('extrude') }, { label: 'Inset', icon: 'inset', keys: 'I', run: () => run('inset') },
-        { label: 'Loop cut', icon: 'loopcut', keys: 'Ctrl+R', run: () => run('loopcut') }, { label: 'Merge', icon: 'merge', keys: 'M', sub: [
+        { label: 'Delete ring', icon: 'trash', keys: firstKey('delete'), run: () => run('delete') },
+        { label: `Smooth the body: ${['off', '×2', '×4', '×8'][+getItem(S.spec, S.edit.key).smooth || 0]}`, icon: 'smooth', keys: firstKey('smoothBody'), run: () => run('smoothBody') });
+      if (k === 'shape') items.push({ label: 'Extrude', icon: 'extrude', keys: firstKey('extrude'), run: () => run('extrude') }, { label: 'Inset', icon: 'inset', keys: firstKey('inset'), run: () => run('inset') },
+        { label: 'Loop cut', icon: 'loopcut', keys: firstKey('loopcut'), run: () => run('loopcut') }, { label: 'Merge', icon: 'merge', keys: firstKey('merge'), sub: [
           { label: 'At centre', run: () => shapeOp('merge', { mode: 'center' }) }, { label: 'At first', run: () => shapeOp('merge', { mode: 'first' }) },
           { label: 'At last', run: () => shapeOp('merge', { mode: 'last' }) }, { label: 'By distance', run: () => shapeOp('merge_distance', { distance: 0.001 }) }] },
-        { label: 'Subdivide', icon: 'smooth', run: () => run('subdivideApply') }, { label: 'Make faces point outwards', icon: 'refresh', keys: 'Shift+N', run: () => run('recalc') },
+        { label: 'Subdivide', icon: 'smooth', run: () => run('subdivideApply') }, { label: 'Make faces point outwards', icon: 'refresh', keys: firstKey('recalc'), run: () => run('recalc') },
         { label: 'Flip faces', icon: 'mirror', run: () => run('flip') },
-        { label: 'Delete', icon: 'trash', keys: 'X', sub: [{ label: 'Vertices', run: () => shapeOp('delete', { what: 'verts' }) }, { label: 'Edges', run: () => shapeOp('delete', { what: 'edges' }) }, { label: 'Faces', run: () => shapeOp('delete', { what: 'faces' }) }] });
+        { label: 'Delete', icon: 'trash', keys: firstKey('delete'), sub: [{ label: 'Vertices', run: () => shapeOp('delete', { what: 'verts' }) }, { label: 'Edges', run: () => shapeOp('delete', { what: 'edges' }) }, { label: 'Faces', run: () => shapeOp('delete', { what: 'faces' }) }] });
       if (k === 'wing') items.push({ label: 'Sweep', icon: 'wing', run: () => run('wingSweep') }, { label: 'Dihedral', icon: 'wing', run: () => run('wingDihedral') }, { label: 'Twist', icon: 'rotate', run: () => run('wingTwist') });
-      items.push('sep', { label: 'Select all', keys: 'A', run: () => run('selectAll') }, { label: 'Select none', keys: 'Alt+A', run: () => run('selectNone') },
-        { label: S.view.prop ? 'Proportional editing: on' : 'Proportional editing: off', icon: 'prop', keys: 'O', run: () => run('prop') },
-        { label: 'Back to Object mode', icon: 'edit', keys: 'Tab', run: () => run('toggleEdit') });
+      items.push('sep', { label: 'Select all', keys: firstKey('selectAll'), run: () => run('selectAll') }, { label: 'Select none', keys: firstKey('selectNone'), run: () => run('selectNone') },
+        { label: S.view.prop ? 'Proportional editing: on' : 'Proportional editing: off', icon: 'prop', keys: firstKey('prop'), run: () => run('prop') },
+        { label: 'Back to Object mode', icon: 'edit', keys: firstKey('toggleEdit'), run: () => run('toggleEdit') });
       showMenu(x, y, `Edit · ${itemName(S.spec, S.edit.key)}`, items);
       return;
     }
@@ -1525,31 +1660,31 @@ function builder(main, doc) {
     const k = S.active;
     const it = k ? getItem(S.spec, k) : null;
     const items = any ? [
-      { label: 'Move', icon: 'move', keys: 'G', run: () => run('grab') },
-      { label: 'Rotate', icon: 'rotate', keys: 'R', run: () => run('rotate') },
-      { label: 'Scale', icon: 'scale', keys: 'S', run: () => run('scale') },
+      { label: 'Move', icon: 'move', keys: firstKey('grab'), run: () => run('grab') },
+      { label: 'Rotate', icon: 'rotate', keys: firstKey('rotate'), run: () => run('rotate') },
+      { label: 'Scale', icon: 'scale', keys: firstKey('scale'), run: () => run('scale') },
       'sep',
-      editModes(S.spec, k) ? { label: 'Edit mode', icon: 'edit', keys: 'Tab', run: () => run('toggleEdit') } : null,
+      editModes(S.spec, k) ? { label: 'Edit mode', icon: 'edit', keys: firstKey('toggleEdit'), run: () => run('toggleEdit') } : null,
       isFixedMesh(k) ? { label: 'Make editable', icon: 'cube', run: () => run('makeEditable') } : null,
-      { label: 'Duplicate', icon: 'copy', keys: 'Shift+D', disabled: !C.duplicate.enabled(), run: () => run('duplicate') },
+      { label: 'Duplicate', icon: 'copy', keys: firstKey('duplicate'), disabled: !C.duplicate.enabled(), run: () => run('duplicate') },
       it && 'mirror' in it ? { label: it.mirror ? 'Mirror: on (×2)' : 'Mirror: off', icon: 'mirror', run: () => run('mirrorPart') } : null,
-      { label: 'Rename', icon: 'edit', keys: 'F2', disabled: !C.rename.enabled(), run: () => run('rename') },
-      { label: 'Hide', icon: 'eyeOff', keys: 'H', run: () => run('hide') },
-      { label: 'Frame selected', icon: 'frame', keys: 'F', run: () => run('frameSel') },
+      { label: 'Rename', icon: 'edit', keys: firstKey('rename'), disabled: !C.rename.enabled(), run: () => run('rename') },
+      { label: 'Hide', icon: 'eyeOff', keys: firstKey('hide'), run: () => run('hide') },
+      { label: 'Frame selected', icon: 'frame', keys: firstKey('frameSel'), run: () => run('frameSel') },
       'sep',
-      { label: 'Delete', icon: 'trash', keys: 'X', run: () => run('delete') },
+      { label: 'Delete', icon: 'trash', keys: firstKey('delete'), run: () => run('delete') },
     ] : [
-      { label: 'Add', icon: 'plus', keys: 'Shift+A', run: () => addMenu(x, y) },
-      { label: 'Select all', icon: 'select', keys: 'A', run: () => run('selectAll') },
-      { label: 'Show everything', icon: 'eye', keys: 'Alt+H', run: () => run('unhide') },
-      { label: 'Frame all', icon: 'frame', keys: 'Home', run: () => run('frameAll') },
+      { label: 'Add', icon: 'plus', keys: firstKey('add'), run: () => addMenu(x, y) },
+      { label: 'Select all', icon: 'select', keys: firstKey('selectAll'), run: () => run('selectAll') },
+      { label: 'Show everything', icon: 'eye', keys: firstKey('unhide'), run: () => run('unhide') },
+      { label: 'Frame all', icon: 'frame', keys: firstKey('frameAll'), run: () => run('frameAll') },
       'sep',
       { label: 'View', icon: 'cube', sub: [
-        { label: 'Top', keys: 'Numpad 7', run: () => vp.setView('top') }, { label: 'Front', keys: 'Numpad 1', run: () => vp.setView('front') },
-        { label: 'Right', keys: 'Numpad 3', run: () => vp.setView('right') }, { label: 'Perspective / ortho', keys: 'Numpad 5', run: () => vp.toggleOrtho() },
-        { label: 'Cockpit view', keys: 'Numpad 0', disabled: !S.spec.cockpit, run: () => run('viewCockpit') },
-        { label: 'Quad view', keys: 'Ctrl+Alt+Q', run: () => run('quad') }] },
-      { label: 'Keyboard and mouse…', icon: 'help', keys: '?', run: () => run('help') },
+        { label: 'Top', keys: firstKey('viewTop'), run: () => vp.setView('top') }, { label: 'Front', keys: firstKey('viewFront'), run: () => vp.setView('front') },
+        { label: 'Right', keys: firstKey('viewRight'), run: () => vp.setView('right') }, { label: 'Perspective / ortho', keys: firstKey('ortho'), run: () => vp.toggleOrtho() },
+        { label: 'Cockpit view', keys: firstKey('viewCockpit'), disabled: !S.spec.cockpit, run: () => run('viewCockpit') },
+        { label: 'Quad view', keys: firstKey('quad'), run: () => run('quad') }] },
+      { label: 'Keyboard and mouse…', icon: 'help', keys: firstKey('help'), run: () => run('help') },
     ];
     showMenu(x, y, any ? (S.selected.length > 1 ? `${S.selected.length} parts` : itemName(S.spec, k)) : 'Plane', items);
   }
@@ -1646,14 +1781,16 @@ function builder(main, doc) {
         ${g('Empty', fmtKg(f.empty_mass_kg), '', 'Estimated empty weight')}
         ${g('Gross', fmtKg(f.gross_mass_kg), '', 'With fuel')}
         ${g('CG', fmt(cg[2], 2), 'm', 'Centre of gravity along the body (z, forward is +)')}
+        ${f.hover ? heliGauges(f.hover, g) : `
         ${g('NP', fmt(f.neutral_point_z, 2), 'm', 'Neutral point along the body (z)')}
         ${g('Margin', fmt(f.static_margin_percent, 0), '%', 'Static margin: how far the neutral point is behind the centre of gravity, in mean chords')}
         ${g('Thrust/weight', fmt(f.thrust_to_weight, 2), '')}
         ${g('Stall', fmt(f.stall_speed_knots, 0), 'kt', `${fmt(f.stall_speed_ms * 3.6, 0)} km/h`)}
+        ${perfGauges(f.performance, g)}`}
         ${g('Span', fmt(st.span_m, 1), 'm')}
         ${g('Length', fmt(st.length_m, 1), 'm')}
-        ${g('Wing area', fmt(f.wing_area_m2, 1), 'm²', 'Wings and tailplanes')}
-        ${g('Loading', fmt(f.wing_loading_kg_m2, 0), 'kg/m²', 'Wing loading')}
+        ${f.hover ? '' : `${g('Wing area', fmt(f.wing_area_m2, 1), 'm²', 'Wings and tailplanes')}
+        ${g('Loading', fmt(f.wing_loading_kg_m2, 0), 'kg/m²', 'Wing loading')}`}
       </div>
       <div class="stab"><span class="label-caps">Stability</span>${stabilityPill(f)}</div>
       <div class="checks-toggle">
@@ -1744,6 +1881,53 @@ function builder(main, doc) {
     return null;
   }
 
+  // ---- performance estimate (FlightModel's Performance: half fuel, no weapons)
+  const kmh = ms => `${fmt(ms * 3.6, 0)} km/h`;
+  const ceilingText = m => (m >= 20000 ? '20,000+ m' : `${fmt(m, 0)} m`);
+  function perfGauges(p, g) {
+    if (!p || !(p.top_speed_sea_level_ms > 0)) return '';
+    return g('Top speed', fmt(p.top_speed_sea_level_ms * 3.6, 0), 'km/h', `Near the ground; ${kmh(p.top_speed_ms)} (Mach ${fmt(p.top_speed_mach, 2)}) at ${fmt(p.top_speed_altitude_m, 0)} m. Estimate.`)
+      + g('Climb', fmt(p.climb_rate_ms, 0), 'm/s', `Best climb near the ground, at ${kmh(p.best_climb_speed_ms)}. Ceiling ${ceilingText(p.ceiling_m)}. Estimate.`)
+      + g('Turn', fmt(p.sustained_turn_deg_s, 0), '°/s', `Sustained turn near the ground (${fmt(p.sustained_turn_g, 1)} g at ${kmh(p.sustained_turn_speed_ms)}); ${fmt(p.instant_turn_deg_s, 0)}°/s for a moment at ${kmh(p.corner_speed_ms)}. Estimate.`);
+  }
+  // ---- helicopters (FlightModel's Hover estimate)
+  function heliGauges(h, g) {
+    return g('Hover power', `×${fmt(h.power_margin, 2)}`, '', `Engines give ${fmt(h.power_kw, 0)} kW; hovering takes about ${fmt(h.hover_power_kw, 0)} kW. Under ×1 it can't hover. Estimate.`)
+      + g('Hover ceiling', fmt(h.hover_ceiling_m, 0), 'm', 'Highest it can hover, out of ground effect. Estimate.')
+      + g('Top speed', fmt(h.top_speed_ms * 3.6, 0), 'km/h', `Near the ground, limited by ${h.top_speed_limit}. Estimate.`)
+      + g('Rotor', fmt(h.disc_loading_nm2, 0), 'N/m²', `Disc loading (150 to 500 is usual). Tip speed ${fmt(h.tip_speed_ms, 0)} m/s, blade loading ${fmt(h.blade_loading, 3)}.`);
+  }
+  function hoverSection(h) {
+    const row = (k, v) => `<dt>${esc(k)}</dt><dd class="num">${v}</dd>`;
+    const torque = { tail: 'tail rotor', fan: 'ducted fan', notar: 'NOTAR tail', rotors: 'the rotors turning opposite ways', none: 'nothing' }[h.anti_torque] || h.anti_torque;
+    return `<div class="perf"><h4 class="label-caps">Helicopter (estimate)</h4><dl class="perf-grid">
+        ${row('Layout', `${esc(h.layout)} main rotor${h.layout === 'single' ? '' : 's'}, torque cancelled by ${esc(torque)}`)}
+        ${row('Hover', `${fmt(h.hover_power_kw, 0)} kW of ${fmt(h.power_kw, 0)} kW (×${fmt(h.power_margin, 2)})`)}
+        ${row('Hover ceiling', `${fmt(h.hover_ceiling_m, 0)} m`)}
+        ${row('Top speed', h.top_speed_ms > 0 ? `${kmh(h.top_speed_ms)} (limited by ${esc(h.top_speed_limit)})` : '–')}
+        ${row('Climb straight up', `${fmt(h.vertical_climb_ms, 1)} m/s`)}
+        ${row('Disc loading', `${fmt(h.disc_loading_nm2, 0)} N/m² over ${fmt(h.disc_area_m2, 1)} m²`)}
+        ${row('Tip speed', `${fmt(h.tip_speed_ms, 0)} m/s`)}
+        ${row('Blade loading', fmt(h.blade_loading, 3))}
+        ${h.tail_thrust_needed_n > 0 ? row('Tail push', `${fmt(h.tail_thrust_n, 0)} N of ${fmt(h.tail_thrust_needed_n, 0)} N needed at full power`) : ''}
+      </dl><p class="faint small">${esc(h.note)} Weight ${fmtKg(h.mass_kg)}.</p></div>`;
+  }
+
+  function performanceSection(p) {
+    if (S.analysis?.flight?.hover) return hoverSection(S.analysis.flight.hover);
+    if (!p) return '';
+    if (!(p.top_speed_sea_level_ms > 0)) return p.note ? `<p class="muted small">${esc(p.note)}</p>` : '';
+    const row = (k, v) => `<dt>${esc(k)}</dt><dd class="num">${v}</dd>`;
+    return `<div class="perf"><h4 class="label-caps">Performance (estimate)</h4><dl class="perf-grid">
+        ${row('Top speed near the ground', kmh(p.top_speed_sea_level_ms) + (p.top_speed_dry_ms > 0 ? ` (${kmh(p.top_speed_dry_ms)} without afterburner)` : ''))}
+        ${row('Top speed at its best height', `${kmh(p.top_speed_ms)}, Mach ${fmt(p.top_speed_mach, 2)} at ${fmt(p.top_speed_altitude_m, 0)} m`)}
+        ${row('Best climb', `${fmt(p.climb_rate_ms, 0)} m/s at ${kmh(p.best_climb_speed_ms)}`)}
+        ${row('Ceiling', ceilingText(p.ceiling_m))}
+        ${row('Sustained turn', `${fmt(p.sustained_turn_deg_s, 1)}°/s at ${kmh(p.sustained_turn_speed_ms)} (${fmt(p.sustained_turn_g, 1)} g)`)}
+        ${row('Fastest turn for a moment', `${fmt(p.instant_turn_deg_s, 1)}°/s at ${kmh(p.corner_speed_ms)} (corner speed)`)}
+      </dl><p class="faint small">${esc(p.note)} Weight ${fmtKg(p.mass_kg)}, g limit ${fmt(p.g_limit, 1)}.</p></div>`;
+  }
+
   function renderChecks() {
     const a = S.analysis;
     const box = $('#checks');
@@ -1753,6 +1937,7 @@ function builder(main, doc) {
     const ic = l => icon(l === 'good' ? 'checkCircle' : l === 'note' ? 'info' : l === 'warning' ? 'warn' : 'xCircle');
     const fixes = [];
     box.innerHTML = `<h3>Flight check <button type="button" class="icon-btn" aria-label="Close">${icon('x')}</button></h3>
+      ${performanceSection(a.flight.performance)}
       ${takeoffSection(fixes)}
       <ul class="checks">${checks.map(c => {
         const fx = c.level !== 'good' && (c.level !== 'note' || /pitch reach/.test(c.message)) ? fixFor(c) : null;
@@ -1959,6 +2144,10 @@ function builder(main, doc) {
   }
 
   async function testFly() {
+    if (S.analysis?.flight?.hover) {
+      toast('Helicopters fly in the game from the helicopter update on. Until then the mod leaves them out; the builder shows how this one hovers.', { kind: 'info', timeout: 9000 });
+      return;
+    }
     if ((isDirty() || !S.planeId) && !(await save())) return;
     const a = S.analysis;
     if (a?.flight?.has_problems) {
@@ -1989,6 +2178,8 @@ function builder(main, doc) {
     el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up);
   });
 
+  // Element modes only make sense in Edit mode (their keys are digits, which do nothing in Object mode).
+  const EDIT_ONLY = new Set(['modeVert', 'modeEdge', 'modeFace']);
   const onKey = e => {
     if (dialogOpen() || menuOpen()) return;
     const mod = e.ctrlKey || e.metaKey;
@@ -2002,14 +2193,7 @@ function builder(main, doc) {
     if (typing) return;
     const code = e.code;
     if (S.pending && e.key === 'Escape') { e.preventDefault(); cancelPending(); $('#xf-readout').hidden = true; return; }
-    const go1 = (id, ...a) => { e.preventDefault(); run(id, ...a); };
-    // Number pad views (and the same with Ctrl for the opposite side).
-    if (code === 'Numpad1') return go1(mod ? 'viewBack' : 'viewFront');
-    if (code === 'Numpad3') return go1(mod ? 'viewLeft' : 'viewRight');
-    if (code === 'Numpad7') return go1(mod ? 'viewBottom' : 'viewTop');
-    if (code === 'Numpad5') return go1('ortho');
-    if (code === 'Numpad0') return go1('viewCockpit');
-    if (code === 'NumpadDecimal') return go1('frameSel');
+    // Number pad 8/2/4/6 orbit (fixed keys).
     if (code === 'Numpad8' || code === 'Numpad2' || code === 'Numpad4' || code === 'Numpad6') {
       e.preventDefault();
       const r = vp.activeRig;
@@ -2017,56 +2201,21 @@ function builder(main, doc) {
       vp.requestRender(); updateViewName(); markHeader();
       return;
     }
-    if (mod && e.altKey && k === 'q') return go1('quad');
-    if (mod && !e.shiftKey && k === 'z') return go1('undo');
-    if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) return go1('redo');
-    if (mod && k === 'r') return go1('loopcut');
-    if (mod && k === 'i') return go1('selectInvert');
-    if (mod) return;
-    if (e.altKey && k === 'a') return go1('selectNone');
-    if (e.altKey && k === 'h') return go1('unhide');
-    if (e.altKey && k === 'z') return go1('xray');
-    if (e.altKey) return;
-    if (e.key === 'Tab' && e.shiftKey) return go1('snap');
-    if (e.key === 'Tab') return go1('toggleEdit');
-    if (e.key === '?' || e.key === 'F1') return go1('help');
-    if (e.key === 'F2') return go1('rename');
-    if (e.key === 'Home') return go1('frameAll');
-    if (e.key === 'Delete' || e.key === 'Backspace') return go1('delete');
     if (e.key === 'Escape') {
       if (!$('#checks').hidden) toggleChecks();
       else if (S.boxMode) S.boxMode = false;
       return;
     }
+    // Everything else: the command the player's keys (Settings, Builder keys) give this key.
+    const combo = comboOf(e);
+    const id = commandFor(combo);
+    if (!id) return;
+    if (EDIT_ONLY.has(id) && !inEdit()) return;
+    e.preventDefault();
+    // Add, merge and delete open their menu at the mouse (Delete and Backspace delete straight away, as before).
     const m = lastMouse();
-    if (e.shiftKey) {
-      if (k === 'a') return go1('add', m.x, m.y);
-      if (k === 'd') return go1('duplicate');
-      if (k === 'h') return go1('hideOthers');
-      if (k === 'z') return go1('wire');
-      if (k === 'm') return go1('measure');
-      if (k === 's') return go1('smoothBody');
-      if (k === 'n') return go1('recalc');
-      return;
-    }
-    switch (k) {
-      case 'g': return go1('grab');
-      case 'r': return go1('rotate');
-      case 's': return go1('scale');
-      case 'w': return go1('tool-select');
-      case 'a': return go1('selectAll');
-      case 'b': return go1('boxSelect');
-      case 'x': return go1('delete', m.x, m.y);
-      case 'h': return go1('hide');
-      case 'f': return go1('frameSel');
-      case 'e': return go1('extrude');
-      case 'i': return go1('inset');
-      case 'm': return go1('merge', m.x, m.y);
-      case 'o': return go1('prop');
-      case '1': if (inEdit()) return go1('modeVert'); return;
-      case '2': if (inEdit()) return go1('modeEdge'); return;
-      case '3': if (inEdit()) return go1('modeFace'); return;
-    }
+    if (id === 'add' || id === 'merge' || (id === 'delete' && combo !== 'Delete' && combo !== 'Backspace')) run(id, m.x, m.y);
+    else run(id);
   };
   const onKeyUp = e => { if (S.modal) S.modal.keyUp(e); };
   window.addEventListener('keydown', onKey);
@@ -2093,9 +2242,9 @@ function builder(main, doc) {
   window.openplaneBuilder = {
     get state() { return S; }, run, select, vp,
     acceptDrop(files) {
-      const ok = files.every(f => /.(obj|png|jpe?g|webp)$/i.test(f.name));
+      const ok = files.every(f => /\.(obj|stl|glb|gltf|png|jpe?g|webp)$/i.test(f.name));
       if (!ok) return false;
-      for (const f of files) { if (/.obj$/i.test(f.name)) importObj(f); else addReference(null, f); }
+      for (const f of files) { if (MODEL_RX.test(f.name)) importObj(f); else addReference(null, f); }
       return true;
     },
     hasUnsavedChanges: () => !S.destroyed && (isDirty() || !S.planeId),

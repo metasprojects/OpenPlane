@@ -74,6 +74,7 @@ namespace OpenPlane.Mod
             }
             Line($"OpenPlane self-test {DateTime.Now:yyyy-MM-dd HH:mm:ss}, mission \"{MissionManager.CurrentMission?.Name}\", {Registry.Planes.Count} OpenPlane planes, " +
                  $"testing {Selected().Count} ({string.Join(", ", Selected().Select(p => p.Definition.unitName))}), phases {Plugin.SelfTestPhases.Value}");
+            ProbeDecalShaders();
 
             var hq = FactionRegistry.HQLookup.Values.FirstOrDefault(h => h != null);
             var airbases = FactionRegistry.airbaseLookup.Values.Where(a => a != null).ToList();
@@ -245,6 +246,7 @@ namespace OpenPlane.Mod
 
             if (Phase("landing")) yield return StartCoroutine(LandingPhase(hq, ours));
             if (Phase("weapons")) yield return StartCoroutine(WeaponsPhase(hq, ours));
+            if (Phase("damage")) yield return StartCoroutine(DamagePhase(hq, ours));
 
             if (_film != null) yield return StartCoroutine(Showcase(hq, ours));
 
@@ -318,7 +320,7 @@ namespace OpenPlane.Mod
                 var com = bodies.Aggregate(Vector3.zero, (acc, rb) => acc + rb.worldCenterOfMass * rb.mass) / mass;
                 var fwd = a.transform.forward; var up = a.transform.up;
                 // Each control surface sits on its part's own object (parts leave the plane's hierarchy in full physics).
-                var pitchParts = new HashSet<AeroPart>(parts.OfType<AeroPart>().Where(p => p.GetComponents<ControlSurface>().Any(c => c != null && Mathf.Abs(c.pitchRange) > 0.01f)));
+                var pitchParts = new HashSet<AeroPart>(parts.OfType<AeroPart>().Where(p => p.GetComponents<ControlSurface>().Any(c => c != null && !c.flap && Mathf.Abs(c.pitchRange) > 0.01f)));
                 double stiff = 0, ctrl = 0, area = 0;
                 var lines = new List<string>();
                 foreach (var p in parts.OfType<AeroPart>())

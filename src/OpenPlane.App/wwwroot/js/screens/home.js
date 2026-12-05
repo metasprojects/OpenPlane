@@ -168,7 +168,12 @@ async function loadPlanes(page) {
     return;
   }
   const grid = html(`<div class="plane-grid"></div>`);
-  for (const p of data.planes) grid.append(planeCard(p, page, drafts.has(p.id)));
+  // Families stay together: each variant right after the plane it was made from (then the rest of its family).
+  const familyOf = p => p.origin?.variant_of || p.design_id || p.id;
+  const firstAt = new Map();
+  data.planes.forEach((p, i) => { const k = familyOf(p); if (!firstAt.has(k) || !p.origin?.variant_of) firstAt.set(k, Math.min(firstAt.get(k) ?? i, i)); });
+  const ordered = data.planes.map((p, i) => ({ p, i })).sort((a, b) => (firstAt.get(familyOf(a.p)) - firstAt.get(familyOf(b.p))) || ((a.p.origin?.variant_of ? 1 : 0) - (b.p.origin?.variant_of ? 1 : 0)) || (a.i - b.i));
+  for (const { p } of ordered) grid.append(planeCard(p, page, drafts.has(p.id)));
   host.replaceChildren(grid);
 }
 
@@ -195,7 +200,7 @@ function planeCard(p, page, hasDraft = false) {
   const card = html(`<article class="card plane-card ${p.error ? 'broken' : ''}" aria-label="${esc(p.name)}">
       <div class="thumb">${thumb}</div>
       <div class="body">
-        <div class="name" title="${esc(p.name)}">${esc(p.name)}</div>
+        <div class="name" title="${esc(p.name)}">${esc(p.name)}${p.origin?.variant_of ? ` <span class="pill" title="A variant in the ${esc(p.origin.family || '')} family">variant ${esc(p.origin.variant_label || '')}</span>` : ''}</div>
         ${p.error ? `<div class="small" style="color:var(--bad)">${esc(p.error)}</div>` : `
         <div class="meta"><span class="num">${fmt(p.span_m, 1)} m span</span><span class="num">${fmt(p.length_m, 1)} m long</span><span title="${esc(donorLabel(p.donor))}">on ${esc(p.donor)}</span></div>
         <div class="credit" title="${esc(originText(p.origin, p.author))}">${esc(originText(p.origin, p.author))}</div>
@@ -206,7 +211,8 @@ function planeCard(p, page, hasDraft = false) {
       <div class="actions">
         ${p.error ? '<span style="margin-right:auto"></span>' : `<button type="button" class="btn small" data-a="edit">${icon('edit', 'sm')}Edit</button>`}
         ${p.error ? '' : `<button type="button" class="icon-btn" data-a="share" title="Share" aria-label="Share ${esc(p.name)}">${icon('share')}</button>
-        <button type="button" class="icon-btn" data-a="dup" title="Duplicate" aria-label="Duplicate ${esc(p.name)}">${icon('copy')}</button>`}
+        <button type="button" class="icon-btn" data-a="dup" title="Duplicate" aria-label="Duplicate ${esc(p.name)}">${icon('copy')}</button>
+        <button type="button" class="icon-btn" data-a="variant" title="Make a variant (same family, its own engines, loadout or paint)" aria-label="Make a variant of ${esc(p.name)}">${icon('plus')}</button>`}
         <button type="button" class="icon-btn" data-a="reveal" title="Show in folder" aria-label="Show ${esc(p.name)} in its folder">${icon('folder')}</button>
         <button type="button" class="icon-btn danger" data-a="delete" title="Delete" aria-label="Delete ${esc(p.name)}">${icon('trash')}</button>
       </div>
@@ -219,6 +225,13 @@ function planeCard(p, page, hasDraft = false) {
       const r = await api.post(`/api/planes/${p.id}/duplicate`);
       toast(`Made a copy: "${r.plane.name}".`, { kind: 'good' });
       loadPlanes(page);
+    } catch (e) { showError(e); }
+  });
+  on('variant', async () => {
+    try {
+      const r = await api.post(`/api/planes/${p.id}/variant`);
+      toast(`Made "${r.plane.name}", a variant in the ${r.plane.origin?.family || p.name} family. Change its engines, loadout or paint.`, { kind: 'good', timeout: 7000 });
+      go(`#/build/${r.plane.id}`);
     } catch (e) { showError(e); }
   });
   on('reveal', () => api.post(`/api/planes/${p.id}/reveal`).catch(showError));

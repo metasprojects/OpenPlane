@@ -60,10 +60,10 @@ export function cheatSheet(commands) {
     if (!groups.has(c.group)) groups.set(c.group, []);
     groups.get(c.group).push(c);
   }
-  const kb = keys => keys.split(' / ').map(k => k.split('+').map(p => `<kbd>${esc(p)}</kbd>`).join('+')).join(' or ');
+  const kb = keys => keys.split(' / ').map(k => k.split(/\+(?=.)/).map(p => `<kbd>${esc(p)}</kbd>`).join('+')).join(' or ');
   return modal(close => {
     const el = html(`<div style="display:contents"><h2 tabindex="-1" autofocus style="outline:none">Keyboard and mouse</h2>
-      <p class="muted small">Everything here also has a button: the tool shelf on the left, the header above the view, and the right-click menu. Hover any button to see its shortcut. The Steam Deck has no number pad, so every view has a header button too.</p>
+      <p class="muted small">Everything here also has a button: the tool shelf on the left, the header above the view, and the right-click menu. Hover any button to see its shortcut. The Steam Deck has no number pad, so every view has a header button too. To change these keys, go to Settings, Builder keys.</p>
       <div class="cheat-grid">
         <div><h3>Mouse</h3><dl>
           <dt>Select</dt><dd><kbd>Left click</kbd></dd>

@@ -1,5 +1,78 @@
 # Changelog
 
+## 0.2.0
+
+Tested in game on 2026-12-05 with 18 planes (the four starters, the flying-wing template, 12 converted planes and a test
+plane with decals, weapon rules and a glass cockpit): all 18 take off from a runway with AI pilots (0.1.1: 15 of 16),
+16 of 18 fly from an air start, and most land and park. Two previews stay **off** until you switch them on: own airframe
+and helicopters. The cockpit features are new: tell me what breaks.
+
+**Builder**
+- Any builder key can be changed in Settings, Builder keys: click it and press the new key. Laptops without a number
+  pad can give the views other keys. "Reset all to Blender's keys" puts them back.
+- Import 3D models as `.stl` (most CAD programs export it), `.glb` and `.gltf` as well as `.obj`. You pick the units
+  (millimetres, inches and more) and which way is up; a model with more than 200,000 triangles is simplified instead
+  of refused.
+- Performance estimate: the readouts show top speed, climb and turn rate, and the flight check a Performance section
+  (top speed near the ground and at its best height with Mach, ceiling, sustained and momentary turns, corner speed).
+- Variants: "Make a variant" on My planes copies a plane into its family (B, C, or a name of your own) to give it
+  other engines, a loadout or paint; families stay together in the list.
+
+**Weapons**
+- Each hardpoint carries only the weapon kinds ticked for it in the builder, and the plane's settings have a "Never
+  carries" list (heat-seeking, radar or air-to-ground missiles, bombs, rockets, drop tanks, gun pods, nuclear weapons).
+- Gun calibre works: each gun becomes the game's gun nearest the calibre set, with the same weight of ammunition.
+
+**Decals**
+- Add, Decal: a PNG or JPEG picture placed by clicking the plane (roundels, numbers, nose art), with its size, turn,
+  opacity and a copy on the other side that reads the same way. In the game it is wrapped onto the body and wings.
+
+**Flying wings (experimental)**
+- A "split rudder" control surface: it splits open at a wingtip to yaw the plane by drag (and on both sides at idle, as
+  an airbrake), so planes without a fin can steer. A "Flying wing" template to start from: it flies and takes off on
+  the default path, but its landings are poor (it often goes around), and it doesn't fly on its own airframe yet.
+
+**Swing wings (design)**
+- A wing can sweep back in flight: pivot, how far, and by speed or by the pilot; the builder shows it swept. In the game
+  the wings stay forward for now.
+
+**Cockpits (new: tell me what breaks)**
+- Cockpit kits in the cockpit's properties: analog jet, glass cockpit (three screens with pages) and helicopter, each with
+  consoles, warning lights, stick, throttle and gear lever around the pilot's eye.
+- Screens can show the game's own radar and map picture and its targeting camera, and fuel, weapons and threat pages;
+  a screen can have several pages (the ] key shows the next one in the game).
+- Warning lights: missile coming, low fuel, stall, gear down, damage, master caution.
+- Per plane: the game's head-up display on or off, and the helmet display on or off.
+- "Hide the barrel from the cockpit": a nose gun no longer blocks the cockpit view and still shows from outside.
+
+**Multiplayer**
+- Joining a game by IP address now checks the planes too: a player with different OpenPlane planes gets a clear message
+  instead of joining and falling out of step.
+
+**Helicopters (preview)**
+- Design helicopters in the builder: main rotors, tail rotors, ducted fans (fenestron), a NOTAR look, coaxial and tandem
+  pairs, turboshaft engines and skids, with three templates (light scout, utility, attack). The builder checks how it
+  hovers: power to hover, hover ceiling, top speed, tip speed, blade and disc loading, and whether the tail cancels the
+  rotor's torque. The game flies them from the helicopter update on; until then the mod leaves them out (testers can turn
+  on [Experimental] Helicopters in the mod's settings: they are built on the stock Chicane or Ibis, its rotor moved to
+  the design's hub and resized).
+
+**Own airframe (preview)**
+- Settings, "Experimental: own airframe": let every plane, or the planes you pick, fly on its own wings, tail, control
+  surfaces, landing gear and fuel tanks, and take hits where its own parts are. Still being tested, so it starts off.
+
+**Reporting problems**
+- The GitHub issue form asks for the app's problem report (Settings, Help and problems, Copy a problem report).
+
+**Known limits**
+- Own airframe (preview, off by default): the starters fly, take hits where their own parts are and break where they're
+  hit, but the OP-4 Lanner broke its nose wheel on one takeoff run and the flying wing doesn't fly on it yet.
+- Helicopters (preview, off by default): they spawn on the stock helicopters but don't fly yet.
+- In the in-game test the converted AB-4 Alkyon was lost once from an air start, and the converted HG-II broke a wheel
+  landing. Gun pods on wing pylons keep the stock calibre; "Hide the barrel" works on guns built into the plane.
+- The cockpit screens, warning lights and HUD/HMD switches weren't in the automatic in-game test; joining by IP with
+  different planes hasn't been tried with two players yet. Swing wings stay forward in the game.
+
 ## 0.1.1
 
 **A fourth starter plane: OP-4 Lanner**

@@ -159,7 +159,8 @@ public sealed class PlaneLibrary
     /// new name is free (all or nothing: if the old file can't be renamed, nothing changes and the save fails). Without
     /// one it makes a new file with a new plane id. The conversion report is kept.
     /// </summary>
-    public PlaneSummary Save(string? id, PlaneSpec spec, List<MeshData> sourceMeshes, IDictionary<string, byte[]>? referenceImages = null)
+    public PlaneSummary Save(string? id, PlaneSpec spec, List<MeshData> sourceMeshes, IDictionary<string, byte[]>? referenceImages = null,
+                             IDictionary<string, byte[]>? decalImages = null)
     {
         lock (_writeLock)
         {
@@ -186,7 +187,7 @@ public sealed class PlaneLibrary
             if (existing == null)
             {
                 var target = UniqueFile(Folder, plane.Design.Name);
-                BuilderPackage.Write(target, spec, plane, report, thumb, referenceImages);
+                BuilderPackage.Write(target, spec, plane, report, thumb, referenceImages, decalImages);
                 _cache.TryRemove(target, out _);
                 return Summary(target);
             }
@@ -195,7 +196,7 @@ public sealed class PlaneLibrary
             bool rename = !string.Equals(Path.GetFullPath(wanted), existing, StringComparison.OrdinalIgnoreCase) && !File.Exists(wanted);
             if (!rename)
             {
-                BuilderPackage.Write(existing, spec, plane, report, thumb, referenceImages);
+                BuilderPackage.Write(existing, spec, plane, report, thumb, referenceImages, decalImages);
                 _cache.TryRemove(existing, out _);
                 return Summary(existing);
             }
@@ -203,7 +204,7 @@ public sealed class PlaneLibrary
             // write fails, the old file gets its old name back. Either way there is never a second copy.
             try { File.Move(existing, wanted); }
             catch (IOException e) { throw new UserFacingException($"\"{Path.GetFileName(existing)}\" couldn't be renamed ({e.Message}). If Nuclear Option or another program has it open, close it and save again."); }
-            try { BuilderPackage.Write(wanted, spec, plane, report, thumb, referenceImages); }
+            try { BuilderPackage.Write(wanted, spec, plane, report, thumb, referenceImages, decalImages); }
             catch
             {
                 try { File.Move(wanted, existing); } catch { }
@@ -262,9 +263,49 @@ public sealed class PlaneLibrary
         lock (_writeLock)
         {
             var target = UniqueFile(Folder, spec.Name);
-            BuilderPackage.Write(target, spec, plane, opened.Contents.Report, ThreeView.RenderPng(plane.Design, plane.Meshes, 300), opened.ReferenceImages);
+            BuilderPackage.Write(target, spec, plane, opened.Contents.Report, ThreeView.RenderPng(plane.Design, plane.Meshes, 300), opened.ReferenceImages, opened.Contents.DecalImages);
             return Summary(target);
         }
+    }
+
+    /// <summary>
+    /// A variant: a copy that stays in the original's family (same body to start with, then its own engines, loadout or
+    /// paint). It is its own plane in the game; My planes keeps the family together and Share can pack it as one.
+    /// </summary>
+    public PlaneSummary MakeVariant(string id, string? label)
+    {
+        var opened = Open(id);
+        var baseSpec = opened.Spec;
+        var spec = BuilderJson.Clone(baseSpec);
+        var origin = spec.Origin ?? new DesignOrigin { Source = "openplane" };
+        string family = origin.Family ?? baseSpec.Name;
+        string root = origin.VariantOf ?? baseSpec.Id ?? opened.Contents.Design.Id ?? "";
+        var all = List();
+        var used = new HashSet<string>(all.Where(p => (p.Origin?.VariantOf ?? p.DesignId) == root).Select(p => p.Origin?.VariantLabel ?? "A"), StringComparer.OrdinalIgnoreCase);
+        string next = label?.Trim() is { Length: > 0 } l ? (l.Length > 40 ? l.Substring(0, 40) : l) : NextLetter(used);
+        spec.Origin = new DesignOrigin
+        {
+            Source = origin.Source, CraftName = origin.CraftName, Builder = origin.Builder, SourceVersion = origin.SourceVersion,
+            ConvertedWith = origin.ConvertedWith, VariantOf = root, Family = family, VariantLabel = next,
+        };
+        spec.Name = $"{family} {next}";
+        if (all.Any(p => string.Equals(p.Name, spec.Name, StringComparison.OrdinalIgnoreCase))) spec.Name = CopyName(spec.Name);
+        spec.DesignHash = null;
+        spec.Id = OplanePackage.NewId(); // a variant is a different plane in the game
+        var plane = DesignGenerator.Generate(spec, opened.SourceMeshes);
+        lock (_writeLock)
+        {
+            var target = UniqueFile(Folder, spec.Name);
+            BuilderPackage.Write(target, spec, plane, opened.Contents.Report, ThreeView.RenderPng(plane.Design, plane.Meshes, 300), opened.ReferenceImages, opened.Contents.DecalImages);
+            return Summary(target);
+        }
+    }
+
+    /// <summary>The next free variant letter: B, C, ... (the first plane counts as A).</summary>
+    private static string NextLetter(HashSet<string> used)
+    {
+        for (char c = 'B'; c <= 'Z'; c++) if (!used.Contains(c.ToString())) return c.ToString();
+        for (int i = 2; ; i++) if (!used.Contains($"Variant {i}")) return $"Variant {i}";
     }
 
     private string CopyName(string name)

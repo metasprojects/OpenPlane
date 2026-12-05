@@ -186,7 +186,12 @@ export const DONORS = {
   QuadVTOL1: 'Four-fan VTOL (QuadVTOL1)',
   VTOLTrainer1: 'VTOL trainer (VTOLTrainer1)',
 };
-export const donorLabel = key => DONORS[key] || key;
+/** The stock helicopters a helicopter is built on. */
+export const HELI_DONORS = {
+  AttackHelo1: 'Attack helicopter (SAH-46 Chicane)',
+  UtilityHelo1: 'Utility helicopter (UH-80 Ibis)',
+};
+export const donorLabel = key => DONORS[key] || HELI_DONORS[key] || key;
 
 export function originText(origin, author) {
   if (!origin) return author ? `By ${author}` : '';

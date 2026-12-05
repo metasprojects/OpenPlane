@@ -60,6 +60,15 @@ public static class Endpoints
             return ApiJson.Ok(SettingsView(s, note));
         });
 
+        // The builder's keys (Settings, Builder keys). Saved on their own, so the other Settings saves never touch them.
+        app.MapPut("/api/settings/keys", async (HttpRequest req) =>
+        {
+            var body = await ApiJson.Body<KeysRequest>(req);
+            var keys = AppSettings.CleanBuilderKeys(body.Keys);
+            s.Settings.Update(cur => cur.BuilderKeys = keys);
+            return ApiJson.Ok(new { keys });
+        });
+
         app.MapPost("/api/settings/detect", () =>
         {
             s.Paths.Refresh();
@@ -147,6 +156,7 @@ public static class Endpoints
             var opened = s.Planes.Open(id);
             var meshSet = opened.SourceMeshes.Count > 0 ? s.Meshes.Register(opened.SourceMeshes) : "";
             s.References.AddAll(opened.ReferenceImages);
+            s.References.AddAll(opened.Contents.DecalImages);
             var path = s.Planes.PathFor(id);
             return ApiJson.Ok(new
             {
@@ -170,7 +180,7 @@ public static class Endpoints
         app.MapPost("/api/planes", async (HttpRequest req) =>
         {
             var body = await ApiJson.Body<ApiJson.SpecRequest>(req);
-            var plane = s.Planes.Save(null, body.Spec, MeshesFor(s, body.MeshSet), s.References.For(body.Spec));
+            var plane = s.Planes.Save(null, body.Spec, MeshesFor(s, body.MeshSet), s.References.For(body.Spec), s.References.ForDecals(body.Spec));
             return ApiJson.Ok(new { plane });
         });
 
@@ -183,11 +193,13 @@ public static class Endpoints
                 if (Math.Abs((now - opened.ToUniversalTime()).TotalSeconds) > 2)
                     throw new UserFacingException("This plane's file was changed outside the builder after you opened it (another window, a copy from a friend, or a restore).", 409);
             }
-            var plane = s.Planes.Save(id, body.Spec, MeshesFor(s, body.MeshSet), s.References.For(body.Spec));
+            var plane = s.Planes.Save(id, body.Spec, MeshesFor(s, body.MeshSet), s.References.For(body.Spec), s.References.ForDecals(body.Spec));
             return ApiJson.Ok(new { plane });
         });
 
         app.MapPost("/api/planes/{id}/duplicate", (string id) => ApiJson.Ok(new { plane = s.Planes.Duplicate(id) }));
+        // A variant stays in the plane's family (?label= names it; B, C, ... otherwise).
+        app.MapPost("/api/planes/{id}/variant", (string id, HttpRequest req) => ApiJson.Ok(new { plane = s.Planes.MakeVariant(id, req.Query["label"].ToString()) }));
 
         app.MapDelete("/api/planes/{id}", (string id) =>
         {
@@ -311,6 +323,14 @@ public static class Endpoints
             return ApiJson.Ok(s.Installer.SetHostRules(body));
         });
 
+        // Own airframe (0.2 preview): the mod's [Experimental] OwnAirframe, as off, all or some planes.
+        app.MapGet("/api/own-airframe", () => ApiJson.Ok(s.Installer.OwnAirframe()));
+        app.MapPut("/api/own-airframe", async (HttpRequest req) =>
+        {
+            var body = await ApiJson.Body<ModInstaller.OwnAirframeView>(req);
+            return ApiJson.Ok(s.Installer.SetOwnAirframe(body));
+        });
+
         // ------------------------------------------------------------ is a newer OpenPlane out? (once per start, if allowed)
         app.MapGet("/api/update", async () =>
             ApiJson.Ok(await s.Updates.Get(s.Settings.Get().CheckForUpdates && !s.Shell.DryRun)));
@@ -328,11 +348,23 @@ public static class Endpoints
         });
 
         // ------------------------------------------------------------ builder
-        app.MapGet("/api/templates", () => ApiJson.Ok(Templates.All.Select(t => new { id = t.Id, name = t.Name, description = t.Description })));
+        // Planes first, then the helicopter templates (a preview: the builder draws and checks them; the mod flies them later).
+        app.MapGet("/api/templates", () => ApiJson.Ok(Templates.All.Select(t => new { id = t.Id, name = t.Name, description = t.Description, group = "plane" })
+            .Concat(Templates.Helicopters.Select(t => new { id = t.Id, name = t.Name, description = t.Description, group = "helicopter" }))));
+
+        // A cockpit kit put into the plane being built (the page sends its spec and gets it back with the kit in).
+        app.MapPost("/api/cockpit/kit", async (HttpRequest req) =>
+        {
+            var body = await ApiJson.Body<CockpitKitRequest>(req);
+            var spec = body.Spec ?? throw new UserFacingException("The request has no plane.");
+            if (spec.Cockpit == null) throw new UserFacingException("Add a cockpit first (Add, Cockpit), then put a kit in it.");
+            if (!CockpitKits.Apply(spec, body.Kind ?? "")) throw new UserFacingException("That cockpit kit doesn't exist.");
+            return ApiJson.Ok(new { spec });
+        });
 
         app.MapGet("/api/templates/{id}", (string id) =>
         {
-            var t = Templates.Find(id) ?? throw new UserFacingException("That template doesn't exist.", 404);
+            var t = Templates.Find(id) ?? Templates.FindHelicopter(id) ?? throw new UserFacingException("That template doesn't exist.", 404);
             var spec = t.Create();
             spec.Id = OplanePackage.NewId(); // a new plane gets its own identity
             if (!string.IsNullOrWhiteSpace(s.Settings.Get().YourName)) spec.Author = s.Settings.Get().YourName!;
@@ -341,7 +373,7 @@ public static class Endpoints
 
         app.MapGet("/api/templates/{id}/thumb", (string id) =>
         {
-            var t = Templates.Find(id) ?? throw new UserFacingException("That template doesn't exist.", 404);
+            var t = Templates.Find(id) ?? Templates.FindHelicopter(id) ?? throw new UserFacingException("That template doesn't exist.", 404);
             var png = TemplateThumbs.GetOrAdd(id, _ =>
             {
                 var g = DesignGenerator.Generate(t.Create());
@@ -634,9 +666,11 @@ public static class Endpoints
     };
 
     private sealed class PathRequest { public string? Path { get; set; } }
+    private sealed class KeysRequest { public Dictionary<string, List<string>>? Keys { get; set; } }
     private sealed class TokenRequest { public string? Token { get; set; } }
     /// <summary>Replace: put each new plane in place of the one converted from the same craft before (that one goes to "Deleted planes"). Off unless asked for.</summary>
     private sealed class ConvertRequest { public List<string> Ids { get; set; } = new(); public string? Builder { get; set; } public bool Replace { get; set; } }
+    private sealed class CockpitKitRequest { public PlaneSpec? Spec { get; set; } public string? Kind { get; set; } }
     private sealed class ExportRequest { public string? To { get; set; } public string? Folder { get; set; } public bool IncludeReferences { get; set; } }
     private sealed class PackRequest { public List<string> Ids { get; set; } = new(); public bool All { get; set; } public string? To { get; set; } public string? Folder { get; set; } public string? Name { get; set; } }
     private sealed class AssociationRequest { public bool On { get; set; } }

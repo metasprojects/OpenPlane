@@ -27,6 +27,26 @@ public sealed class AppSettings
     public bool GettingStartedHidden { get; set; }
     /// <summary>The player has shared a plane or a pack at least once (a step of the checklist).</summary>
     public bool SharedOnce { get; set; }
+    /// <summary>The player's builder keys (Settings, Builder keys): command id to its keys, like "grab" to ["G"]. A command
+    /// left out keeps its default (Blender) keys; an empty list means no key. The page knows the commands.</summary>
+    public Dictionary<string, List<string>> BuilderKeys { get; set; } = new();
+
+    private static readonly System.Text.RegularExpressions.Regex CommandId = new(@"^[A-Za-z][A-Za-z0-9-]{0,39}$");
+    private static readonly System.Text.RegularExpressions.Regex KeyText = new(@"^[!-~][ -~]{0,39}$");
+
+    /// <summary>Builder keys as they may be saved: at most 100 commands with plain names, each with up to 4 short printable keys.</summary>
+    public static Dictionary<string, List<string>> CleanBuilderKeys(Dictionary<string, List<string>>? keys)
+    {
+        var clean = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        if (keys == null) return clean;
+        foreach (var (id, list) in keys)
+        {
+            if (clean.Count >= 100) break;
+            if (id == null || !CommandId.IsMatch(id)) continue;
+            clean[id] = (list ?? new List<string>()).Where(k => k != null && KeyText.IsMatch(k)).Distinct(StringComparer.Ordinal).Take(4).ToList();
+        }
+        return clean;
+    }
 }
 
 /// <summary>Loads and saves <see cref="AppSettings"/> (atomically; a damaged file falls back to defaults).</summary>

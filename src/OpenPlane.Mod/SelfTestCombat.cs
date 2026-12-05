@@ -49,7 +49,7 @@ namespace OpenPlane.Mod
             // Each stock donor lands too, once, as the yardstick for touchdowns and wheels.
             var defs = new List<AircraftDefinition>();
             foreach (var p in planes) { defs.Add(p.Definition); if (!defs.Contains(p.Donor)) defs.Add(p.Donor); }
-            Line($"landing: {defs.Count} planes (with their stock planes) start 8 km out at 600 m with nothing to attack; the AI flies home and lands");
+            Line($"landing: {defs.Count} planes (with their stock planes) start 8 km out at 600 m with nothing to attack and no weapons; the AI flies home and lands");
             int i = 0;
             int landed = 0;
             foreach (var def in defs)
@@ -62,7 +62,12 @@ namespace OpenPlane.Mod
                 var t = new Tracked { Label = "landing " + def.unitName, Def = def, FullTrace = true };
                 try
                 {
-                    t.Plane = NetworkSceneSingleton<Spawner>.i.SpawnAircraft(null, def.unitPrefab, new Loadout(), 0.3f, default, pos.ToGlobalPosition(),
+                    // Unarmed: an empty loadout would get the plane's default stores (Aircraft.OnStartClient), and with them the AI
+                    // goes hunting instead of landing; one empty slot per station set means nothing.
+                    var wm = def.unitPrefab.GetComponentInChildren<WeaponManager>(true);
+                    int sets = wm?.hardpointSets?.Length ?? 0;
+                    var unarmed = new Loadout { weapons = Enumerable.Repeat<WeaponMount>(null!, Math.Max(1, sets)).ToList() };
+                    t.Plane = NetworkSceneSingleton<Spawner>.i.SpawnAircraft(null, def.unitPrefab, unarmed, 0.3f, default, pos.ToGlobalPosition(),
                         Quaternion.LookRotation(forward, Vector3.up), forward * speed, null, hq, "OP land " + def.unitName, 1f, 0.5f);
                     t.StartAlt = pos.GlobalY();
                 }

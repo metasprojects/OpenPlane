@@ -126,6 +126,7 @@ export function applyRole(s, type, midX, up) {
     case 'ruddervator': s.role = 'ruddervator'; s.min_deg = -20; s.max_deg = 20; s.inputs.push({ axis: 'pitch', gain: 20 }, { axis: 'yaw', gain: 20 * yawSign }); break;
     case 'airbrake': s.role = 'airbrake'; s.min_deg = 0; s.max_deg = 60; s.inputs.push({ axis: 'brake', gain: 60 }); break;
     case 'slat': s.role = 'slat'; s.min_deg = 0; s.max_deg = 25; s.inputs.push({ axis: 'flaps', gain: 25 }); break;
+    case 'split-rudder': s.role = 'split-rudder'; s.min_deg = 0; s.max_deg = 45; s.inputs.push({ axis: 'yaw', gain: 45 * yawSign }); break;
     default: s.role = 'fixed'; s.min_deg = 0; s.max_deg = 0;
   }
   s.servo_deg_per_sec = type === 'flap' || type === 'slat' ? 20 : type === 'airbrake' ? 45 : 90;
@@ -267,13 +268,58 @@ export function mirrorPanel(p, name) {
 
 /** Panels made by one wing item: right side first, then the mirrored twin (as DesignGenerator.BuildWing). */
 export function buildWing(w, notes = []) {
-  const right = w.kind === 'panels' ? transformPanels(w) : [parametricPanel(w, notes)];
+  let right = w.kind === 'panels' ? transformPanels(w) : [parametricPanel(w, notes)];
+  // A swing wing shown swept (the builder's preview only: the saved plane keeps it forward).
+  if (w.swing && !w.vertical && +w.swing.preview > 0) right = right.map(p => sweptPanel(p, swingPivot(w), (+w.swing.swept_deg || 0) * Math.min(1, +w.swing.preview)));
+  if (w.swing && !w.vertical) right.forEach(p => { p.swing = { ...w.swing, pivot: swingPivot(w) }; });
   const tol = w.kind === 'panels' ? FIXED_TOL : CENTRE_TOL;
   const twin = w.mirror && right.flatMap(corners).some(p => Math.abs(p[0]) > tol);
   if (twin && w.kind !== 'panels') right.forEach(p => { p.name = `${w.name} (right)`; });
   const result = [...right];
   if (twin) for (const p of right) result.push(mirrorPanel(p, w.kind !== 'panels' ? `${w.name} (left)` : `${p.name} (left)`));
   return result;
+}
+
+/** A swing wing's pivot: as set, or a third of the root chord back from the root's leading edge (as DesignGenerator). */
+export function swingPivot(w) {
+  const p = w.swing?.pivot;
+  if (p && p.length === 3 && p.some(v => +v !== 0)) return p.map(Number);
+  const r = w.root || [0, 0, 0];
+  return [r[0], r[1], r[2] - Math.max(0.05, +w.root_chord || 0) / 3];
+}
+
+/** A point turned back about a pivot by deg around the up axis (as SwingWing.Turn): the right side's tip moves aft. */
+export function swingTurn(p, pivot, deg) {
+  const a = deg * Math.PI / 180 * (pivot[0] >= 0 ? 1 : -1), x = p[0] - pivot[0], z = p[2] - pivot[2], c = Math.cos(a), s = Math.sin(a);
+  return [pivot[0] + x * c + z * s, p[1], pivot[2] - x * s + z * c];
+}
+
+/** A panel and its surfaces swept back about a pivot. */
+export function sweptPanel(p, pivot, deg) {
+  const T = q => swingTurn(q, pivot, deg);
+  const quad = o => ({ ...o, root_leading: T(o.root_leading), root_trailing: T(o.root_trailing), tip_leading: T(o.tip_leading), tip_trailing: T(o.tip_trailing) });
+  return { ...quad(p), surfaces: (p.surfaces || []).map(quad) };
+}
+
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+/** A decal's frames for drawing (as the game projects it): the decal, then its mirrored copy when it has one. Each: centre,
+ * right, up, normal, flipX. Rotation 0 has the picture's top towards the sky (towards the nose on a flat top or bottom). */
+export function decalFrames(d) {
+  let n = vec.norm((d.normal || [1, 0, 0]).map(Number));
+  if (!(vec.len(n) > 0.5)) n = [1, 0, 0];
+  const ref = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [0, 0, 1];
+  let up = vec.norm(vec.sub(ref, vec.mul(n, ref[0] * n[0] + ref[1] * n[1] + ref[2] * n[2])));
+  const a = (+d.rotation_deg || 0) * Math.PI / 180;
+  up = vec.norm(vec.add(vec.mul(up, Math.cos(a)), vec.mul(cross3(n, up), Math.sin(a))));
+  const pos = (d.position || [0, 0, 0]).map(Number);
+  const out = [{ pos, right: cross3(n, up), up, n, flip: !!d.flip_x }];
+  if (d.mirror && Math.abs(pos[0]) > CENTRE_TOL) {
+    const m = v => [-v[0], v[1], v[2]];
+    const n2 = m(n), up2 = m(up);
+    out.push({ pos: m(pos), right: cross3(n2, up2), up: up2, n: n2, flip: d.read_same === false ? !d.flip_x : !!d.flip_x });
+  }
+  return out;
 }
 
 /** Area of one quad (half the cross product of its diagonals). */

@@ -444,6 +444,49 @@ public sealed class ModInstaller
         return v;
     }
 
+    // ---------------------------------------------------------------- own airframe (0.2 preview, [Experimental] in the mod's config)
+
+    /// <summary>Which planes fly on their own wings, tail, gear and damage parts instead of the stock plane's.</summary>
+    public sealed class OwnAirframeView
+    {
+        /// <summary>off, all, or some (the planes in <see cref="Planes"/>).</summary>
+        public string Mode { get; set; } = "off";
+        /// <summary>For some: plane ids (the mod also takes parts of plane names, which a hand-edited config may hold).</summary>
+        public List<string> Planes { get; set; } = new();
+        public bool Available { get; set; }
+        public string? Note { get; set; }
+    }
+
+    public const string ExperimentalSection = "Experimental";
+    private const string OwnAirframeHelp = "OpenPlane 0.2 preview: planes (parts of their names, comma-separated, or all) that fly on their own wings, tail and control surfaces instead of the stock plane's. Empty: off.";
+
+    public OwnAirframeView OwnAirframe()
+    {
+        var cfg = ModConfigPath();
+        if (cfg == null) return new OwnAirframeView { Available = false, Note = "Install the OpenPlane mod first; this setting lives in its config file." };
+        var raw = (ModConfig.Read(cfg, ExperimentalSection, "OwnAirframe") ?? "").Trim();
+        var v = new OwnAirframeView { Available = true };
+        if (raw.Length == 0 || raw.Equals("off", StringComparison.OrdinalIgnoreCase)) v.Mode = "off";
+        else if (raw.Equals("all", StringComparison.OrdinalIgnoreCase)) v.Mode = "all";
+        else { v.Mode = "some"; v.Planes = raw.Split(',').Select(p => p.Trim()).Where(p => p.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); }
+        return v;
+    }
+
+    public OwnAirframeView SetOwnAirframe(OwnAirframeView wanted)
+    {
+        var cfg = ModConfigPath() ?? throw new UserFacingException("Install the OpenPlane mod first; this setting lives in its config file.", 409);
+        var mode = (wanted.Mode ?? "off").Trim().ToLowerInvariant();
+        if (mode is not ("off" or "all" or "some")) throw new UserFacingException("Own airframe is off, all or some.");
+        var planes = (wanted.Planes ?? new List<string>()).Select(p => (p ?? "").Trim())
+            .Where(p => p.Length > 0 && p.Length <= 100 && !p.Contains(',') && !p.Any(char.IsControl) && !p.Equals("all", StringComparison.OrdinalIgnoreCase) && !p.Equals("off", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Take(500).ToList();
+        var value = mode == "all" ? "all" : mode == "some" ? string.Join(",", planes) : "";
+        ModConfig.Set(cfg, ExperimentalSection, "OwnAirframe", value, OwnAirframeHelp, "String", "");
+        var v = OwnAirframe();
+        v.Note = "Saved. Nuclear Option reads this when it starts: restart it if it's running.";
+        return v;
+    }
+
     /// <summary>A folder as the game sees it: the full path on Windows; under Proton, Wine's Z: drive maps to "/".</summary>
     public static string GamePath(string folder)
     {

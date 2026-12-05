@@ -1,0 +1,16 @@
+name: An idea
+description: Something OpenPlane should do, or do better.
+labels: [idea]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      placeholder: "Let me paint my own decals on the tail..."
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What would you use it for?
+      description: The plane or the kind of game you have in mind helps decide what comes first.

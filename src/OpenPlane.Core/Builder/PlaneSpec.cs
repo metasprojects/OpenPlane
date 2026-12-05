@@ -33,6 +33,9 @@ namespace OpenPlane.Core.Builder
         public List<GunSpec> Guns { get; set; } = new List<GunSpec>();
         /// <summary>Free-form body parts (canopies, intakes, pods, fairings). Saved as fuselage meshes, so they count as body.</summary>
         public List<ShapeSpec> Shapes { get; set; } = new List<ShapeSpec>();
+        /// <summary>A helicopter's rotors (see <see cref="RotorSpec"/>). Left out of the file while empty.</summary>
+        public List<RotorSpec> Rotors { get; set; } = new List<RotorSpec>();
+        public bool ShouldSerializeRotors() => Rotors != null && Rotors.Count > 0;
         /// <summary>Blueprint pictures shown behind the plane in the builder. Builder-only; the game never sees them.</summary>
         public List<ReferenceImageSpec> References { get; set; } = new List<ReferenceImageSpec>();
         /// <summary>What the builder's view hides or locks. Viewport-only; never changes the design.</summary>
@@ -42,6 +45,10 @@ namespace OpenPlane.Core.Builder
         public HandlingDef Handling { get; set; } = new HandlingDef();
         public MassDef Mass { get; set; } = new MassDef();
         public PaintDef Paint { get; set; } = new PaintDef();
+        public LoadoutDef? Loadout { get; set; }
+        public bool ShouldSerializeLoadout() => Loadout != null && Loadout.HasRules();
+        public List<DecalSpec> Decals { get; set; } = new List<DecalSpec>();
+        public bool ShouldSerializeDecals() => Decals != null && Decals.Count > 0;
         /// <summary>The plane's palette: paints, glass and lights. Parts pick one by its id.</summary>
         public List<MaterialDef> Materials { get; set; } = new List<MaterialDef>();
         public List<InstrumentDef> Instruments { get; set; } = new List<InstrumentDef>();
@@ -180,6 +187,8 @@ namespace OpenPlane.Core.Builder
         /// <summary>Twist of the tip against the root (degrees; positive turns the tip nose-up, negative is washout).</summary>
         public double TwistDeg { get; set; }
         public List<SurfaceSpec> Surfaces { get; set; } = new List<SurfaceSpec>();
+        /// <summary>A swing wing (variable sweep); its pivot is on the right side, in aircraft space. Null for a fixed wing.</summary>
+        public SwingDef? Swing { get; set; }
         /// <summary>
         /// Wing kind: the whole panel turns (an all-moving tail or stabilator, an all-moving V-tail, a turning fin), driven like
         /// a control surface of this type, with its travel, speed and inputs. Its From, To, Chord and Edge are ignored. Null
@@ -201,7 +210,7 @@ namespace OpenPlane.Core.Builder
     /// <summary>A control surface strip along a wing's trailing (or leading) edge.</summary>
     public sealed class SurfaceSpec
     {
-        /// <summary>aileron, flap, elevator, rudder, elevon, flaperon, ruddervator, airbrake, slat or none.</summary>
+        /// <summary>aileron, flap, elevator, rudder, elevon, flaperon, ruddervator, airbrake, slat, split-rudder or none.</summary>
         public string Type { get; set; } = "aileron";
         /// <summary>"trailing" or "leading" (slats are always on the leading edge).</summary>
         public string Edge { get; set; } = "trailing";
@@ -225,10 +234,12 @@ namespace OpenPlane.Core.Builder
     {
         public const string Jet = "jet";
         public const string Prop = "prop";
+        /// <summary>A turboshaft: it drives a helicopter's rotors with <see cref="PowerKw"/> and gives no thrust itself.</summary>
+        public const string Shaft = "shaft";
 
         public string Id { get; set; } = "";
         public string Name { get; set; } = "Engine";
-        /// <summary>"jet" or "prop".</summary>
+        /// <summary>"jet", "prop" or "shaft".</summary>
         public string Type { get; set; } = Jet;
         /// <summary>The design's engine type for converted engines (turbofan, turbojet, ...); null picks one from Type.</summary>
         public string? SourceType { get; set; }
@@ -265,8 +276,11 @@ namespace OpenPlane.Core.Builder
     {
         public string Id { get; set; } = "";
         public string Name { get; set; } = "Landing gear";
-        /// <summary>nose, main, tail or other.</summary>
+        /// <summary>nose, main, tail, skid (a helicopter skid: a tube on two legs) or other.</summary>
         public string Kind { get; set; } = "main";
+        /// <summary>Skids: the tube's length (m).</summary>
+        public double SkidLengthM { get; set; } = 3;
+        public bool ShouldSerializeSkidLengthM() => Kind == "skid";
         /// <summary>Where the strut is mounted (aircraft space).</summary>
         public double[] Position { get; set; } = new double[3];
         public bool Mirror { get; set; } = true;
@@ -278,6 +292,34 @@ namespace OpenPlane.Core.Builder
         public bool Brakes { get; set; } = true;
         public bool Retractable { get; set; } = true;
         public int? SourcePartId { get; set; }
+    }
+
+    /// <summary>
+    /// A rotor in the builder: a main rotor, or a tail rotor, ducted fan or NOTAR tail that cancels its torque. The
+    /// design gets the same numbers (<see cref="RotorDef"/>); the axis comes from tilt angles so it is easy to edit.
+    /// </summary>
+    public sealed class RotorSpec
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "Main rotor";
+        /// <summary>main, tail, fan or notar.</summary>
+        public string Role { get; set; } = RotorDef.Main;
+        /// <summary>The hub (aircraft space).</summary>
+        public double[] Position { get; set; } = new double[] { 0, 2.5, 0 };
+        /// <summary>Main rotor: forward tilt of the mast (degrees). Tail rotors and fans push sideways; NOTAR too.</summary>
+        public double TiltDeg { get; set; }
+        /// <summary>Tail rotors and fans: true to push to the left (the right side's mirror).</summary>
+        public bool PushLeft { get; set; }
+        public double RadiusM { get; set; } = 7;
+        public int Blades { get; set; } = 4;
+        public double ChordM { get; set; } = 0.5;
+        public double Rpm { get; set; } = 290;
+        /// <summary>ccw or cw, seen from above (main) or from the side it pushes away from (tail).</summary>
+        public string Direction { get; set; } = "ccw";
+        public double CollectiveMaxDeg { get; set; } = 14;
+        public double CyclicDeg { get; set; } = 10;
+        /// <summary>Palette material for the blades; null uses the plane's paint.</summary>
+        public string? Material { get; set; }
     }
 
     public sealed class HardpointSpec
@@ -294,6 +336,29 @@ namespace OpenPlane.Core.Builder
         public int? SourcePartId { get; set; }
     }
 
+    /// <summary>A picture on the skin, as the builder edits it (the design gets a <see cref="DecalDef"/> per side).</summary>
+    public sealed class DecalSpec
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "Decal";
+        /// <summary>The picture: &lt;sha1&gt;.png or .jpg (decals/ in the .oplane).</summary>
+        public string Image { get; set; } = "";
+        public double[] Position { get; set; } = new double[3];
+        /// <summary>The way it faces, out of the skin.</summary>
+        public double[] Normal { get; set; } = new double[] { 1, 0, 0 };
+        /// <summary>Turned about its normal (degrees); 0 has its top towards the sky, or towards the nose on a flat top or bottom.</summary>
+        public double RotationDeg { get; set; }
+        public double WidthM { get; set; } = 1;
+        public double HeightM { get; set; } = 1;
+        public double DepthM { get; set; } = 0.5;
+        public double Opacity { get; set; } = 1;
+        /// <summary>A copy on the other side of the plane.</summary>
+        public bool Mirror { get; set; }
+        /// <summary>The copy reads the same way (numbers, text); off makes it a mirror image (nose art pointing forward on both sides).</summary>
+        public bool ReadSame { get; set; } = true;
+        public bool FlipX { get; set; }
+    }
+
     public sealed class GunSpec
     {
         public string Id { get; set; } = "";
@@ -305,6 +370,8 @@ namespace OpenPlane.Core.Builder
         public double RoundsPerMinute { get; set; } = 6000;
         public double MuzzleVelocity { get; set; } = 1050;
         public int Barrels { get; set; } = 1;
+        public bool HideBarrel { get; set; }
+        public bool ShouldSerializeHideBarrel() => HideBarrel;
         public int? SourcePartId { get; set; }
     }
 

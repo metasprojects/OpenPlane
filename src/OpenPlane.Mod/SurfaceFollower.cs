@@ -26,20 +26,28 @@ namespace OpenPlane.Mod
     {
         public Transform? Stock;
         public Quaternion StockRest = Quaternion.identity;
+        /// <summary>A second hinge whose turn adds to the first (a flap that also takes the controls: a flaperon).</summary>
+        public Transform? Stock2;
+        public Quaternion Stock2Rest = Quaternion.identity;
         public Vector3 Axis = Vector3.right;
         public float Sign = 1f;
         private Quaternion _rest;
 
         private void Start() { _rest = transform.localRotation; }
 
+        private static float Turn(Transform hinge, Quaternion rest)
+        {
+            var q = Quaternion.Inverse(rest) * hinge.localRotation;
+            q.ToAngleAxis(out float angle, out Vector3 axis);
+            if (float.IsNaN(angle) || float.IsInfinity(axis.x)) return 0f;
+            if (angle > 180f) angle -= 360f;
+            return Vector3.Dot(axis, Vector3.right) < 0 ? -angle : angle;
+        }
+
         private void LateUpdate()
         {
             if (Stock == null) return;
-            var q = Quaternion.Inverse(StockRest) * Stock.localRotation;
-            q.ToAngleAxis(out float angle, out Vector3 axis);
-            if (float.IsNaN(angle) || float.IsInfinity(axis.x)) return;
-            if (angle > 180f) angle -= 360f;
-            if (Vector3.Dot(axis, Vector3.right) < 0) angle = -angle;
+            float angle = Turn(Stock, StockRest) + (Stock2 != null ? Turn(Stock2, Stock2Rest) : 0f);
             transform.localRotation = Quaternion.AngleAxis(Sign * angle, Axis) * _rest;
         }
     }

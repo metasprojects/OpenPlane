@@ -56,7 +56,21 @@ namespace OpenPlane.Core.Physics
         public double ThrustToWeight { get; set; }
         public double StallSpeedMs { get; set; }
         public double StallSpeedKnots => StallSpeedMs * 1.94384;
+        /// <summary>Skin in the air (body plus both sides of every wing), the base of the drag estimate.</summary>
+        public double WettedAreaM2 { get; set; }
+        /// <summary>Top speed, climb, ceiling and turns (estimated by the Performance class).</summary>
+        public PerformanceEstimate? Performance { get; set; }
+        /// <summary>For a helicopter: hover power, hover ceiling, top speed and its rotors' numbers (instead of Performance).</summary>
+        public HoverEstimate? Hover { get; set; }
         public List<MassItem> MassBreakdown { get; set; } = new List<MassItem>();
+        /// <summary>
+        /// How each wing panel lifts in this model (by index into <see cref="AircraftDesign.Wings"/>): its whole wing's aspect
+        /// ratio and lift slope, and the share of its lift left after the main wing's downwash. The game mod builds planes'
+        /// own airframes from these, so the plane in the game lifts as this model says.
+        /// </summary>
+        public List<WingAero> WingAero { get; set; } = new List<WingAero>();
+        /// <summary>The main wing's aspect ratio (span squared over area), for the downwash it makes.</summary>
+        public double MainAspectRatio { get; set; }
         public List<FlightCheck> Checks { get; set; } = new List<FlightCheck>();
         public bool HasProblems => Checks.Any(c => c.Level == CheckLevel.Problem);
     }
@@ -67,6 +81,19 @@ namespace OpenPlane.Core.Physics
     /// area-based structure weights placed where each part is.
     /// Shared by the app (live readouts) and the mod (mass and balance in the game).
     /// </summary>
+    /// <summary>How one wing panel lifts (see <see cref="FlightReport.WingAero"/>).</summary>
+    public sealed class WingAero
+    {
+        public int Wing { get; set; }
+        public int Group { get; set; }
+        public bool Main { get; set; }
+        public double AspectRatio { get; set; }
+        /// <summary>Lift slope per radian (Helmbold, from the whole wing's aspect ratio).</summary>
+        public double LiftSlope { get; set; }
+        /// <summary>1, or 0.6 for a horizontal panel in the main wing's downwash (a tail).</summary>
+        public double Efficiency { get; set; } = 1;
+    }
+
     public static class FlightModel
     {
         public const double SeaLevelDensity = 1.225;
@@ -75,7 +102,7 @@ namespace OpenPlane.Core.Physics
         private sealed class Lifter
         {
             public WingPanel Panel = null!;
-            public double Area, LiftSlope, Efficiency = 1;
+            public double Area, LiftSlope, Efficiency = 1, AspectRatio;
             public Vec3 Centroid, AeroCenter;
             public double SpanX, MeanChord;
             public bool Horizontal;
@@ -181,7 +208,7 @@ namespace OpenPlane.Core.Physics
                 bool oneSided = flat ? (lo > -0.05 || hi < 0.05) : true;
                 double ar = oneSided ? 2 * span * span / area : span * span / area;
                 double slope = Helmbold(ar);
-                foreach (var l in g) l.LiftSlope = slope;
+                foreach (var l in g) { l.LiftSlope = slope; l.AspectRatio = ar; }
             }
             var horizontal = lifters.Where(l => l.Horizontal).ToList();
             // The main wing: the largest group of joined horizontal panels.
@@ -223,13 +250,25 @@ namespace OpenPlane.Core.Physics
             {
                 // Jets: thrust-based for modern engines, face-area-based for early ones (Jumo 004 ~745 kg, F404 ~1,036 kg).
                 // Pistons ~0.9 kg per kW with their gear; turboprops ~0.3 (a PT6A of 820 kW is ~260 kg); electric ~0.5 with batteries elsewhere.
-                double kg = e.Type == "piston-prop" || e.Type == "electric-prop" || e.Type == "turboprop"
+                // Turboshafts (helicopters): ~0.15 kg per kW (a T700 of 1,400 kW is about 210 kg).
+                double kg = Helicopter.IsShaft(e) ? 0.15 * (e.PowerKw ?? 0)
+                    : e.Type == "piston-prop" || e.Type == "electric-prop" || e.Type == "turboprop"
                     ? (e.Type == "turboprop" ? 0.3 : e.Type == "electric-prop" ? 0.5 : 0.9) * (e.PowerKw ?? e.MaxThrustN / 25) + 30 * (e.PropDiameterM ?? 2)
                     : e.Type == "turbojet"
                         ? System.Math.Max(0.018 * System.Math.Max(e.MaxThrustN, e.AfterburnerThrustN / 1.55), 1300 * System.Math.Pow(e.DiameterM, 2))
                         : 0.018 * System.Math.Max(e.MaxThrustN, e.AfterburnerThrustN / 1.55);   // fans: light for their size
                 engineKg += kg;
                 items.Add(Item("Engine" + (e.Title != null ? " " + e.Title : ""), kg, Vec3.FromArray(e.Position)));
+            }
+
+            // Helicopters: rotor blades and hubs where each rotor is, and the main gearbox under the main rotor.
+            bool heli = d.IsHelicopter();
+            if (heli)
+            {
+                foreach (var rotor in d.Rotors)
+                    items.Add(Item("Rotor: " + (rotor.Title ?? rotor.Role), Helicopter.RotorKg(rotor), Vec3.FromArray(rotor.Position)));
+                var hub = d.Rotors.First(x => x.Role == RotorDef.Main);
+                items.Add(Item("Transmission", Helicopter.TransmissionKg(d.Engines.Where(Helicopter.IsShaft).Sum(e => e.PowerKw ?? 0)), Vec3.FromArray(hub.Position) - new Vec3(0, 0.6, 0)));
             }
 
             // Guns and their ammunition (a 30 mm cannon with its rounds is about 110 kg).
@@ -249,7 +288,8 @@ namespace OpenPlane.Core.Physics
             double size = fuselageKg / 18 + 2 * (r.WingAreaM2 + finArea);
             double sizeFactor = size > 0 ? System.Math.Min(2.0, System.Math.Max(0.5, System.Math.Pow(size / 324, 0.6))) : 1;
             foreach (var i in items)
-                if (!i.Name.StartsWith("Engine", StringComparison.Ordinal) && !i.Name.StartsWith("Gun", StringComparison.Ordinal)) i.Kg = System.Math.Round(i.Kg * sizeFactor, 1);
+                if (!i.Name.StartsWith("Engine", StringComparison.Ordinal) && !i.Name.StartsWith("Gun", StringComparison.Ordinal)
+                    && !i.Name.StartsWith("Rotor", StringComparison.Ordinal) && i.Name != "Transmission") i.Kg = System.Math.Round(i.Kg * sizeFactor, 1);
 
             double estimatedEmpty = items.Sum(i => i.Kg);
             double empty = d.Mass.EmptyKg > 0 ? d.Mass.EmptyKg : estimatedEmpty;
@@ -257,7 +297,7 @@ namespace OpenPlane.Core.Physics
                 foreach (var i in items) i.Kg *= empty / estimatedEmpty;
 
             bool props = d.Engines.Count > 0 && d.Engines.All(e => e.Type.EndsWith("prop", StringComparison.Ordinal));
-            double fuel = d.Mass.FuelKg > 0 ? d.Mass.FuelKg : empty * (props ? 0.18 : 0.35);
+            double fuel = d.Mass.FuelKg > 0 ? d.Mass.FuelKg : empty * (heli ? 0.22 : props ? 0.18 : 0.35);
             var tankPanels = horizontal.Where(l => l.Panel.FuelTank).ToList();
             var fuelAt = tankPanels.Count > 0 ? Centroid(tankPanels) : mainGroup.Count > 0 ? Centroid(mainGroup) : fuselageCenter;
             items.Add(Item("Fuel", fuel, fuelAt));
@@ -321,15 +361,39 @@ namespace OpenPlane.Core.Physics
                 }
                 r.StaticMarginPercent = 100 * (com.Z - r.NeutralPointZ) / System.Math.Max(0.1, r.MeanChordM);
                 r.AspectRatio = r.SpanM * r.SpanM / System.Math.Max(0.01, r.WingAreaM2);
+                r.MainAspectRatio = mainSpan * mainSpan / System.Math.Max(0.01, mainArea);
             }
+            var mainPanels = new HashSet<WingPanel>(mainGroup.Select(l => l.Panel));
+            foreach (var l in lifters)
+                r.WingAero.Add(new WingAero
+                {
+                    Wing = d.Wings.IndexOf(l.Panel), Group = l.Group, Main = mainPanels.Contains(l.Panel),
+                    AspectRatio = System.Math.Round(l.AspectRatio, 3), LiftSlope = System.Math.Round(l.LiftSlope, 4), Efficiency = l.Efficiency,
+                });
 
             r.WingLoadingKgM2 = r.WingAreaM2 > 0 ? r.GrossMassKg / r.WingAreaM2 : 0;
             double thrust = d.Engines.Sum(e => System.Math.Max(e.MaxThrustN, e.AfterburnerThrustN));
             r.ThrustToWeight = r.GrossMassKg > 0 ? thrust / (r.GrossMassKg * Gravity) : 0;
             r.StallSpeedMs = r.WingAreaM2 > 0 ? System.Math.Sqrt(2 * r.GrossMassKg * Gravity / (SeaLevelDensity * r.WingAreaM2 * 1.3)) : 0;
             r.RunwayNeededM = System.Math.Round(GameEstimates.RunwayInGameM(d.Donor, r.StallSpeedMs, r.ThrustToWeight));
-
-            AddChecks(d, r, lifters);
+            // Skin in the air: the body (as capped for its weight) and both sides of every wing and fin.
+            r.WettedAreaM2 = System.Math.Round(fuselageKg / 18 + 2.04 * lifters.Sum(l => l.Area), 1);
+            if (heli)
+            {
+                r.Hover = Helicopter.Estimate(d, r, fuselageKg / 18);
+                r.Checks.AddRange(Helicopter.Checks(d, r.Hover));
+                r.Stability = "Helicopter";
+                r.RunwayNeededM = 0;
+                if (d.Cockpit == null) r.Checks.Add(new FlightCheck { Level = CheckLevel.Problem, Message = "There's no cockpit. Add one." });
+                if (d.Gear.Count == 0) r.Checks.Add(new FlightCheck { Level = CheckLevel.Warning, Message = "No skids or wheels, so it can only start in the air. Add landing gear or skids." });
+                if (d.Hardpoints.Count == 0 && d.Guns.Count == 0) r.Checks.Add(new FlightCheck { Level = CheckLevel.Note, Message = "No guns or hardpoints: an unarmed helicopter (fine for transport)." });
+            }
+            else
+            {
+                r.Performance = Performance.Estimate(d, r, r.WettedAreaM2);
+                AddChecks(d, r, lifters, meshes);
+            }
+            foreach (var note in OpenPlane.Core.Builder.CockpitKits.Checks(d)) r.Checks.Add(new FlightCheck { Level = CheckLevel.Note, Message = note });
             if (CockpitView.Blocked(d, meshes))
                 r.Checks.Add(new FlightCheck { Level = CheckLevel.Warning, Message =
                     "From the pilot's eye the body's skin blocks the view ahead and above, so in the game the cockpit view would be the inside of the hull. " +
@@ -337,9 +401,15 @@ namespace OpenPlane.Core.Physics
             return r;
         }
 
-        private static void AddChecks(AircraftDesign d, FlightReport r, List<Lifter> lifters)
+        private static void AddChecks(AircraftDesign d, FlightReport r, List<Lifter> lifters, IList<MeshData> meshes)
         {
             void Add(CheckLevel l, string m) => r.Checks.Add(new FlightCheck { Level = l, Message = m });
+
+            // How far it can pitch up on its main wheels before its tail touches: takeoff needs about 8 to 10 degrees.
+            double? rotation = RotationAngleDeg(d, meshes);
+            if (rotation.HasValue && rotation.Value < 8)
+                Add(rotation.Value < 6 ? CheckLevel.Problem : CheckLevel.Warning,
+                    $"On its wheels it can only pitch up {rotation.Value:0} degrees before its tail touches the ground; taking off needs about 8 to 10. Make the main landing gear legs longer, or move the main wheels back.");
 
             if (r.WingAreaM2 <= 0) { Add(CheckLevel.Problem, "There are no wings, so the plane can't fly. Add a wing."); r.Stability = "No wings"; }
             else
@@ -394,9 +464,20 @@ namespace OpenPlane.Core.Physics
             if (!roles.Contains("pitch")) Add(CheckLevel.Problem, "Nothing controls pitch. Add an elevator (or elevons) to the tail.");
             if (!roles.Contains("roll")) Add(CheckLevel.Problem, "Nothing controls roll. Add ailerons (or elevons) to the wings.");
             if (!roles.Contains("yaw")) Add(CheckLevel.Warning, "Nothing controls yaw. Add a rudder to the fin.");
+            bool splitRudders = d.Wings.Any(w => w.Surfaces.Any(s => s.Role == SplitRudder.Role && s.Inputs.Any(i => i.Axis == "yaw")));
             if (!lifters.Any(l => !l.Horizontal) && !d.Wings.Any(w => System.Math.Abs(w.Up[0]) > 0.5))
-                Add(CheckLevel.Warning, "There's no fin, so the plane may slide sideways or spin. Add a vertical fin.");
+            {
+                if (splitRudders)
+                    Add(CheckLevel.Note, "A flying wing: its split rudders steer it and the game's fly-by-wire keeps its nose straight. On its own airframe (Settings, Experimental) it flies tailless; otherwise it flies on the stock plane's tail.");
+                else
+                    Add(CheckLevel.Warning, "There's no fin, so the plane may slide sideways or spin. Add a vertical fin, or split rudders at the wingtips (flying wings).");
+            }
 
+            var swing = d.Wings.FirstOrDefault(w => w.Swing != null);
+            if (swing != null)
+                Add(CheckLevel.Note, $"Swing wings: they sweep from {SwingWing.LeadingEdgeSweepDeg(swing):0}° to {SwingWing.LeadingEdgeSweepDeg(SwingWing.Swept(swing, 1)):0}° " +
+                    (swing.Swing!.Mode == SwingDef.Manual ? "when the pilot sweeps them" : $"between Mach {swing.Swing.ForwardMach:0.0#} and {swing.Swing.SweptMach:0.0#}") +
+                    ". These estimates are for the wings forward. In the game they stay forward for now; they sweep from the next update.");
             if (d.Engines.Count == 0) Add(CheckLevel.Problem, "There's no engine. Add one.");
             else if (r.ThrustToWeight < 0.2) Add(CheckLevel.Warning, $"Underpowered: thrust is {r.ThrustToWeight:0.00} of the plane's weight. Takeoffs will be long. Add thrust or lose weight.");
             if (d.Gear.Count == 0) Add(CheckLevel.Warning, "There's no landing gear; the plane can only start in the air.");
@@ -416,6 +497,33 @@ namespace OpenPlane.Core.Physics
 
         /// <summary>Lift slope per radian of a wing with aspect ratio <paramref name="ar"/> (Helmbold).</summary>
         private static double Helmbold(double ar) => 2 * System.Math.PI * ar / (2 + System.Math.Sqrt(ar * ar + 4));
+
+        /// <summary>
+        /// The angle the plane can pitch up about its main wheels (the rearmost wheels' contact line) before any part of it
+        /// behind them reaches the ground; null without landing gear.
+        /// </summary>
+        public static double? RotationAngleDeg(AircraftDesign d, IList<MeshData> meshes)
+        {
+            if (d.Gear.Count < 2) return null;
+            var contacts = d.Gear.Select(g => (z: g.Position[2], y: g.Position[1] - g.StrutLength - g.WheelRadius)).ToList();
+            double mainZ = contacts.Min(c => c.z) + 1e-6;
+            double groundY = contacts.Where(c => c.z <= mainZ + 0.5).Select(c => c.y).DefaultIfEmpty(contacts.Min(c => c.y)).Min();
+            var pts = new List<(double z, double y)>();
+            foreach (var m in meshes)
+                for (int i = 0; i + 2 < m.Vertices.Length; i += 3) pts.Add((m.Vertices[i + 2], m.Vertices[i + 1]));
+            foreach (var w in d.Wings)
+                foreach (var p in new[] { w.RootLeading, w.RootTrailing, w.TipLeading, w.TipTrailing }.Concat(w.Surfaces.SelectMany(s => new[] { s.RootTrailing, s.TipTrailing })))
+                    pts.Add((p[2], p[1]));
+            double best = 90;
+            foreach (var (z, y) in pts)
+            {
+                double back = mainZ - z;
+                if (back < 0.3) continue;
+                double up = y - groundY;
+                best = System.Math.Min(best, System.Math.Atan2(System.Math.Max(0, up), back) * 180 / System.Math.PI);
+            }
+            return best;
+        }
 
         private static MassItem Item(string name, double kg, Vec3 at) => new MassItem { Name = name, Kg = System.Math.Round(kg, 1), Position = at.ToArray() };
 

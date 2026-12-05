@@ -14,6 +14,8 @@ namespace OpenPlane.Core.Builder
     public static class GearPlacer
     {
         private const double TipBackDeg = 15;
+        /// <summary>How far the plane must be able to pitch up about its main wheels before its tail touches (takeoff and landing).</summary>
+        public const double RotationDeg = 10;
 
         public static List<GearSpec> AutoPlace(PlaneSpec spec, IList<MeshData>? sourceMeshes = null)
         {
@@ -56,6 +58,17 @@ namespace OpenPlane.Core.Builder
 
             double hCg = System.Math.Max(0.3, cg.Y - ground);
             double mainZ = cg.Z - System.Math.Max(System.Math.Max(hCg * System.Math.Tan(TipBackDeg * System.Math.PI / 180), 0.12 * mac), 0.2);
+            // Long enough legs to rotate: pitched up 10 degrees about the main wheels, nothing behind them may touch the ground
+            // (the OP-4 Lanner's tail touched at 5 degrees, short of the 7 or 8 its wing needs to lift off). Then the main wheels
+            // move back to keep the tip-back angle with the taller legs.
+            double tanRot = System.Math.Tan(RotationDeg * System.Math.PI / 180);
+            for (int pass = 0; pass < 2; pass++)
+            {
+                foreach (var p in pts)
+                    if (p.Z < mainZ) ground = System.Math.Min(ground, p.Y - (mainZ - p.Z) * tanRot - 0.1);
+                hCg = System.Math.Max(0.3, cg.Y - ground);
+                mainZ = cg.Z - System.Math.Max(System.Math.Max(hCg * System.Math.Tan(TipBackDeg * System.Math.PI / 180), 0.12 * mac), 0.2);
+            }
             double noseGearZ = System.Math.Min(noseZ - 0.12 * length, mainZ + 11 * (cg.Z - mainZ));
             noseGearZ = System.Math.Max(noseGearZ, cg.Z + 0.12 * length);
             noseGearZ = System.Math.Min(noseGearZ, noseZ - 0.05 * length);

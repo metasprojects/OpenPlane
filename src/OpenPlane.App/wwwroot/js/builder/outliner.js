@@ -47,6 +47,7 @@ export function renderOutliner(host, ctx) {
   const instruments = (s.instruments || []).map(n => row(keyOf('instrument', n.id), n.name || 'Instrument', KIND_ICON.instrument, tags(INSTRUMENT_TAG[n.kind] || 'gauge', pointTag(n)))).join('');
   const LIGHT_TAG = { nav: 'nav', strobe: 'strobe', beacon: 'beacon', landing: 'landing', strip: 'strip' };
   const lights = (s.lights || []).map(l => row(keyOf('light', l.id), l.name || 'Light', KIND_ICON.light, tags(LIGHT_TAG[l.kind] || 'nav', pointTag(l)))).join('');
+  const decals = (s.decals || []).map(d => row(keyOf('decal', d.id), d.name || 'Decal', 'image', d.mirror ? '×2' : '')).join('');
   const refs = (s.references || []).map(r => {
     const key = keyOf('reference', r.id);
     return row(key, r.name || 'Reference', 'image', r.view || 'top');
@@ -56,7 +57,7 @@ export function renderOutliner(host, ctx) {
     ${sec('Bodies', 'bodies', bodies)}${sec('Wings and tails', 'wings', wings)}${sec('Engines', 'engines', engines)}
     ${sec('Landing gear', 'gear', gear)}${sec('Weapons', 'weapons', weapons)}${sec('Cockpit', s.cockpit ? '' : 'cockpit', cockpit)}
     ${sec('Instruments', 'instruments', instruments)}${sec('Lights', 'lights', lights)}
-    ${sec('Reference images', 'references', refs)}</div>`;
+    ${sec('Decals', 'decals', decals)}${sec('Reference images', 'references', refs)}</div>`;
   host.scrollTop = scroll;
 
   // Reference images use their own "visible" and "locked" flags; show them on the toggles.

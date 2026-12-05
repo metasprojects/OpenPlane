@@ -16,7 +16,7 @@ namespace OpenPlane.Mod
     /// hides its outer skin, draws the design's own shape, and retunes every lifting part so the plane's lift, control
     /// authority, thrust, weight and balance follow the design.
     /// </summary>
-    internal static class PlaneBuilder
+    internal static partial class PlaneBuilder
     {
         /// <summary>Largest centerOfLift offset (m) on a stock control surface; design control surfaces are held to it.</summary>
         private const float MaxControlLiftOffset = 1.5f;
@@ -29,16 +29,39 @@ namespace OpenPlane.Mod
         private static void Change(string text) => _report?.Changes.Add(text);
         private static void Warn(string text) => _report?.Warnings.Add(text);
         private static string _donorName = "stock plane";
+        /// <summary>The stock plane's own parameters (never changed), while <see cref="Apply"/> runs.</summary>
+        private static AircraftParameters? _donorParams;
+        private static AircraftDefinition? _donorDef;
         /// <summary>The skin step's test of the stock pieces against the design's shape, run once the weapons and gear are fitted.</summary>
         private static Action? _stockPiecesPass;
 
-        public static void Apply(AircraftDefinition def, AircraftDefinition donor, AircraftDesign design, List<MeshData> meshes, PlaneReport? report = null)
+        /// <summary>What the skin step drew, while <see cref="Apply"/> runs: the visual's root, materials, the combined wing renderers and the body mesh.</summary>
+        private sealed class Drawn
+        {
+            public Transform Visual = null!;
+            public DesignVisuals.MaterialFactory Materials = null!;
+            public bool StockLivery;
+            public Material? Skin;
+            public List<MeshRenderer> Wings = new List<MeshRenderer>();
+            public Mesh? Body;
+        }
+        private static Drawn? _drawn;
+
+        /// <summary>The decals' pictures of the plane being built (by name).</summary>
+        private static IReadOnlyDictionary<string, byte[]>? _decalImages;
+
+        public static void Apply(AircraftDefinition def, AircraftDefinition donor, AircraftDesign design, List<MeshData> meshes, PlaneReport? report = null,
+                                 IReadOnlyDictionary<string, byte[]>? decalImages = null)
         {
             _report = report;
+            _decalImages = decalImages;
+            _drawn = null;
             _donorName = string.IsNullOrEmpty(donor.unitName) ? donor.jsonKey : donor.unitName;
+            _donorParams = donor.aircraftParameters;
+            _donorDef = donor;
             if (report != null) report.BuiltOn = _donorName;
             try { ApplyInner(def, donor, design, meshes); }
-            finally { _report = null; }
+            finally { _report = null; _decalImages = null; }
         }
 
         private static void ApplyInner(AircraftDefinition def, AircraftDefinition donor, AircraftDesign design, List<MeshData> meshes)
@@ -79,10 +102,31 @@ namespace OpenPlane.Mod
             try { stockAero = SnapshotAero(prefab, stockLoadedCg); }
             catch (Exception e) { notes.Add("pitch balance skipped: " + e.Message); }
             var offset = Offset(root, aircraft, design, flight, donorCg, notes);
+            // OpenPlane 0.2 preview: the design's own wings, tail and control surfaces (built last, below). Their weight sits
+            // where the design has it, so the design moves a little against the stock plane to keep its centre of gravity.
+            OwnPlan? own = null;
+            if (aircraft != null && WantsOwnAirframe(design))
+            {
+                try
+                {
+                    own = MakeOwnPlan(design, flight);
+                    own.Dead = DeadStockParts(prefab);
+                    offset += OwnOffsetCorrection(own, flight, BodyShift(prefab, own.Dead, donorCg), notes);
+                }
+                catch (Exception e) { own = null; notes.Add("own airframe plan FAILED: " + e.Message); Plugin.Log.LogWarning($"PlaneBuilder own airframe plan: {e}"); }
+            }
             Vector3 ToRoot(double[] p) => new Vector3((float)p[0], (float)p[1], (float)p[2]) + offset;
 
             _stockPiecesPass = null;
+            if (design.IsHelicopter())
+            {
+                ApplyHelicopter(def, donor, prefab, aircraft, design, meshes, flight, offset, ToRoot, massRatio, notes);
+                Plugin.Log.LogInfo($"  {design.Name} (helicopter): length {stats.LengthM:0.0} m, empty {flight.EmptyMassKg:0} kg. " + string.Join("; ", notes));
+                return;
+            }
             Step("skin", notes, () => HideSkinAndDraw(prefab, aircraft, design, meshes, offset, notes));
+            // The moving surfaces' drawn pieces, before the lift step links them to stock control surfaces.
+            var movingPieces = new Dictionary<string, Transform>(_movingVisuals.ToDictionary(k => k.Key, v => v.Value.pivot));
             Step("aerodynamics", notes, () => RetuneAero(prefab, design, stats, donor, ToRoot, donorCg, notes));
             if (stockAero != null)
             {
@@ -93,9 +137,16 @@ namespace OpenPlane.Mod
             Step("engines", notes, () => ScaleEngines(prefab, design, notes));
             Step("mass", notes, () => SetMass(def, donor, prefab, flight, notes));
             Step("fuel", notes, () => ScaleFuel(prefab, flight, notes));
-            Step("weapons", notes, () => FitWeapons(def, donor, prefab, design, flight, ToRoot, notes));
+            if (SwingWing.Any(design)) Change("Its swing wings stay forward in the game for now; they sweep from the next update.");
+            Step("weapons", notes, () => FitWeapons(def, donor, prefab, design, flight, meshes, ToRoot, own?.Dead, notes));
             if (stockAero != null) Step("joints", notes, () => StrengthenJoints(prefab, donor, stockAero, flight, notes));
-            Step("landing gear", notes, () => FitGear(prefab, design, ToRoot, loadedCg, notes));
+            if (own != null)
+                Step("own airframe", notes, () => BuildOwnAirframe(def, prefab, aircraft!, design, flight, own, ToRoot, loadedCg, stockAero, movingPieces, notes));
+            // A plane on its own airframe balances where the design does: its own gear goes where the design has it.
+            if (OwnAirframe.Contains(def))
+                Step("landing gear", notes, () => FitOwnGear(def, prefab, design, flight, ToRoot, ToRoot(flight.CenterOfMass), loadedCg, notes));
+            else
+                Step("landing gear", notes, () => FitGear(prefab, design, ToRoot, loadedCg, notes));
             // After the weapons and gear steps: it needs to know which weapon stations stay open and where they went.
             Step("stock pieces", notes, () => { var pass = _stockPiecesPass; _stockPiecesPass = null; pass?.Invoke(); });
             Step("handling", notes, () => TuneParameters(def, donor, design, flight, notes));
@@ -248,6 +299,13 @@ namespace OpenPlane.Mod
             }
             var bodyRenderers = Add(bodyG, "OpenPlane Body", false);
             var wingRenderers = Add(wingsG, "OpenPlane Wings", false);
+            // For a plane on its own airframe, which draws each wing piece on its own part (BuildOwnAirframe).
+            _drawn = new Drawn { Visual = visual.transform, Materials = mats, StockLivery = stockLivery, Skin = skin, Wings = wingRenderers.ToList(), Body = body };
+            if (design.Decals != null && design.Decals.Count > 0)
+            {
+                try { DrawDecals(design, meshes, visual.transform, skin, notes); }
+                catch (Exception e) { notes.Add("decals failed: " + e.Message); }
+            }
             // Control surfaces and all-moving panels on hinges of their own, so they can turn (linked after the lift step).
             _movingVisuals.Clear();
             foreach (var piece in DesignVisuals.LastMoving)
@@ -357,6 +415,9 @@ namespace OpenPlane.Mod
                 foreach (var g in prefab.GetComponentsInChildren<LandingGear>(true)) keep.Add(LegRoot(root, g.transform));
                 foreach (var p in prefab.GetComponentsInChildren<ConstantSpeedProp>(true)) keep.Add(p.transform);
                 foreach (var p in prefab.GetComponentsInChildren<PropFan>(true)) keep.Add(p.transform);
+                // A helicopter's rotors and tail fan are the real thing: they stay.
+                foreach (var p in prefab.GetComponentsInChildren<RotorShaft>(true)) keep.Add(p.transform);
+                foreach (var p in prefab.GetComponentsInChildren<DuctedFan>(true)) keep.Add(p.transform);
                 bool designGuns = design.Guns != null && design.Guns.Count > 0;
                 var wm = prefab.GetComponentInChildren<WeaponManager>(true);
                 if (wm?.hardpointSets != null)
@@ -1264,6 +1325,110 @@ namespace OpenPlane.Mod
             if (moved > 0) Change($"Its landing gear stands where you placed the wheels ({moved} of the {_donorName}'s legs moved there, at their stock length).");
         }
 
+        // ------------------------------------------------------------------ decals
+
+        /// <summary>
+        /// The design's decals: each picture projected onto the skin (body and wings, as drawn), a mesh of its own just off the
+        /// skin, with a see-through material (the first of the game's shaders that can cut out or blend a picture; the notes say
+        /// which, for the self-test).
+        /// </summary>
+        private static void DrawDecals(AircraftDesign design, List<MeshData> meshes, Transform visual, Material skin, List<string> notes)
+        {
+            var skinTris = Decals.Skin(meshes, design.Wings).ToList();
+            var textures = new Dictionary<string, Texture2D?>(StringComparer.Ordinal);
+            int drawn = 0, missing = 0, empty = 0, tris = 0;
+            string shader = "";
+            foreach (var d in design.Decals)
+            {
+                if (d == null) continue;
+                if (_decalImages == null || !_decalImages.TryGetValue(d.Image, out var bytes)) { missing++; continue; }
+                if (!textures.TryGetValue(d.Image, out var tex))
+                {
+                    tex = new Texture2D(2, 2, TextureFormat.RGBA32, true) { name = "OpenPlane decal " + d.Image };
+                    if (ImageConversion.LoadImage(tex, bytes, false)) { tex.wrapMode = TextureWrapMode.Clamp; tex.anisoLevel = 4; }
+                    else { Object.Destroy(tex); tex = null; }
+                    textures[d.Image] = tex;
+                }
+                if (tex == null) { missing++; continue; }
+                var dm = Decals.Project(d, skinTris);
+                if (dm.TriangleCount == 0) { empty++; continue; }
+                int n = dm.Vertices.Length / 3;
+                var v = new Vector3[n]; var uv = new Vector2[n];
+                for (int i = 0; i < n; i++) { v[i] = new Vector3(dm.Vertices[i * 3], dm.Vertices[i * 3 + 1], dm.Vertices[i * 3 + 2]); uv[i] = new Vector2(dm.Uvs[i * 2], dm.Uvs[i * 2 + 1]); }
+                var mesh = new Mesh { name = $"{design.Name} decal {d.Name} (OpenPlane)" };
+                if (n > 65000) mesh.indexFormat = IndexFormat.UInt32;
+                mesh.vertices = v; mesh.uv = uv; mesh.triangles = dm.Triangles;
+                mesh.RecalculateNormals(); mesh.RecalculateBounds();
+                var go = new GameObject("OpenPlane Decal " + d.Name);
+                go.transform.SetParent(visual, false);
+                go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                var mr = go.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = DecalMaterial(tex, (float)d.Opacity, skin, out shader);
+                mr.shadowCastingMode = ShadowCastingMode.Off;
+                drawn++; tris += dm.TriangleCount;
+            }
+            notes.Add($"decals: {drawn} drawn ({tris} triangles, shader {shader})" + (missing > 0 ? $", {missing} without a readable picture" : "") + (empty > 0 ? $", {empty} off the skin" : ""));
+            if (drawn > 0) Change($"Its {drawn} decal{(drawn == 1 ? "" : "s")} {(drawn == 1 ? "is" : "are")} drawn on its skin.");
+        }
+
+        /// <summary>A material showing a decal picture: Standard in cutout mode (fade below full opacity), else the first legacy
+        /// see-through shader the game has, else the skin's own shader with the picture as its texture.</summary>
+        private static Material DecalMaterial(Texture2D tex, float opacity, Material skin, out string shaderName)
+        {
+            Material m;
+            // The game renders with URP (its own solid parts are URP Lit with alpha clipping, as the self-test's shader probe shows).
+            var urp = Shader.Find("Universal Render Pipeline/Lit");
+            if (urp != null)
+            {
+                m = new Material(urp) { name = "OpenPlane decal", mainTexture = tex };
+                bool fade = opacity < 0.99f;
+                m.SetTexture("_BaseMap", tex);
+                m.SetColor("_BaseColor", new Color(1, 1, 1, Mathf.Clamp01(opacity)));
+                m.SetFloat("_Surface", fade ? 1 : 0);
+                m.SetFloat("_Blend", 0);
+                m.SetFloat("_AlphaClip", fade ? 0 : 1);
+                m.SetFloat("_Smoothness", 0.35f);
+                m.SetInt("_SrcBlend", (int)(fade ? BlendMode.SrcAlpha : BlendMode.One));
+                m.SetInt("_DstBlend", (int)(fade ? BlendMode.OneMinusSrcAlpha : BlendMode.Zero));
+                m.SetInt("_ZWrite", fade ? 0 : 1);
+                m.SetFloat("_Cutoff", 0.5f);
+                if (fade) { m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT"); m.DisableKeyword("_ALPHATEST_ON"); m.renderQueue = 3000; }
+                else { m.EnableKeyword("_ALPHATEST_ON"); m.DisableKeyword("_SURFACE_TYPE_TRANSPARENT"); m.renderQueue = 2450; }
+                shaderName = "URP Lit" + (fade ? " fade" : " cutout");
+                return m;
+            }
+            var standard = Shader.Find("Standard");
+            if (standard != null)
+            {
+                m = new Material(standard) { name = "OpenPlane decal", mainTexture = tex };
+                bool fade = opacity < 0.99f;
+                m.SetFloat("_Mode", fade ? 2 : 1);
+                m.SetInt("_SrcBlend", (int)(fade ? BlendMode.SrcAlpha : BlendMode.One));
+                m.SetInt("_DstBlend", (int)(fade ? BlendMode.OneMinusSrcAlpha : BlendMode.Zero));
+                m.SetInt("_ZWrite", fade ? 0 : 1);
+                if (fade) { m.EnableKeyword("_ALPHABLEND_ON"); m.DisableKeyword("_ALPHATEST_ON"); m.renderQueue = 3000; }
+                else { m.EnableKeyword("_ALPHATEST_ON"); m.DisableKeyword("_ALPHABLEND_ON"); m.renderQueue = 2450; }
+                m.SetFloat("_Cutoff", 0.5f);
+                m.SetFloat("_Glossiness", 0.35f);
+                m.color = new Color(1, 1, 1, Mathf.Clamp01(opacity));
+                shaderName = "Standard" + (fade ? " fade" : " cutout");
+                return m;
+            }
+            foreach (var name in new[] { "Legacy Shaders/Transparent/Cutout/Diffuse", "Unlit/Transparent Cutout", "Legacy Shaders/Transparent/Diffuse", "Sprites/Default" })
+            {
+                var sh = Shader.Find(name);
+                if (sh == null) continue;
+                m = new Material(sh) { name = "OpenPlane decal", mainTexture = tex, color = new Color(1, 1, 1, Mathf.Clamp01(opacity)) };
+                shaderName = name;
+                return m;
+            }
+            m = new Material(skin) { name = "OpenPlane decal", mainTexture = tex };
+            m.EnableKeyword("_ALPHATEST_ON");
+            m.renderQueue = 2450;
+            shaderName = "skin " + (skin.shader != null ? skin.shader.name : "?");
+            return m;
+        }
+
         // ------------------------------------------------------------------ weapons
 
         /// <summary>Weapon mass each OpenPlane plane may carry (kg); loadouts are trimmed to it when the plane spawns.</summary>
@@ -1272,6 +1437,62 @@ namespace OpenPlane.Mod
         private static float MountMass(WeaponMount? m) => m == null ? 0f : Mathf.Max(m.mass, m.emptyMass);
 
         /// <summary>A station set of built-in guns (its options are ammunition, not stores).</summary>
+        /// <summary>
+        /// Where the carrier tail hook goes on the design: on the centre line under its body, as far back as it can be while the
+        /// stock hook still reaches the deck with the plane pitched up 10 degrees about its main wheels (no lower than it does on
+        /// the stock plane, 0.15 m to spare). Null when no point of the body behind the main wheels qualifies.
+        /// </summary>
+        private static Vector3? TailHookSpot(GameObject prefab, AircraftDesign design, FlightReport flight, List<MeshData> meshes,
+                                             Func<double[], Vector3> toRoot, HardpointSet set)
+        {
+            var root = prefab.transform;
+            float tan = Mathf.Tan(10f * Mathf.Deg2Rad);
+            // The stock plane: its ground under the legs at rest, its main legs (behind the balance point), its hook.
+            var legs = prefab.GetComponentsInChildren<LandingGear>(true).Where(g => g != null).ToList();
+            var hook = set.hardpoints.FirstOrDefault(h => h?.transform != null);
+            if (legs.Count < 2 || hook == null || design.Gear.Count < 2) return null;
+            Vector3 Foot(LandingGear g) => root.InverseTransformPoint((g.castPoint != null ? g.castPoint : g.bumpStop != null ? g.bumpStop.transform : g.transform).position);
+            var feet = legs.Select(g => (foot: Foot(g), travel: Mathf.Max(0.05f, g.suspensionTravel))).ToList();
+            float stockGround = feet.Min(f => f.foot.y - 0.8f * f.travel);
+            float stockFront = feet.Max(f => f.foot.z);
+            var stockMains = feet.Where(f => f.foot.z < stockFront - 1f).ToList();
+            if (stockMains.Count == 0) return null;
+            float stockMainZ = stockMains.Average(f => f.foot.z);
+            var h0 = root.InverseTransformPoint(hook.transform.position);
+            float stockClear = (h0.y - stockGround) - (stockMainZ - h0.z) * tan;
+
+            var contacts = design.Gear.Where(g => g?.Position != null).Select(g =>
+            {
+                var p = toRoot(g.Position);
+                return new Vector3(p.x, p.y - (float)Math.Max(0, g.StrutLength) - (float)Math.Max(0.05, g.WheelRadius), p.z);
+            }).ToList();
+            float cgZ = toRoot(flight.CenterOfMass).z;
+            var mains = contacts.Where(c => c.z < cgZ).ToList();
+            if (mains.Count == 0) return null;
+            float ground = contacts.Min(c => c.y), mainZ = mains.Average(c => c.z);
+
+            // The body's underside on the centre line, in 0.25 m slices from the main wheels back.
+            var bottom = new Dictionary<int, float>();
+            foreach (var m in meshes)
+            {
+                if (m.Role == MeshData.Interior) continue;
+                for (int v = 0; v + 2 < m.Vertices.Length; v += 3)
+                {
+                    var q = toRoot(new double[] { m.Vertices[v], m.Vertices[v + 1], m.Vertices[v + 2] });
+                    if (Mathf.Abs(q.x) > 0.5f || q.z > mainZ - 1f) continue;
+                    int k = Mathf.FloorToInt(q.z / 0.25f);
+                    bottom[k] = bottom.TryGetValue(k, out var y) ? Mathf.Min(y, q.y) : q.y;
+                }
+            }
+            foreach (var kv in bottom.OrderBy(kv => kv.Key))
+            {
+                float z = (kv.Key + 0.5f) * 0.25f, h = kv.Value - ground;
+                if (h < 0.3f) continue;
+                if (h - (mainZ - z) * tan <= stockClear + 0.15f) return new Vector3(0, kv.Value + 0.05f, z);
+            }
+            return null;
+        }
+
         private static bool IsGunSet(HardpointSet s)
             => s.hardpoints != null && s.hardpoints.Any(h => h != null && ((h.BuiltInWeapons?.Length ?? 0) > 0 || (h.BuiltInTurrets?.Length ?? 0) > 0));
 
@@ -1288,6 +1509,8 @@ namespace OpenPlane.Mod
             int removed = 0;
             for (int i = 0; !weightOnly && i < loadout.weapons.Count && i < sets.Length; i++)
             {
+                // A station gun swapped for the design's calibre: the loadout gets the new gun.
+                if (loadout.weapons[i] != null && sets[i] != null && StationGunSwaps.TryGetValue(sets[i], out var sw) && sw.TryGetValue(loadout.weapons[i], out var nm)) loadout.weapons[i] = nm;
                 var m = loadout.weapons[i];
                 if (m != null && sets[i]?.weaponOptions != null && !sets[i].weaponOptions.Contains(m)) { loadout.weapons[i] = null!; removed++; }
             }
@@ -1307,6 +1530,120 @@ namespace OpenPlane.Mod
                 removed++;
             }
             return removed;
+        }
+
+        /// <summary>What the game says about a weapon choice, for the design's weapon rules.</summary>
+        internal static MountFacts MountFactsOf(WeaponMount m)
+        {
+            var info = m.info;
+            var seeker = info?.weaponPrefab != null ? info.weaponPrefab.GetComponentInChildren<MissileSeeker>(true) : null;
+            return new MountFacts
+            {
+                Name = $"{m.mountName} {info?.weaponName} {info?.shortName}",
+                Missile = info != null && info.missile, Bomb = info != null && (info.bomb || info.glideBomb), Gun = info != null && info.gun,
+                Nuclear = info != null && info.nuclear, Seeker = seeker != null ? seeker.GetType().Name : null,
+                AntiAir = info != null ? info.effectiveness.antiAir : 0, AntiSurface = info != null ? info.effectiveness.antiSurface : 0,
+                Special = m.tailHook || m.radar || m.countermeasure || m.slingloadHook || m.Cargo || m.Troops
+                          || (info != null && (info.cargo || info.troops || info.jammer || info.sling)),
+            };
+        }
+
+        /// <summary>Station guns swapped for a design's calibre: per station set, old mount -> new mount.</summary>
+        internal static readonly Dictionary<HardpointSet, Dictionary<WeaponMount, WeaponMount>> StationGunSwaps = new Dictionary<HardpointSet, Dictionary<WeaponMount, WeaponMount>>();
+
+        private static double MountCalibre(WeaponMount m)
+        {
+            var i = m.info;
+            double mm = GunCalibre.Parse(i?.weaponName);
+            if (mm <= 0) mm = GunCalibre.Parse(i?.shortName);
+            if (mm <= 0) mm = GunCalibre.Parse(m.mountName);
+            return mm > 0 ? mm : GunCalibre.FromRoundMass(i?.massPerRound ?? 0);
+        }
+
+        /// <summary>The game's aircraft gun mount nearest the calibre (null: keep the one it has).</summary>
+        private static WeaponMount? NearestGunMount(WeaponMount cur, double wantedMm)
+        {
+            if (cur?.info == null || !cur.info.gun) return null;
+            var all = (Encyclopedia.i?.weaponMounts ?? new List<WeaponMount>())
+                .Where(m => m != null && m.info != null && m.info.gun && !m.info.missile && !m.turret && !m.disabled && MountCalibre(m) > 0).ToList();
+            int pick = GunCalibre.Pick(wantedMm, all.Select(MountCalibre).ToList(), MountCalibre(cur));
+            return pick >= 0 ? all[pick] : null;
+        }
+
+        private static List<(Gun gun, double mm)>? _stockGuns;
+
+        /// <summary>Every gun on the game's aircraft, once each, with its calibre (from its name, else from the weight of a round).</summary>
+        private static List<(Gun gun, double mm)> StockGuns()
+        {
+            if (_stockGuns != null) return _stockGuns;
+            var list = new List<(Gun, double)>();
+            var seen = new HashSet<WeaponInfo>();
+            foreach (var a in Encyclopedia.i?.aircraft ?? new List<AircraftDefinition>())
+            {
+                if (a?.unitPrefab == null || Registry.IsOurs(a)) continue;
+                foreach (var g in a.unitPrefab.GetComponentsInChildren<Gun>(true))
+                    if (g?.info != null && seen.Add(g.info) && CalibreOf(g) > 0) list.Add((g, CalibreOf(g)));
+            }
+            return _stockGuns = list;
+        }
+
+        private static double CalibreOf(Gun g)
+        {
+            var i = g.info;
+            if (i == null) return 0;
+            double mm = GunCalibre.Parse(i.weaponName);
+            if (mm <= 0) mm = GunCalibre.Parse(i.shortName);
+            return mm > 0 ? mm : GunCalibre.FromRoundMass(i.massPerRound);
+        }
+
+        /// <summary>Turns a gun into the game's gun nearest the wanted calibre (its rounds, tracers, sounds, impacts and the same weight
+        /// of ammunition). Returns "stock -> new" for the notes, or null when the gun stays as it is.</summary>
+        private static string? SwapCalibre(Gun to, double wantedMm)
+        {
+            var stock = StockGuns();
+            int pick = GunCalibre.Pick(wantedMm, stock.Select(s => s.mm).ToList(), CalibreOf(to));
+            if (pick < 0) return null;
+            var from = stock[pick].gun;
+            if (from == null || from.info == to.info) return null;
+            string before = to.info?.weaponName ?? "?";
+            float oldKg = to.info?.massPerRound ?? 0, newKg = from.info.massPerRound;
+            to.info = from.info;
+            to.muzzleVelocity = from.muzzleVelocity;
+            to.fireRate = from.fireRate;
+            to.tracerColor = from.tracerColor; to.tracerSize = from.tracerSize; to.tracerRatio = from.tracerRatio;
+            to.bulletSpread = from.bulletSpread; to.bulletSelfDestruct = from.bulletSelfDestruct; to.proximityTimer = from.proximityTimer;
+            to.guidedProjectile = from.guidedProjectile;
+            to.fireSounds = from.fireSounds; to.fireStart = from.fireStart; to.fireSustained = from.fireSustained; to.fireEnd = from.fireEnd;
+            to.impactEffectGround = from.impactEffectGround; to.impactEffectArmor = from.impactEffectArmor; to.impactEffectWater = from.impactEffectWater;
+            to.selfDestructEffect = from.selfDestructEffect; to.recoilImpulse = from.recoilImpulse;
+            if (to.ammo > 0) to.ammo = GunCalibre.Ammo(to.ammo, oldKg, newKg);
+            if (to.magazineCapacity > 0) to.magazineCapacity = GunCalibre.Ammo(to.magazineCapacity, oldKg, newKg);
+            return $"{before} -> {from.info.weaponName}";
+        }
+
+        /// <summary>Hides a gun's barrel from the cockpit (it still shows from outside and still fires): every renderer of a gun that
+        /// isn't part of the body, else its recoiling and spinning pieces, goes on the game's list of outside-only pieces, which the
+        /// cockpit view hides.</summary>
+        private static bool HideBarrel(Weapon w)
+        {
+            var aircraft = w.GetComponentInParent<Aircraft>(true);
+            var roots = new List<Transform>();
+            if (w.GetComponent<UnitPart>() == null && w.GetComponentInChildren<UnitPart>(true) == null) roots.Add(w.transform);
+            else if (w is Gun g) { if (g.recoilTransform != null) roots.Add(g.recoilTransform); if (g.spinTransform != null) roots.Add(g.spinTransform); }
+            int n = 0;
+            foreach (var t in roots)
+                foreach (var r in t.GetComponentsInChildren<Renderer>(true))
+                {
+                    if (r == null || r is ParticleSystemRenderer || r is TrailRenderer || r is LineRenderer) continue;
+                    if (aircraft != null)
+                    {
+                        var list = (aircraft.exteriorRenderers ?? new Renderer[0]).ToList();
+                        if (!list.Contains(r)) { list.Add(r); aircraft.exteriorRenderers = list.ToArray(); }
+                    }
+                    else { r.enabled = false; r.forceRenderingOff = true; }   // no cockpit view to hide it from: hidden
+                    n++;
+                }
+            return n > 0;
         }
 
         private static IEnumerable<Renderer> PylonRenderers(Hardpoint hp)
@@ -1334,7 +1671,7 @@ namespace OpenPlane.Mod
         ///   its gear and scrape the ground).
         /// </summary>
         private static void FitWeapons(AircraftDefinition def, AircraftDefinition donor, GameObject prefab, AircraftDesign design, FlightReport flight,
-                                       Func<double[], Vector3> toRoot, List<string> notes)
+                                       List<MeshData> meshes, Func<double[], Vector3> toRoot, HashSet<AeroPart>? dead, List<string> notes)
         {
             var root = prefab.transform;
             var wm = prefab.GetComponentInChildren<WeaponManager>(true);
@@ -1359,7 +1696,11 @@ namespace OpenPlane.Mod
                     if (set?.weaponOptions != null && !IsGunSet(set))
                         stockMax += set.weaponOptions.Select(m => SetMass(set, m)).DefaultIfEmpty(0).Max();
 
-            var external = design.Hardpoints.Where(h => !h.Internal).Select(h => toRoot(h.Position)).ToList();
+            var externalDefs = design.Hardpoints.Where(h => !h.Internal).ToList();
+            var external = externalDefs.Select(h => toRoot(h.Position)).ToList();
+            // What each station set may carry, from the design's hardpoints it lands on (set index -> kinds; no entry = no rule).
+            var allowsBySet = new Dictionary<int, List<string>?>();
+            var noRules = new HashSet<int>();
             bool anyInternal = design.Hardpoints.Any(h => h.Internal);
             var taken = new bool[external.Count];
             var parts = prefab.GetComponentsInChildren<UnitPart>(true).Where(p => p != null && p.mass > 0).ToList();
@@ -1388,6 +1729,7 @@ namespace OpenPlane.Mod
                 .ToList();
             var gunTargets = design.Guns.Select(g => toRoot(g.Position)).ToList();
             int gunStationsMoved = 0;
+            var gunCalibresStation = new List<string>();
             foreach (int i in order)
             {
                 var set = sets[i];
@@ -1396,6 +1738,30 @@ namespace OpenPlane.Mod
                 // Autocannon"): it goes to the design's gun, not to a wing pylon (it took the Lanner's right inner pylon and
                 // left its pylons paired wrongly), and is closed on a design without guns.
                 var opts = set.weaponOptions?.Where(m => m != null).ToList() ?? new List<WeaponMount>();
+                // The carrier tail hook (the KR-67's is a station of its own): under the design's own tail, or closed when the
+                // design's tail sits too high for the stock hook to reach the deck (then the plane no longer lands on carriers).
+                if (opts.Count > 0 && opts.All(m => m.tailHook))
+                {
+                    var spot = TailHookSpot(prefab, design, flight, meshes, toRoot, set);
+                    if (spot == null) { setLog.Add($"#{i} tail hook closed (the design's tail is too high or too short for it)"); Close(set); continue; }
+                    foreach (var hp in set.hardpoints)
+                    {
+                        if (hp?.transform == null) continue;
+                        var target = root.TransformPoint(spot.Value);
+                        var delta = target - hp.transform.position;
+                        foreach (var r in PylonRenderers(hp))
+                            if (!r.transform.IsChildOf(hp.transform)) r.transform.position += delta;
+                        hp.transform.position = target;
+                        // Held by a body part that stays heavy: arresting the plane pulls hard on it.
+                        var near = parts.Where(p => !(p is AeroPart a && dead != null && dead.Contains(a)))
+                                        .OrderBy(p => (PartCentre(root, p) - spot.Value).sqrMagnitude).FirstOrDefault();
+                        if (near != null && near != hp.part) { hp.part = near; hp.transform.SetParent(near.transform, true); }
+                    }
+                    offered++;
+                    noRules.Add(i);
+                    setLog.Add($"#{i} tail hook -> ({spot.Value.y:0.00},{spot.Value.z:0.0})");
+                    continue;
+                }
                 bool bodyGun = opts.Count > 0 && opts.All(m => m.info != null && m.info.gun)
                                && set.hardpoints.Where(h => h?.transform != null).All(h => Mathf.Abs(root.InverseTransformPoint(h.transform.position).x) < 1.5f);
                 if (bodyGun)
@@ -1414,12 +1780,27 @@ namespace OpenPlane.Mod
                         gunStationsMoved++;
                     }
                     offered++;
+                    noRules.Add(i);
                     setLog.Add($"#{i} gun station -> the design's gun");
+                    // The design's calibre: the station offers the game's gun nearest it instead (loadouts follow, TrimLoadout).
+                    var cal = design.Guns.Select(g => g.CaliberMm).FirstOrDefault(c => c > 0);
+                    if (cal > 0)
+                    {
+                        var swaps = new Dictionary<WeaponMount, WeaponMount>();
+                        foreach (var cur in opts) { var pick = NearestGunMount(cur, cal); if (pick != null && pick != cur) swaps[cur] = pick; }
+                        if (swaps.Count > 0)
+                        {
+                            set.weaponOptions = set.weaponOptions.Select(m => m != null && swaps.TryGetValue(m, out var n) ? n : m).ToList();
+                            StationGunSwaps[set] = swaps;
+                            gunCalibresStation.AddRange(swaps.Select(kv => $"{kv.Key.mountName} -> {kv.Value.mountName}"));
+                        }
+                    }
                     continue;
                 }
                 if (set.hardpoints.Any(h => h?.bayDoors != null && h.bayDoors.Length > 0))
                 {
-                    if (anyInternal) offered++; else Close(set);
+                    if (anyInternal) { offered++; allowsBySet[i] = WeaponKinds.Any(design.Hardpoints.Where(h => h.Internal).Select(h => (IList<string>?)h.Allows)); }
+                    else Close(set);
                     setLog.Add($"#{i} bay x{set.hardpoints.Count} {(anyInternal ? "open" : "closed")}");
                     continue;
                 }
@@ -1447,6 +1828,7 @@ namespace OpenPlane.Mod
                 string Where(HardpointSet s2) => string.Join(" ", s2.hardpoints.Where(h => h?.transform != null).Select(h => { var q = root.InverseTransformPoint(h.transform.position); return $"({q.x:0.0},{q.z:0.0})"; }));
                 if (picks.Count == 0 || picks.Any(p => p < 0)) { setLog.Add($"#{i} x{set.hardpoints.Count} at {Where(set)} closed (no free design hardpoint on that side)"); Close(set); continue; }
                 setLog.Add($"#{i} x{set.hardpoints.Count} at {Where(set)} -> " + string.Join(" ", picks.Select(k => $"({external[k].x:0.0},{external[k].z:0.0})")));
+                allowsBySet[i] = WeaponKinds.Common(picks.Select(k => (IList<string>?)externalDefs[k].Allows));
                 for (int s = 0; s < set.hardpoints.Count; s++)
                 {
                     var hp = set.hardpoints[s];
@@ -1469,11 +1851,39 @@ namespace OpenPlane.Mod
                 offered++;
             }
 
+            // The design's weapon rules: each station carries only the kinds its hardpoints allow, and none of the kinds the plane
+            // never carries (a station left with nothing is closed). Tail hooks, gun stations, radars and cargo aren't touched.
+            var never = design.Loadout?.Never;
+            int ruleDropped = 0, ruleClosed = 0;
+            var kindLog = new SortedSet<string>();
+            for (int i = 0; i < sets.Length; i++)
+            {
+                var set = sets[i];
+                if (set?.weaponOptions == null || IsGunSet(set) || noRules.Contains(i) || set.weaponOptions.All(m => m == null)) continue;
+                allowsBySet.TryGetValue(i, out var allows);
+                foreach (var m in set.weaponOptions) if (m != null) { var f = MountFactsOf(m); kindLog.Add($"{m.mountName}={(f.Special ? "special" : WeaponKinds.Classify(f))}"); }
+                if ((allows == null || allows.Count == 0) && (never == null || never.Count == 0)) continue;
+                var kept = set.weaponOptions.Where(m => m == null || WeaponKinds.Allowed(MountFactsOf(m), allows, never)).ToList();
+                if (kept.Count == set.weaponOptions.Count) continue;
+                ruleDropped += set.weaponOptions.Count - kept.Count;
+                if (kept.All(m => m == null)) { Close(set); ruleClosed++; setLog.Add($"#{i} closed by the design's weapon rules"); }
+                else set.weaponOptions = kept;
+            }
+            if (kindLog.Count > 0) notes.Add("weapon kinds: " + string.Join(", ", kindLog));
+            if (ruleDropped > 0)
+            {
+                notes.Add($"weapon rules: {ruleDropped} choices taken off, {ruleClosed} station sets closed" + (never != null && never.Count > 0 ? $" (never: {string.Join(", ", never)})" : ""));
+                Change(never != null && never.Count > 0
+                    ? $"It never carries {string.Join(", ", never.Select(WeaponKinds.Label))}, and each station carries only the weapons you ticked for it."
+                    : "Each station carries only the weapons you ticked for it in the builder.");
+            }
+
             // Built-in guns to the design's guns (only gun objects that aren't parts themselves).
             notes.Add("weapon stations: " + string.Join("; ", setLog) + $"; design hardpoints {string.Join(" ", external.Select(e => $"({e.x:0.0},{e.z:0.0})"))}");
             var gunPoints = design.Guns.Select(g => toRoot(g.Position)).ToList();
-            int gunsMoved = 0;
+            int gunsMoved = 0, barrelsHidden = 0;
             var gunRates = new List<string>();
+            var gunCalibres = new List<string>(gunCalibresStation);
             if (gunPoints.Count > 0)
                 foreach (var set in sets)
                     if (set != null && IsGunSet(set))
@@ -1499,8 +1909,12 @@ namespace OpenPlane.Mod
                                     foreach (var m in gun.muzzles) if (m != null) m.position += delta;
                                     gunsMoved++;
                                 }
-                                // The design's rate of fire (rounds a minute), within a quarter and four times the stock gun's.
                                 var gd = design.Guns[bestIndex];
+                                // The design's calibre: the gun becomes the game's gun nearest it (its rounds, sound and ammunition weight).
+                                if (w is Gun gc && gd.CaliberMm > 0) { var swap = SwapCalibre(gc, gd.CaliberMm); if (swap != null) gunCalibres.Add(swap); }
+                                // Its barrel hidden (it still fires), so a nose gun doesn't show from the cockpit.
+                                if (gd.HideBarrel && HideBarrel(w)) barrelsHidden++;
+                                // The design's rate of fire (rounds a minute), within a quarter and four times the stock gun's.
                                 if (w is Gun g2 && gd.RoundsPerMinute > 0)
                                 {
                                     var fr = HarmonyLib.Traverse.Create(g2).Field("fireRate");
@@ -1557,8 +1971,11 @@ namespace OpenPlane.Mod
                     return copy;
                 }).ToList();
 
+            if (gunCalibres.Count > 0) Change($"Its guns fire the game's rounds nearest the calibre you set ({string.Join(", ", gunCalibres.Distinct())}).");
+            if (barrelsHidden > 0) Change($"{(barrelsHidden == 1 ? "Its gun's barrel is" : "Its guns' barrels are")} hidden from the cockpit as set in the builder (seen from outside and firing as before).");
             notes.Add($"weapons: {movedStations} stations moved onto {external.Count} design hardpoints, {offered} station sets offered, {closed} closed, " +
-                      $"{gunsMoved + gunStationsMoved} guns moved" + (gunRates.Count > 0 ? $" (rate of fire {string.Join(", ", gunRates)})" : "") + $", {heavyDropped} heavy options dropped, carries {capacity:0} kg (stock {stockMax:0} kg), {presetsTrimmed} AI presets trimmed");
+                      $"{gunsMoved + gunStationsMoved} guns moved" + (gunRates.Count > 0 ? $" (rate of fire {string.Join(", ", gunRates)})" : "") +
+                      (gunCalibres.Count > 0 ? $" (calibre {string.Join(", ", gunCalibres)})" : "") + (barrelsHidden > 0 ? $", {barrelsHidden} barrels hidden" : "") + $", {heavyDropped} heavy options dropped, carries {capacity:0} kg (stock {stockMax:0} kg), {presetsTrimmed} AI presets trimmed");
             if (external.Count == 0 && !anyInternal)
                 Change("It has no hardpoints, so it carries no bombs or missiles (only its guns). Add hardpoints in the builder to arm it.");
             else

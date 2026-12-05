@@ -122,6 +122,30 @@ namespace OpenPlane.Mod
                     }
                     break;
                 }
+                case "tactical":
+                case "camera":
+                {
+                    var picture = Part(root, "picture", Box(new Vector3(w * 0.98f, h * 0.98f, 0.0005f)), mats.Glow(new Color(0.05f, 0.12f, 0.08f), 0.6f), new Vector3(0, 0, 0.0014f), Quaternion.identity);
+                    var s = root.gameObject.AddComponent<StockScreen>();
+                    s.Mode = reads; s.Target = picture.GetComponent<MeshRenderer>();
+                    break;
+                }
+                case "fuel":
+                    Text(driver, "title", 0, h * 0.36f, th, w * 0.8f, "", "FUEL");
+                    Text(driver, "percent", 0, h * 0.05f, th * 2.2f, w * 0.8f, "speed");
+                    Text(driver, "state", 0, -h * 0.36f, th, w * 0.9f, "bottom");
+                    break;
+                case "weapons":
+                    Text(driver, "title", 0, h * 0.36f, th * 0.8f, w * 0.8f, "", "WEAPONS");
+                    Text(driver, "weapon", 0, h * 0.08f, th * 1.2f, w * 0.95f, "heading");
+                    Text(driver, "ammo", 0, -h * 0.14f, th * 1.4f, w * 0.8f, "speed");
+                    Text(driver, "stations", 0, -h * 0.38f, th * 0.8f, w * 0.9f, "bottom");
+                    break;
+                case "threat":
+                    Text(driver, "title", 0, h * 0.36f, th * 0.8f, w * 0.8f, "", "THREATS");
+                    Text(driver, "count", 0, h * 0.05f, th * 2f, w * 0.8f, "speed");
+                    Text(driver, "nearest", 0, -h * 0.34f, th, w * 0.95f, "bottom");
+                    break;
                 case "nav":
                 {
                     float r = h * 0.3f;
@@ -159,6 +183,7 @@ namespace OpenPlane.Mod
         private TextMeshPro? Speed, Altitude, Heading, Bottom;
         private TextMeshPro?[] BarTexts = new TextMeshPro?[3];
         private Aircraft? _aircraft;
+        private CockpitWarningLights? _warn;
         private float _next;
 
         private void Start()
@@ -217,6 +242,37 @@ namespace OpenPlane.Mod
                             Set(BarTexts[0], $"{InstrumentDriver.Value(a, "rpm", out _, out _):0}%");
                             Set(BarTexts[1], $"{InstrumentDriver.Value(a, "throttle", out _, out _) * 100f:0}%");
                             Set(BarTexts[2], $"{InstrumentDriver.Value(a, "fuel", out _, out _) * 100f:0}%");
+                        }
+                        break;
+                    case "fuel":
+                        {
+                            float f = InstrumentDriver.Value(a, "fuel", out _, out _);
+                            Set(Speed, $"{f * 100f:0}%");
+                            Set(Bottom, f < 0.15f ? "LOW FUEL" : f < 0.3f ? "BINGO SOON" : "");
+                        }
+                        break;
+                    case "weapons":
+                        {
+                            var st = a.weaponManager != null ? a.weaponManager.currentWeaponStation : null;
+                            Set(Heading, st?.WeaponInfo != null ? (string.IsNullOrEmpty(st.WeaponInfo.shortName) ? st.WeaponInfo.weaponName : st.WeaponInfo.shortName).ToUpperInvariant() : "NO WEAPON");
+                            Set(Speed, st != null ? st.GetAmmoReadout() : "");
+                            Set(Bottom, st != null ? $"{st.FullAmmo} FULL" : "");
+                        }
+                        break;
+                    case "threat":
+                        {
+                            _warn ??= a.GetComponentInChildren<CockpitWarningLights>(true);
+                            var list = _warn?.knownMissiles;
+                            int n = list?.Count(m => m != null) ?? 0;
+                            Set(Speed, n > 0 ? $"{n} MSL" : "CLEAR");
+                            if (n > 0)
+                            {
+                                var near = list!.Where(m => m != null).OrderBy(m => (m.transform.position - a.transform.position).sqrMagnitude).First();
+                                var d = near.transform.position - a.transform.position;
+                                float brg = (Mathf.Atan2(d.x, d.z) * Mathf.Rad2Deg + 360f) % 360f;
+                                Set(Bottom, $"BRG {brg:000}  {d.magnitude / 1000f:0.0} KM");
+                            }
+                            else Set(Bottom, "");
                         }
                         break;
                     case "nav":

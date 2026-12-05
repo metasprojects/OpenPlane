@@ -20,9 +20,10 @@ namespace OpenPlane.Core.Builder
             var spec = new PlaneSpec
             {
                 Id = d.Id, Name = d.Name, Author = d.Author, Description = d.Description, Origin = d.Origin,
-                Cockpit = d.Cockpit != null ? new CockpitDef { Position = DesignGenerator.Copy(d.Cockpit.Position), Eye = d.Cockpit.Eye != null ? DesignGenerator.Copy(d.Cockpit.Eye) : null, OwnView = d.Cockpit.OwnView } : null,
+                Cockpit = d.Cockpit != null ? new CockpitDef { Position = DesignGenerator.Copy(d.Cockpit.Position), Eye = d.Cockpit.Eye != null ? DesignGenerator.Copy(d.Cockpit.Eye) : null, OwnView = d.Cockpit.OwnView, Hud = d.Cockpit.Hud, Hmd = d.Cockpit.Hmd } : null,
                 Sensors = d.Sensors ?? new SensorSet(), Handling = d.Handling ?? new HandlingDef(),
                 Mass = d.Mass ?? new MassDef(), Paint = d.Paint ?? new PaintDef(),
+                Loadout = d.Loadout != null && d.Loadout.HasRules() ? new LoadoutDef { Never = d.Loadout.Never.ToList() } : null,
             };
             spec.Donor = d.Donor == DonorPicker.Pick(d, meshes) ? DonorPicker.Auto : d.Donor;
             // The palette keeps its order (meshes and panels point at it by index); each entry gets an id the builder can use.
@@ -73,12 +74,12 @@ namespace OpenPlane.Core.Builder
                 });
 
             n = 0;
-            foreach (var (g, twin) in Pair(d.Guns, g => g.Position, (a, b) => Near(a.CaliberMm, b.CaliberMm, 1e-3)))
+            foreach (var (g, twin) in Pair(d.Guns, g => g.Position, (a, b) => Near(a.CaliberMm, b.CaliberMm, 1e-3) && a.HideBarrel == b.HideBarrel))
                 spec.Guns.Add(new GunSpec
                 {
                     Id = "gun" + ++n, Name = $"Gun ({g.CaliberMm:0.#} mm)", Position = DesignGenerator.Copy(g.Position), Direction = DesignGenerator.Copy(g.Direction),
                     Mirror = twin, CaliberMm = g.CaliberMm, RoundsPerMinute = g.RoundsPerMinute, MuzzleVelocity = g.MuzzleVelocity, Barrels = g.Barrels,
-                    SourcePartId = g.SourcePartId,
+                    HideBarrel = g.HideBarrel, SourcePartId = g.SourcePartId,
                 });
             return spec;
         }

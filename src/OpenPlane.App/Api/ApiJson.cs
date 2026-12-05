@@ -83,6 +83,10 @@ public static class ApiJson
         has_problems = f.HasProblems,
         checks = f.Checks.Select(c => new { level = c.Level.ToString().ToLowerInvariant(), message = c.Message }).ToList(),
         mass_breakdown = f.MassBreakdown.Select(m => new { name = m.Name, kg = m.Kg, position = m.Position }).ToList(),
+        // Top speed, climb, ceiling and turns (estimates; the builder's readouts and flight check show them).
+        wetted_area_m2 = f.WettedAreaM2,
+        performance = f.Performance,
+        hover = f.Hover,
     };
 
     /// <summary>Request body for analyse/save: the editable plane and the id of its fixed meshes.</summary>

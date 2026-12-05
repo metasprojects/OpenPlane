@@ -223,6 +223,7 @@ export function reportGroups(report) {
 }
 
 export function stabilityPill(flight) {
+  if (flight.hover) return `<span class="pill ${flight.hover.power_margin >= 1.15 ? 'good' : flight.hover.power_margin >= 1 ? 'warn' : 'bad'}">Helicopter · hovers ×${fmt(flight.hover.power_margin, 2)}</span>`;
   const sm = flight.static_margin_percent;
   const cls = flight.wing_area_m2 <= 0 || sm < -10 ? 'bad' : sm < 3 || sm > 25 ? 'warn' : 'good';
   return `<span class="pill ${cls}">${esc(flight.stability || '–')}${flight.wing_area_m2 > 0 ? ` · ${fmt(sm, 0)}%` : ''}</span>`;

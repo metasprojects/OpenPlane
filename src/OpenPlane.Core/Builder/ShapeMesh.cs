@@ -77,7 +77,7 @@ namespace OpenPlane.Core.Builder
     /// wound so cross(b - a, c - a) at the first corner points out of the shape, and closed shapes stay closed.
     /// The page's live preview (geometry.js catmullClark, triangulate, shapeMesh) follows the same rules.
     /// </summary>
-    public static class ShapeMesh
+    public static partial class ShapeMesh
     {
         public const int WarnTriangles = 20000;
         public const int MaxTriangles = 200000;
@@ -879,13 +879,15 @@ namespace OpenPlane.Core.Builder
         /// built over it: the plane's (x, y, z) = the file's (z, y, x). Swapping two axes also turns the file's right-handed
         /// space into Unity's left-handed one, so faces are rewound. A model longer than 60 m is shrunk by tens until it fits
         /// (su57.obj is in units of 10 cm). The result is centred on its bounds and every face is turned to point outwards.
-        /// Models that come in sideways or backwards turn with R in the builder.
+        /// Models that come in sideways or backwards turn with R in the builder. <paramref name="options"/> can give the
+        /// units and say the file is Z up (see <see cref="ToPlaneAxes"/>); the rest is <see cref="FinishImport"/>.
         /// </summary>
-        public static ObjImport ImportObj(string text)
+        public static ObjImport ImportObj(string text, ImportOptions? options = null)
         {
+            options ??= ImportOptions.Default;
+            bool zUp = options.ZUp("obj");
             var verts = new List<Vec3>();
             var faces = new List<int[]>();
-            var notes = new List<string>();
             int skipped = 0;
             foreach (var raw in text.Split('\n'))
             {
@@ -896,7 +898,7 @@ namespace OpenPlane.Core.Builder
                     var p = line.Substring(2).Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
                     if (p.Length < 3 || !TryNum(p[0], out var x) || !TryNum(p[1], out var y) || !TryNum(p[2], out var z))
                         throw new MeshOpException("This .obj file has a point OpenPlane can't read: \"" + Short(line) + "\".");
-                    verts.Add(new Vec3(z, y, x));
+                    verts.Add(zUp ? new Vec3(-y, z, x) : new Vec3(z, y, x));
                 }
                 else if (line.StartsWith("f ", StringComparison.Ordinal) || line.StartsWith("f\t", StringComparison.Ordinal))
                 {
@@ -917,29 +919,7 @@ namespace OpenPlane.Core.Builder
                     faces.Add(f.ToArray());
                 }
             }
-            if (faces.Count == 0) throw new MeshOpException("This .obj file has no faces, so there's no shape to import.");
-            int triangles = TriangleCount(faces);
-            if (triangles > MaxTriangles)
-                throw new MeshOpException($"This model has {triangles:N0} triangles; OpenPlane takes up to {MaxTriangles:N0}. Simplify it first (in Blender: the Decimate modifier).");
-            if (skipped > 0) notes.Add($"{skipped} broken face{(skipped == 1 ? " was" : "s were")} left out.");
-
-            var m = new PolyMesh { Vertices = verts, Faces = faces };
-            // Weld exact duplicates (some exporters split every face), so the shape is closed where the model is.
-            var welded = MergeByDistance(m, 1e-7).Mesh;
-            m = welded;
-            Compact(m);
-
-            var (min, max) = Bounds(m.Vertices);
-            var size = max - min;
-            double longest = System.Math.Max(size.X, System.Math.Max(size.Y, size.Z));
-            double scale = 1;
-            while (longest * scale > 60) scale /= 10;
-            var centre = (min + max) / 2;
-            for (int i = 0; i < m.Vertices.Count; i++) m.Vertices[i] = (m.Vertices[i] - centre) * scale;
-            if (scale < 1) notes.Add($"It was {longest:0.#} m long, so it was shrunk to {scale * 100:0.##} % (it was probably made in other units).");
-            if (triangles > WarnTriangles) notes.Add($"It has {triangles:N0} triangles, which is a lot for one part; the builder may slow down. A simpler model helps.");
-            OrientOutward(m);
-            return new ObjImport(m, triangles, notes);
+            return FinishImport(verts, faces, skipped, options, "obj");
         }
 
 

@@ -32,12 +32,15 @@ namespace OpenPlane.Mod
         internal static ConfigEntry<string> ExtraAircraftFolder = null!;
         internal static ConfigEntry<string> DumpPrefabs = null!;
         internal static ConfigEntry<bool> SelfTest = null!;
+        internal static ConfigEntry<bool> Helicopters = null!;
+        internal static ConfigEntry<BepInEx.Configuration.KeyboardShortcut>? ScreenPageKey;
         internal static ConfigEntry<bool> SelfTestQuit = null!;
         internal static ConfigEntry<bool> SelfTestVideo = null!;
         internal static ConfigEntry<string> SelfTestVideoFolder = null!;
         internal static ConfigEntry<string> SelfTestOnly = null!;
         internal static ConfigEntry<string> SelfTestPhases = null!;
         internal static ConfigEntry<bool> TestFlyShot = null!;
+        internal static ConfigEntry<string> OwnAirframe = null!;
 
         /// <summary>True once OpenPlane's planes are registered (or registration failed and was skipped).</summary>
         public static bool Ready { get; private set; }
@@ -72,6 +75,12 @@ namespace OpenPlane.Mod
                 "Comma-separated self-test phases: air (air start), runway (AI takeoff), landing (AI lands at an airbase), weapons (fires every store and the guns at targets).");
             TestFlyShot = Config.Bind("Developer", "TestFlyShot", false,
                 "After a test flight starts, save a screenshot to BepInEx/OpenPlane-testfly.png and log who flies the plane.");
+            ScreenPageKey = Config.Bind("Cockpit", "ScreenPageKey", new BepInEx.Configuration.KeyboardShortcut(KeyCode.RightBracket),
+                "Shows the next page on OpenPlane cockpit screens that have several pages.");
+            Helicopters = Config.Bind("Experimental", "Helicopters", false,
+                "OpenPlane helicopter update, testing only: build helicopter designs on the stock helicopters (their rotors moved and resized). Off: helicopters are left out.");
+            OwnAirframe = Config.Bind("Experimental", "OwnAirframe", "",
+                "OpenPlane 0.2 preview: planes (parts of their names, comma-separated, or all) that fly on their own wings, tail and control surfaces instead of the stock plane's. Empty: off.");
             HostRules.Bind(Config);
             var harmony = PatchAll();
             if (SelfTest.Value) SelfTestHooks.Install(harmony);   // developer diagnostics only

@@ -55,7 +55,9 @@ x right, y up, z forward. Points are `[x, y, z]` arrays in the plane's own space
   "hardpoints": [{ "position": [..], "rotation": [0, 0, 0, 1], "original_payload": "missile",
                    "allows": ["missile-ir", "missile-radar", "missile-ground", "bomb", "rockets"], "internal": false }],
   "guns": [{ "position": [..], "direction": [0, 0, 1], "caliber_mm": 27, "rounds_per_minute": 1730,
-             "muzzle_velocity": 1115, "barrels": 1 }],
+             "muzzle_velocity": 1115, "barrels": 1,
+             "hide_barrel": false }],     // optional: true hides the gun's barrel in the game (it still fires)
+  "loadout": { "never": ["missile-ir", "nuclear"] },   // optional: weapon kinds kept off every station
   "cockpit": { "position": [..],
                "eye": [..],                 // optional: the pilot's eye; default 0.7 m above position
                "own_view": true },           // optional: fly from this cockpit in the game (default true)
@@ -90,8 +92,11 @@ Engine `type` is one of `turbofan`, `turbojet`, `piston-prop`, `turboprop`, `ele
 - **In the OpenPlane 0.1 mod**, a plane is lined up with its stock plane by centre of gravity. The stock plane's
   landing-gear legs move under the `gear` wheels (across, and the nose leg also along the plane) and steer and brake as
   `steerable` and `brakes` say; wheel size, strut length and retraction stay the stock plane's. The stock weapon
-  stations move onto the `hardpoints` (stations with no hardpoint aren't offered), and the stock guns fire from `guns`
-  positions at their `rounds_per_minute`. The stock control surfaces take the travel (`min_deg`, `max_deg`, input
+  stations move onto the `hardpoints` (stations with no hardpoint aren't offered) and, from 0.2, offer only the kinds
+  each hardpoint `allows` (a left and right pair offers what both allow, a bay what any bay hardpoint allows) and none
+  of `loadout.never` (the station kinds plus `nuclear`; drop tanks and gun pods stay where a list doesn't name them).
+  The stock guns fire from `guns` positions at their `rounds_per_minute` and, from 0.2, become the game's gun nearest
+  `caliber_mm` (with the same weight of ammunition). The stock control surfaces take the travel (`min_deg`, `max_deg`, input
   `gain`s) and `servo_deg_per_sec` of the design's surfaces and all-moving panels riding on them, within 0.4 to 2 times
   the stock travel; `handling.g_limit` and `handling.aoa_limit_deg` set the fly-by-wire's limits; engines give
   `max_thrust_n` dry and `afterburner_thrust_n` with afterburner. The cockpit eye sets the game's cockpit view (unless
@@ -99,6 +104,14 @@ Engine `type` is one of `turbofan`, `turbojet`, `piston-prop`, `turboprop`, `ele
   `paint.stock_livery` is true).
 - Files without `materials`, `instruments`, `lights`, `eye` or `stock_livery` are read exactly as before: those
   fields are left out of a file when unused.
+- **Helicopters** (builder only for now; the mod skips them with a note until the helicopter update): `rotors` lists
+  each rotor as `{ "role": "main" | "tail" | "fan" | "notar", "title", "position" (hub), "axis" (unit vector it
+  pushes along: up for a main rotor, sideways for a tail), "radius_m", "blades", "chord_m", "rpm", "direction": "ccw" |
+  "cw" (seen looking against the axis), "collective_min_deg", "collective_max_deg", "cyclic_deg" }`. A design with a
+  main rotor is a helicopter; its `donor` is a stock helicopter (`AttackHelo1`, the SAH-46 Chicane, or `UtilityHelo1`,
+  the UH-80 Ibis). Engines of type `turboshaft` give `power_kw` to the rotors and no thrust. A gear leg with
+  `"skid": true` is a skid tube (`skid_length_m` long, `wheel_radius` its tube radius). Planes' files never contain
+  these fields.
 
 ## Identity
 

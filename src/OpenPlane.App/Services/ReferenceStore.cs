@@ -49,6 +49,19 @@ public sealed class ReferenceStore
         return File.Exists(path) ? File.ReadAllBytes(path) : null;
     }
 
+    /// <summary>The pictures a plane's decals use that this store has, by name.</summary>
+    public Dictionary<string, byte[]> ForDecals(PlaneSpec spec)
+    {
+        var result = new Dictionary<string, byte[]>();
+        foreach (var d in spec.Decals ?? new List<DecalSpec>())
+        {
+            if (d == null || result.ContainsKey(d.Image) || !OpenPlane.Core.Design.Decals.IsImageName(d.Image)) continue;
+            var bytes = Get(d.Image);
+            if (bytes != null) result[d.Image] = bytes;
+        }
+        return result;
+    }
+
     /// <summary>The pictures a plane's references use that this store has, by name.</summary>
     public Dictionary<string, byte[]> For(PlaneSpec spec)
     {

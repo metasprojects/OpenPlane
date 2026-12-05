@@ -133,6 +133,31 @@ public class ApiSmokeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task BuilderKeysSaveCleanAndSurviveOtherSettings()
+    {
+        var keys = new Dictionary<string, string[]>
+        {
+            ["grab"] = new[] { "Shift+G" },
+            ["viewFront"] = new[] { "Ctrl+1", "Ctrl+1", "", " leading space", "\u0001", new string('K', 41) },
+            ["delete"] = Array.Empty<string>(),
+            ["bad id!"] = new[] { "X" },
+        };
+        var r = await Send(HttpMethod.Put, "/api/settings/keys", new { keys });
+        Assert.Equal("Shift+G", (string)r["keys"]!["grab"]![0]!);
+        Assert.Equal(new[] { "Ctrl+1" }, r["keys"]!["viewFront"]!.Select(x => (string)x!).ToArray());
+        Assert.Empty(r["keys"]!["delete"]!);
+        Assert.Null(r["keys"]!["bad id!"]);
+        // Saving the other settings (the page sends everything back) keeps the keys; command ids keep their case.
+        var cur = (await Get("/api/settings"))["settings"]!;
+        await Send(HttpMethod.Put, "/api/settings", cur);
+        var saved = OplanePackage.FromJson<Services.AppSettings>(File.ReadAllText(Path.Combine(_dir, "data", "settings.json")));
+        Assert.Equal(new[] { "Ctrl+1" }, saved.BuilderKeys["viewFront"]);
+        Assert.Equal(3, saved.BuilderKeys.Count);
+        await Send(HttpMethod.Put, "/api/settings/keys", new { keys = new { } });
+        Assert.Empty(OplanePackage.FromJson<Services.AppSettings>(File.ReadAllText(Path.Combine(_dir, "data", "settings.json"))).BuilderKeys);
+    }
+
+    [Fact]
     public async Task ConvertEditSaveShareAndDelete()
     {
         if (TestPaths.CraftRoot == null) { _out.WriteLine("samples-private not found; conversion part skipped."); return; }
@@ -229,8 +254,13 @@ public class ApiSmokeTests : IAsyncLifetime
     public async Task TemplatesBuildSaveAutoGearAndDraft()
     {
         var templates = await Get("/api/templates");
-        Assert.Equal(new[] { "trainer", "fighter", "bomber", "strike", "blank" }, templates.Select(t => (string)t["id"]!));
+        Assert.Equal(new[] { "trainer", "fighter", "bomber", "flyingwing", "strike", "blank" }, templates.Where(t => (string)t["group"]! == "plane").Select(t => (string)t["id"]!));
+        Assert.Equal(new[] { "heli-scout", "heli-utility", "heli-attack" }, templates.Where(t => (string)t["group"]! == "helicopter").Select(t => (string)t["id"]!));
         Assert.Equal(HttpStatusCode.OK, (await _http.GetAsync("/api/templates/fighter/thumb")).StatusCode);
+        // A helicopter template opens as a spec with its rotors, and its analysis carries the hover estimate.
+        var heli = (await Get("/api/templates/heli-attack"))["spec"]!;
+        Assert.Equal(2, heli["rotors"]!.Count());
+        Assert.Equal(HttpStatusCode.OK, (await _http.GetAsync("/api/templates/heli-attack/thumb")).StatusCode);
         var spec = (await Get("/api/templates/fighter"))["spec"]!;
         var a = await Send(HttpMethod.Post, "/api/analyze", new JObject { ["spec"] = spec, ["mesh_set"] = "", ["include_design"] = true });
         Assert.False((bool)a["flight"]!["has_problems"]!);
@@ -380,6 +410,18 @@ public class ApiSmokeTests : IAsyncLifetime
         Assert.Equal("obj", (string)imp["shape"]!["source"]!);
         await PostRaw("/api/shapes/import-obj?name=x.obj", Encoding.UTF8.GetBytes("hello"), HttpStatusCode.BadRequest);
 
+        // .stl (text) through the new endpoint, in millimetres and Z up: a 2000 mm tall post becomes 2 m high.
+        var stl = new StringBuilder("solid post\n");
+        void Facet(params double[] p) { stl.Append("facet normal 0 0 0\nouter loop\n"); for (int i = 0; i < 9; i += 3) stl.Append(FormattableString.Invariant($"vertex {p[i]} {p[i + 1]} {p[i + 2]}\n")); stl.Append("endloop\nendfacet\n"); }
+        Facet(0, 0, 0, 100, 0, 0, 0, 100, 0); Facet(0, 0, 0, 0, 100, 0, 0, 0, 2000); Facet(0, 0, 0, 0, 0, 2000, 100, 0, 0); Facet(100, 0, 0, 0, 0, 2000, 0, 100, 0);
+        stl.Append("endsolid post\n");
+        var post = await PostRaw("/api/shapes/import?name=post.stl&units=mm&up=auto", Encoding.ASCII.GetBytes(stl.ToString()));
+        Assert.Equal("stl", (string)post["shape"]!["source"]!);
+        var ys = post["shape"]!["vertices"]!.Select(v => (double)v[1]!).ToList();
+        Assert.Equal(2.0, ys.Max() - ys.Min(), 3);
+        var fbx = await PostRaw("/api/shapes/import?name=x.fbx", Encoding.UTF8.GetBytes("Kaydara FBX Binary"), HttpStatusCode.BadRequest);
+        Assert.Contains(".glb", (string)fbx["error"]!);
+
         // A fixed body made editable.
         var loftMesh = FuselageLoft.Build(Templates.Fighter().Fuselages[0]);
         var ms = (string)(await Send(HttpMethod.Post, "/api/meshsets", new { meshes = new[] { loftMesh } }))["mesh_set"]!;
@@ -435,6 +477,18 @@ public class ApiSmokeTests : IAsyncLifetime
 
         var dup = await Send(HttpMethod.Post, $"/api/planes/{id}/duplicate");
         using (var zip = ZipFile.OpenRead((string)dup["plane"]!["path"]!)) Assert.NotNull(zip.GetEntry("references/" + image));
+
+        // Variants: B, then C (also from B), all in the first plane's family; a label of your own works too.
+        var b = (await Send(HttpMethod.Post, $"/api/planes/{id}/variant"))["plane"]!;
+        var c = (await Send(HttpMethod.Post, $"/api/planes/{(string)b["id"]!}/variant"))["plane"]!;
+        var night = (await Send(HttpMethod.Post, $"/api/planes/{id}/variant?label=Night%20attack"))["plane"]!;
+        string root = (string)b["origin"]!["variant_of"]!;
+        Assert.Equal(root, (string)c["origin"]!["variant_of"]!);
+        Assert.Equal("B", (string)b["origin"]!["variant_label"]!);
+        Assert.Equal("C", (string)c["origin"]!["variant_label"]!);
+        Assert.Equal("Night attack", (string)night["origin"]!["variant_label"]!);
+        Assert.EndsWith(" B", (string)b["name"]!);
+        Assert.NotEqual((string)b["design_id"]!, (string)c["design_id"]!);   // each its own plane in the game
     }
 
     [Fact]
@@ -902,6 +956,54 @@ public class ApiSmokeTests : IAsyncLifetime
 
         await Send(HttpMethod.Put, "/api/host-rules", new { allow = true, max_thrust_to_weight = -1 }, HttpStatusCode.BadRequest);
         await Send(HttpMethod.Put, "/api/host-rules", new { allow = true, max_hardpoints = 500 }, HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task OwnAirframeIsWrittenToTheModConfig()
+    {
+        Assert.False((bool)(await Get("/api/own-airframe"))["available"]!);
+        await Send(HttpMethod.Put, "/api/own-airframe", new { mode = "all" }, HttpStatusCode.Conflict);
+
+        var config = Path.Combine(Game, "BepInEx", "config", ModInstaller.ModConfigFile);
+        Directory.CreateDirectory(Path.GetDirectoryName(config)!);
+        File.WriteAllText(config, "[Developer]\r\n\r\nSelfTest = false\r\n");
+        var r = await Get("/api/own-airframe");
+        Assert.True((bool)r["available"]!);
+        Assert.Equal("off", (string)r["mode"]!);
+
+        r = await Send(HttpMethod.Put, "/api/own-airframe", new { mode = "some", planes = new[] { "op-kite", "Lanner", "bad,one", "all", " op-kite " } });
+        Assert.Equal("some", (string)r["mode"]!);
+        Assert.Equal(new[] { "op-kite", "Lanner" }, r["planes"]!.Select(x => (string)x!).ToArray());
+        Assert.Contains("restart", (string)r["note"]!);
+        Assert.Equal("op-kite,Lanner", ModConfig.Read(config, "Experimental", "OwnAirframe"));
+
+        r = await Send(HttpMethod.Put, "/api/own-airframe", new { mode = "all" });
+        Assert.Equal("all", ModConfig.Read(config, "Experimental", "OwnAirframe"));
+        r = await Send(HttpMethod.Put, "/api/own-airframe", new { mode = "off" });
+        Assert.Equal("off", (string)r["mode"]!);
+        Assert.Equal("", ModConfig.Read(config, "Experimental", "OwnAirframe"));
+        Assert.Contains("SelfTest = false\r\n", File.ReadAllText(config));   // the rest stays
+        await Send(HttpMethod.Put, "/api/own-airframe", new { mode = "sometimes" }, HttpStatusCode.BadRequest);
+    }
+    [Fact]
+    public async Task DecalsAreUploadedSavedWithThePlaneAndShared()
+    {
+        var png = TinyPng(64, 32);
+        var up = await PostRaw("/api/decals?name=roundel.png", png);
+        var image = (string)up["image"]!;
+        Assert.Matches(@"^[0-9a-f]{40}\.png$", image);
+        await PostRaw("/api/decals", Encoding.UTF8.GetBytes("not a picture"), HttpStatusCode.BadRequest);
+        var spec = (JObject)(await Get("/api/templates/fighter"))["spec"]!;
+        spec["decals"] = new JArray(new JObject { ["id"] = "d1", ["name"] = "Roundel", ["image"] = image, ["position"] = new JArray(0.78, 0.1, 0.5), ["normal"] = new JArray(1, 0, 0), ["width_m"] = 0.9, ["height_m"] = 0.45, ["mirror"] = true });
+        var saved = await Send(HttpMethod.Post, "/api/planes", new JObject { ["spec"] = spec, ["mesh_set"] = "" });
+        var path = (string)saved["plane"]!["path"]!;
+        var c = OplanePackage.Read(path);
+        Assert.Equal(2, c.Design.Decals.Count);
+        Assert.Equal(png, c.DecalImages[image]);
+        // Shared without reference pictures, the decal pictures stay.
+        var id = (string)saved["plane"]!["id"]!;
+        var shared = (string)(await Send(HttpMethod.Post, $"/api/planes/{id}/export", new { to = "downloads" }))["path"]!;
+        Assert.Equal(png, OplanePackage.Read(shared).DecalImages[image]);
     }
 }
 

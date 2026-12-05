@@ -259,3 +259,10 @@
 .scheme { width: 26px; height: 26px; border-radius: 3px; border: 1px solid var(--line-strong); background: var(--c); cursor: pointer; padding: 0; position: relative; }
 .scheme[style*="--sheen"] { background: linear-gradient(135deg, var(--c) 0%, #fff 45%, var(--c) 60%, color-mix(in srgb, var(--c) 70%, #000) 100%); }
 .scheme:hover, .scheme:focus-visible { outline: 2px solid var(--red); outline-offset: 1px; }
+
+/* Flight check: performance estimate */
+.perf { margin: 0 0 10px; }
+.perf h4 { margin: 0 0 6px; }
+.perf-grid { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 13px; }
+.perf-grid dt { color: var(--muted); }
+.perf-grid dd { margin: 0; }

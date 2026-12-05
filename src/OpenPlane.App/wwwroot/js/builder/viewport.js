@@ -8,7 +8,7 @@ import { TransformControls } from 'three/addons/TransformControls.js';
 import { CameraRig, VIEWS } from './camera.js';
 import { icon } from '../icons.js';
 import {
-  buildWing, loft, meshCenter, isSelfMirrored, fuselageTransform, shapeMesh, shapeTransform, quatMul, CENTRE_TOL,
+  buildWing, loft, meshCenter, isSelfMirrored, fuselageTransform, shapeMesh, shapeTransform, quatMul, CENTRE_TOL, decalFrames, vec,
 } from './geometry.js';
 import { materialById, materialAt, glassOf, paintOf, shapeMaterial, eyeOf } from './parts.js';
 
@@ -288,11 +288,13 @@ export class Viewport {
     (spec.shapes || []).forEach(s => add('shape', s));
     (spec.wings || []).forEach(w => add('wing', w));
     (spec.engines || []).forEach(e => add('engine', e));
+    (spec.rotors || []).forEach(r => add('rotor', r));
     (spec.gear || []).forEach(g => add('gear', g));
     (spec.hardpoints || []).forEach(h => add('hardpoint', h));
     (spec.guns || []).forEach(g => add('gun', g));
     (spec.instruments || []).forEach(n => add('instrument', n));
     (spec.lights || []).forEach(l => add('light', l));
+    (spec.decals || []).forEach(d => add('decal', d));
     if (spec.cockpit) add('cockpit', { id: 'cockpit', ...spec.cockpit });
 
     for (const [key, it] of this.items) {
@@ -511,7 +513,68 @@ export class Viewport {
         twin(e, pos, item.mirror);
         break;
       }
-      case 'gear': {
+      case 'rotor': {
+        // A main rotor: mast, hub, a see-through disc and its blades; a tail rotor sideways; a ducted fan in its ring; a
+        // NOTAR tail as a slot on the boom. Blades use the rotor's material (or the plane's paint).
+        const pos = item.position || [0, 0, 0];
+        const role = item.role || 'main';
+        const R = Math.max(0.1, +item.radius_m || 1), n = Math.max(2, Math.min(13, Math.round(+item.blades || 4)));
+        const c = Math.max(0.03, +item.chord_m || 0.3);
+        const bladeDef = materialById(spec, item.material) || paint;
+        const ro = new THREE.Group();
+        const disc = new THREE.Mesh(new THREE.CircleGeometry(R, 48), std({ color: PART_COLORS.prop, transparent: true, opacity: role === 'notar' ? 0.12 : 0.18, roughness: 0.6, side: THREE.DoubleSide, depthWrite: false }));
+        disc.rotation.x = -Math.PI / 2;
+        ro.add(disc);
+        if (role === 'notar') {
+          const slot = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.18, Math.max(0.6, R * 2.5)), std({ color: 0x15171a, roughness: 0.8 }));
+          ro.add(slot);
+        } else {
+          const hub = new THREE.Mesh(new THREE.CylinderGeometry(Math.max(0.06, R * 0.04), Math.max(0.08, R * 0.05), Math.max(0.08, R * 0.05), 16), std({ color: PART_COLORS.engine, roughness: 0.4, metalness: 0.5 }));
+          ro.add(hub);
+          for (let i = 0; i < n; i++) {
+            const a = (i / n) * Math.PI * 2;
+            const blade = new THREE.Mesh(new THREE.BoxGeometry(R * 0.94, Math.max(0.015, c * 0.1), c), look(bladeDef, -0.05));
+            blade.position.set(Math.cos(a) * R * 0.5, 0.02, Math.sin(a) * R * 0.5);
+            blade.rotation.y = -a;
+            ro.add(blade);
+          }
+          if (role === 'fan') {
+            const ring = new THREE.Mesh(new THREE.TorusGeometry(R * 1.06, Math.max(0.05, R * 0.14), 12, 40), std({ color: PART_COLORS.engine, roughness: 0.5, metalness: 0.3 }));
+            ring.rotation.x = Math.PI / 2;
+            ro.add(ring);
+          }
+          if (role === 'main') {
+            const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.6, 12), std({ color: PART_COLORS.gear, roughness: 0.4, metalness: 0.6 }));
+            mast.position.y = -0.3;
+            ro.add(mast);
+          }
+        }
+        // The disc lies in the rotor's plane: up for a main rotor (tilted forward by its mast tilt), sideways for the tail.
+        const tilt = (+item.tilt_deg || 0) * Math.PI / 180;
+        const axis = role === 'main' ? new THREE.Vector3(0, Math.cos(tilt), Math.sin(tilt)) : new THREE.Vector3(item.push_left ? -1 : 1, 0, 0);
+        ro.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis.normalize());
+        ro.position.set(pos[0], pos[1], pos[2]);
+        g.add(ro);
+        break;
+      }
+      case 'gear': if (item.kind === 'skid') {
+        // A skid: a tube along the plane on two legs.
+        const pos = item.position || [0, 0, 0];
+        const legs = Math.max(0.05, +item.strut_length || 0.4), r = Math.max(0.02, +item.wheel_radius || 0.05), L = Math.max(0.5, +item.skid_length_m || 2.5);
+        const sk = new THREE.Group();
+        const tube = new THREE.Mesh(new THREE.CapsuleGeometry(r, L, 4, 12), std({ color: PART_COLORS.gear, roughness: 0.45, metalness: 0.6 }));
+        tube.rotation.x = Math.PI / 2;
+        tube.position.y = -legs;
+        sk.add(tube);
+        for (const dz of [-0.3 * L, 0.3 * L]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.8, r * 0.8, legs, 10), std({ color: PART_COLORS.gear, roughness: 0.45, metalness: 0.6 }));
+          leg.position.set(0, -legs / 2, dz);
+          sk.add(leg);
+        }
+        sk.position.set(pos[0], pos[1], pos[2]);
+        twin(sk, pos, item.mirror);
+        break;
+      } else {
         const pos = item.position || [0, 0, 0];
         const strut = Math.max(0.05, +item.strut_length || 0.5), r = Math.max(0.05, +item.wheel_radius || 0.3);
         const gg = new THREE.Group();
@@ -570,6 +633,24 @@ export class Viewport {
         break;
       }
       case 'instrument': twin(this.buildInstrument(item, std), item.position, item.mirror); break;
+      case 'decal': {
+        // A flat picture just off the skin (the game wraps it onto the skin's curves); see-through where the PNG is.
+        const tex = this.decalTexture(item.image);
+        const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, alphaTest: 0.05, opacity: Math.max(0.05, Math.min(1, item.opacity ?? 1)),
+          side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 });
+        const w = Math.max(0.02, +item.width_m || 1) / 2, h = Math.max(0.02, +item.height_m || 1) / 2;
+        for (const f of decalFrames(item)) {
+          const at = (sx, sy) => vec.add(vec.add(vec.add(f.pos, vec.mul(f.right, sx * w)), vec.mul(f.up, sy * h)), vec.mul(f.n, 0.01));
+          const pts = [at(-1, -1), at(1, -1), at(1, 1), at(-1, 1)];
+          const u0 = f.flip ? 1 : 0, u1 = f.flip ? 0 : 1;
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute('position', new THREE.Float32BufferAttribute(pts.flat(), 3));
+          geo.setAttribute('uv', new THREE.Float32BufferAttribute([u0, 0, u1, 0, u1, 1, u0, 1], 2));
+          geo.setIndex([0, 1, 2, 0, 2, 3]);
+          g.add(new THREE.Mesh(geo, mat));
+        }
+        break;
+      }
       case 'light': {
         const lamp = this.buildLight(item, item.color, std);
         g.add(lamp);
@@ -586,6 +667,32 @@ export class Viewport {
       }
     }
     return g;
+  }
+
+  /** A decal picture's texture (cached by name; the view redraws when it arrives). */
+  decalTexture(image) {
+    this.decalTextures ??= new Map();
+    if (!image) return null;
+    let t = this.decalTextures.get(image);
+    if (!t) {
+      t = new THREE.TextureLoader().load(`/api/references/${encodeURIComponent(image)}`, () => this.requestRender());
+      t.colorSpace = THREE.SRGBColorSpace;
+      this.decalTextures.set(image, t);
+    }
+    return t;
+  }
+
+  /** The skin under the cursor (decals and reference pictures skipped): its point and the way it faces (plane space, towards the camera). */
+  pickSurface(clientX, clientY) {
+    const ray = this.raycaster(clientX, clientY);
+    const objs = [...this.items.entries()].filter(([k]) => !k.startsWith('decal:') && !this.hidden.has(k)).map(([, it]) => it.object);
+    for (const h of ray.intersectObjects(objs, true)) {
+      if (!h.face || !h.object.isMesh) continue;
+      const n = h.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(h.object.matrixWorld)).normalize();
+      if (n.dot(ray.ray.direction) > 0) n.negate();
+      return { point: w2u(h.point), normal: w2u(n) };
+    }
+    return null;
   }
 
   /** An instrument as the game builds it: in a frame facing local +z (12 o'clock up), turned into place. */
@@ -632,6 +739,12 @@ export class Viewport {
         const knob = new THREE.Mesh(new THREE.SphereGeometry(0.016, 14, 10), std({ color: 0xe8e8dc, roughness: 0.5 }));
         knob.position.z = size;
         root.add(stem, knob);
+        break;
+      }
+      case 'warning': {
+        // A lamp in a dark housing, in its colour (lit in the view so it can be found).
+        const col = item.reads === 'gear' ? 0x33ff4d : item.reads === 'master' || item.reads === 'fuel-low' ? 0xffb31a : 0xff2a1a;
+        root.add(disc(r * 1.2, -0.002, dark()), disc(r, 0.0005, glow(col, 0.9)));
         break;
       }
       default: {

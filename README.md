@@ -62,7 +62,8 @@ Nuclear Option loads planes when it starts: after saving or importing a plane, r
 ### The builder
 
 The builder works like a 3D modelling program (Blender's keys, if you know them), but every action also has a labelled
-button, so a mouse or the Steam Deck's trackpads are enough. Press `?` in the builder for the full list.
+button, so a mouse or the Steam Deck's trackpads are enough. Press `?` in the builder for the full list. Any key can be
+changed in Settings, **Builder keys** (handy on a laptop without a number pad).
 
 - **Select:** click a part, Shift+click to add, drag on empty space for a box. The outliner on the right lists every
   part with eye (hide) and lock buttons; double-click a name to rename it.
@@ -72,8 +73,10 @@ button, so a mouse or the Steam Deck's trackpads are enough. Press `?` in the bu
   proportional editing with O, cross-section presets), edit a shape's vertices, edges and faces (extrude, inset, loop
   cut, merge, subdivide), or drag a wing's corners and set its sweep, dihedral and twist. Edits mirror across the
   centre line while X mirror is on.
-- **Shapes:** boxes, cylinders, spheres, cones, capsules and glass canopies, or an imported `.obj` model. They count as
-  part of the body for weight and drag. A fixed body from a converted plane can be made editable too.
+- **Shapes:** boxes, cylinders, spheres, cones, capsules and glass canopies, or an imported 3D model: `.obj`, `.stl`
+  (most CAD programs export it), `.glb` or `.gltf`. On import you pick the units it was made in and which way is up;
+  a model with more than 200,000 triangles is simplified. Shapes count as part of the body for weight and drag. A
+  fixed body from a converted plane can be made editable too.
 - **Reference images:** add a top, side or front picture (or drop it on the builder), set its scale by clicking two
   points a known distance apart, and trace over it. Pictures are saved with the plane but left out when you share it,
   unless you tick "Include reference images".
@@ -106,19 +109,46 @@ stock plane's steering and brakes).
 The stock plane's landing-gear legs stand under your wheels: moved sideways, and the nose leg also along the plane; the
 wheels keep the stock plane's size and height.
 
+**Weapons:** each hardpoint carries only the weapon kinds you tick for it (heat-seeking, radar or air-to-ground
+missiles, bombs, rockets), and the plane's settings have a "Never carries" list (for example no heat-seeking missiles,
+or no nuclear weapons) for every station at once. Each gun becomes the game's gun nearest the calibre you set, with the
+same weight of ammunition, and "Hide the barrel" keeps a nose gun out of the cockpit view (it still fires).
+
+**Decals:** Add, Decal, pick a PNG or JPEG and click the plane where it goes: roundels, numbers, nose art. In the game
+the picture is wrapped onto the skin it faces (body and wings), with a copy on the other side if you like.
+
+**Flying wings:** a "split rudder" control surface at the wingtips yaws the plane by drag (it opens on one side, and on
+both at idle as an airbrake), so a plane without a fin can steer. The "Flying wing" template is one (experimental: it flies on the default path, but
+lands poorly and doesn't fly on its own airframe yet).
+
+**Swing wings:** a wing can sweep back in flight (its pivot, how far, and whether speed or the pilot sweeps it), shown
+swept in the builder. In the game the wings stay forward for now.
+
 Some settings are saved with the plane but the OpenPlane mod doesn't use them in the game yet: wheel size and height,
-gear retraction and travel, which weapon kinds a station allows, gun calibre, and sensors (the stock plane's are used).
-The builder marks them "not in game yet".
+gear retraction and travel, and sensors (the stock plane's are used). The builder marks them "not in game yet".
 
 Known limitation: an OpenPlane plane keeps its stock plane's hit boxes and damage parts, so in combat it is hit where
 the stock plane's wings, tail and engines would be, not exactly where its own shape is.
+
+The readouts also estimate **performance**: top speed, climb and turn rate (and, in the flight check, top speed at
+height, ceiling and corner speed). They are estimates from the shape, weight and engines for comparing designs; the
+game's own flight can differ.
+
+### Helicopters (preview)
+
+The builder can design helicopters: Add, Rotor (main rotor, tail rotor, ducted fan, NOTAR tail, or a coaxial or
+tandem pair), a turboshaft engine and skids, or start from one of the three helicopter templates. It shows how the
+helicopter hovers (power to hover against the engines' power, hover ceiling, top speed, tip speed, blade and disc
+loading) and whether its tail cancels the rotor's torque. Nuclear Option has real rotor physics; OpenPlane helicopters
+fly in the game from the helicopter update on, built on the stock SAH-46 Chicane or UH-80 Ibis. Until then the mod
+leaves them out.
 
 ### Multiplayer
 
 - **Everyone in a game needs the same OpenPlane planes**, because the game sends planes over the network by number.
   OpenPlane adds a fingerprint of your planes to the game version, so the server browser only shows lobbies where
-  everyone has the same set. Joining by IP address (direct connect) skips that check, so make sure everyone has the
-  same planes before joining that way.
+  everyone has the same set. Joining by IP address (direct connect) checks it too: a player with different planes
+  gets a message saying so instead of joining.
 - **Getting the same planes:** on the Share screen, "Playing together" shows your plane set (as of the game's last
   start) and **Share all as a pack** saves every plane in one `.zip`. Friends drop it on OpenPlane and restart the game.
 - **Host settings** (Settings, "Multiplayer: games you host"): a host can switch OpenPlane planes off, or keep out

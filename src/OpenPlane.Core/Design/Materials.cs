@@ -42,11 +42,14 @@ namespace OpenPlane.Core.Design
     /// </summary>
     public sealed class InstrumentDef
     {
-        public static readonly string[] Kinds = { "gauge", "attitude", "compass", "screen", "hud", "mirror", "lever" };
+        public static readonly string[] Kinds = { "gauge", "attitude", "compass", "screen", "hud", "mirror", "lever", "warning" };
         /// <summary>What a gauge shows: airspeed, altitude, radar-altitude, vertical-speed, rpm, throttle, fuel, g, aoa, heading, clock.</summary>
         public static readonly string[] Readings = { "airspeed", "altitude", "radar-altitude", "vertical-speed", "rpm", "throttle", "fuel", "g", "aoa", "heading", "clock" };
         /// <summary>What a screen shows: a flight page (attitude, speed, altitude, heading, g), an engine page or a navigation page.</summary>
-        public static readonly string[] ScreenPages = { "flight", "engine", "nav" };
+        public static readonly string[] ScreenPages = { "flight", "engine", "nav", "tactical", "camera", "fuel", "weapons", "threat" };
+        /// <summary>What lights a warning light: a missile coming (the game's own missile warning), low fuel, a stall, the
+        /// landing gear down (green), damage, or any of them (master caution).</summary>
+        public static readonly string[] WarningReads = { "missile", "fuel-low", "stall", "gear", "damage", "master" };
         /// <summary>What moves a lever: the throttle, the landing gear or the stick (pitch and roll).</summary>
         public static readonly string[] LeverMotions = { "throttle", "gear", "stick" };
 
@@ -54,6 +57,7 @@ namespace OpenPlane.Core.Design
         public static bool ReadsFits(string? kind, string? reads)
             => reads != null && (kind == "screen" ? System.Array.IndexOf(ScreenPages, reads) >= 0
                                : kind == "lever" ? System.Array.IndexOf(LeverMotions, reads) >= 0
+                               : kind == "warning" ? System.Array.IndexOf(WarningReads, reads) >= 0
                                : System.Array.IndexOf(Readings, reads) >= 0);
 
         public string? Id { get; set; }
@@ -75,6 +79,18 @@ namespace OpenPlane.Core.Design
         public int? SourcePartId { get; set; }
         /// <summary>Builder only: also place a copy on the other side (x mirrored).</summary>
         public bool Mirror { get; set; }
+        /// <summary>A screen's pages, cycled in the game with the screen-page key (the first is shown at the start); null or one
+        /// page: just <see cref="Reads"/>.</summary>
+        public List<string>? Pages { get; set; }
+        public bool ShouldSerializePages() => Pages != null && Pages.Count > 1;
+
+        /// <summary>The pages a screen shows: its <see cref="Pages"/> (known ones, without repeats), else its one page.</summary>
+        public List<string> AllPages()
+        {
+            var list = (Pages ?? new List<string>()).Where(p => System.Array.IndexOf(ScreenPages, p) >= 0).Distinct().ToList();
+            if (list.Count == 0 && Reads != null && System.Array.IndexOf(ScreenPages, Reads) >= 0) list.Add(Reads);
+            return list;
+        }
     }
 
     /// <summary>A light on the plane: navigation (steady), strobe or beacon (blinking), landing (bright, forward) or a strip.</summary>

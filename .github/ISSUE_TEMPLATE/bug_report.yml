@@ -1,0 +1,43 @@
+name: Something's wrong
+description: A plane missing in the game, a crash, the app or the builder doing the wrong thing.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. The quickest way to get it fixed: in OpenPlane, open **Settings**, then
+        **Help and problems**, click **Copy a problem report** and paste it below. It has the versions, what OpenPlane
+        found and the mod's log lines, with your Windows user name and folders taken out.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: And what you expected instead.
+      placeholder: "My plane shows in the hangar, but when I spawn it..."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How do I make it happen?
+      description: The steps, as exactly as you can. Which plane, which map or mission, single-player or multiplayer.
+      placeholder: |
+        1. Open the builder with the Trainer template
+        2. ...
+  - type: textarea
+    id: report
+    attributes:
+      label: Problem report
+      description: Settings > Help and problems > Copy a problem report, then paste here.
+      render: text
+  - type: input
+    id: own-airframe
+    attributes:
+      label: Own airframe
+      description: 'Is "Experimental: own airframe" on in Settings? (off, every plane, or some planes)'
+      placeholder: "off"
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots, a video, or the .oplane file of the plane (drag it in here).

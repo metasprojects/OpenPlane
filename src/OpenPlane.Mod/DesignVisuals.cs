@@ -165,6 +165,7 @@ namespace OpenPlane.Mod
             var all = new Bounds(); bool any = false;
             foreach (var b in new[] { body, interior, wings }.Concat(moving.Select(m => m.b)))
                 foreach (var p in b.V) { if (!any) { all = new Bounds(p, Vector3.zero); any = true; } else all.Encapsulate(p); }
+            LastUvBounds = all;
             LastMoving = moving.Select(m => new MovingPiece { Key = m.key, Group = m.b.Build($"{design.Name} surface {m.key} (OpenPlane)", all), HingeA = m.a, HingeB = m.c })
                                .Where(m => m.Group.Mesh != null).ToList();
             return (body.Build(design.Name + " (OpenPlane)", all), interior.Build(design.Name + " interior (OpenPlane)", all), wings.Build(design.Name + " wings (OpenPlane)", all));
@@ -207,6 +208,18 @@ namespace OpenPlane.Mod
         }
 
         /// <summary>A thin closed slab for a wing panel or surface, wound outwards.</summary>
+        /// <summary>The texture-mapping box of the last <see cref="Build"/> (the whole design), for meshes made later to match it.</summary>
+        internal static Bounds LastUvBounds;
+
+        /// <summary>Wing pieces as slabs (each quad with its palette key), one mesh grouped by material: a plane's own wing part.</summary>
+        internal static Group Slabs(IEnumerable<(Vector3[] quad, int key)> quads, Vector3 up, string name)
+        {
+            var b = new Builder();
+            double[] D(Vector3 v) => new double[] { v.x, v.y, v.z };
+            foreach (var (q, key) in quads) AddSlab(b, key, D(q[0]), D(q[1]), D(q[2]), D(q[3]), D(up));
+            return b.Build(name, LastUvBounds);
+        }
+
         private static void AddSlab(Builder b, int key, double[] rl, double[] rt, double[] tt, double[] tl, double[] up)
         {
             Vector3 P(double[] p) => new Vector3((float)p[0], (float)p[1], (float)p[2]);
@@ -492,13 +505,42 @@ namespace OpenPlane.Mod
                         break;
                     }
                     case "screen":
+                    {
                         Part(root, "frame", Box(new Vector3(size * 1.1f, size * 0.85f, 0.01f)), bezel, new Vector3(0, 0, -0.006f), Quaternion.identity);
                         // A screen with a page is dark behind it, so the page reads; a plain screen glows green.
-                        Part(root, "display", Box(new Vector3(size, size * 0.75f, 0.002f)), string.IsNullOrEmpty(ins.Reads) ? screen : face, Vector3.zero, Quaternion.identity);
-                        if (!string.IsNullOrEmpty(ins.Reads))
-                            try { AddScreenPage(root, ins.Reads!, size, mats); }
-                            catch (Exception e) { Plugin.Log.LogWarning($"Cockpit display \"{ins.Name}\" left plain: {e.Message}"); }
+                        var pages = ins.AllPages();
+                        Part(root, "display", Box(new Vector3(size, size * 0.75f, 0.002f)), pages.Count == 0 ? screen : face, Vector3.zero, Quaternion.identity);
+                        try
+                        {
+                            if (pages.Count == 1) AddScreenPage(root, pages[0], size, mats);
+                            else if (pages.Count > 1)
+                            {
+                                // Each page on its own; the screen-page key shows the next one.
+                                var made = new List<GameObject>();
+                                foreach (var page in pages)
+                                {
+                                    var pr = new GameObject("page " + page).transform;
+                                    pr.SetParent(root, false);
+                                    AddScreenPage(pr, page, size, mats);
+                                    made.Add(pr.gameObject);
+                                }
+                                root.gameObject.AddComponent<PageCycler>().Pages = made.ToArray();
+                            }
+                        }
+                        catch (Exception e) { Plugin.Log.LogWarning($"Cockpit display \"{ins.Name}\" left plain: {e.Message}"); }
                         break;
+                    }
+                    case "warning":
+                    {
+                        // A lamp in a dark housing; the lamp lights when its condition holds (WarningDriver).
+                        var colour = ins.Reads == "gear" ? new Color(0.2f, 1f, 0.3f) : ins.Reads == "master" || ins.Reads == "fuel-low" ? new Color(1f, 0.7f, 0.1f) : new Color(1f, 0.12f, 0.08f);
+                        Part(root, "housing", Disc(r * 1.2f, 16, -0.002f), bezel, Vector3.zero, Quaternion.identity);
+                        Part(root, "lens", Disc(r, 16, -0.001f), mats.Glow(colour * 0.25f, 0.4f), Vector3.zero, Quaternion.identity);
+                        var lit = Part(root, "lit", Disc(r, 16, 0.0005f), mats.Glow(colour, 4f), Vector3.zero, Quaternion.identity);
+                        var wd = root.gameObject.AddComponent<WarningDriver>();
+                        wd.Reads = ins.Reads ?? "master"; wd.Lit = lit.GetComponent<MeshRenderer>();
+                        break;
+                    }
                     case "hud":
                         // A see-through combiner glass with a thin glowing frame: the game's own HUD symbols still show.
                         Part(root, "combiner", Box(new Vector3(size, size * 0.8f, 0.002f)), hud, Vector3.zero, Quaternion.identity);

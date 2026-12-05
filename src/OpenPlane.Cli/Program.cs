@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using OpenPlane.Core.Design;
@@ -24,7 +25,8 @@ namespace OpenPlane.Cli
                 if (args.Length >= 2 && args[0] == "inspect") return Inspect(args[1]);
                 if (args.Length >= 2 && args[0] == "template") return Template(args);
                 if (args.Length >= 1 && args[0] == "starters") return Starters(args);
-                Console.WriteLine("Usage:\n  openplane convert <Flyout craft folder> [-o plane.oplane] [--png view.png] [--builder name]\n  openplane inspect <plane.oplane>\n  openplane template <trainer|fighter|bomber|strike> [-o plane.oplane]   (a builder template, as the app makes it)\n  openplane starters [-o folder]   (the four starter planes, as the app adds them)");
+                if (args.Length >= 1 && args[0] == "feature-test") return FeatureTest(args);
+                Console.WriteLine("Usage:\n  openplane convert <Flyout craft folder> [-o plane.oplane] [--png view.png] [--builder name]\n  openplane inspect <plane.oplane>\n  openplane template <trainer|fighter|bomber|flyingwing|strike|heli-scout|heli-utility|heli-attack> [-o plane.oplane]   (a builder template, as the app makes it)\n  openplane starters [-o folder]   (the starter planes, as the app adds them)");
                 return 2;
             }
             catch (Exception e)
@@ -64,7 +66,7 @@ namespace OpenPlane.Cli
 
         private static int Template(string[] args)
         {
-            var t = OpenPlane.Core.Builder.Templates.Find(args[1]) ?? throw new ArgumentException($"There is no template called \"{args[1]}\".");
+            var t = OpenPlane.Core.Builder.Templates.Find(args[1]) ?? OpenPlane.Core.Builder.Templates.FindHelicopter(args[1]) ?? throw new ArgumentException($"There is no template called \"{args[1]}\".");
             var spec = t.Create();
             var plane = OpenPlane.Core.Builder.DesignGenerator.Generate(spec);
             plane.Design.Id ??= OplanePackage.NewId();
@@ -74,6 +76,38 @@ namespace OpenPlane.Cli
             bool problems = PrintFlight(plane.Design, plane.Meshes);
             Console.WriteLine($"Saved {output}");
             return problems ? 3 : 0;
+        }
+
+        /// <summary>
+        /// openplane feature-test [-o folder]: a test plane for the 0.2 self-test: the Fighter with decals (roundels on the
+        /// wing tops, one on each side of the body), "never carries" heat-seeking missiles, a bombs-only pylon, and a 30 mm
+        /// gun with its barrel hidden from the cockpit, and the glass cockpit kit.
+        /// </summary>
+        private static int FeatureTest(string[] args)
+        {
+            var folder = Option(args, "-o") ?? Directory.GetCurrentDirectory();
+            Directory.CreateDirectory(folder);
+            var png = ThreeView.RoundelPng();
+            string image;
+            using (var sha = System.Security.Cryptography.SHA1.Create())
+                image = string.Concat(sha.ComputeHash(png).Select(b => b.ToString("x2"))) + ".png";
+            var spec = OpenPlane.Core.Builder.Templates.Fighter();
+            spec.Id = "57a47e40f0000002";
+            spec.Name = "OP Feature Test";
+            spec.Author = "Meta";
+            spec.Loadout = new LoadoutDef { Never = new List<string> { WeaponKinds.IrMissile } };
+            var inner = spec.Hardpoints.First(h => h.Id == "hp3");
+            inner.Allows = new List<string> { WeaponKinds.Bomb };
+            spec.Guns[0].CaliberMm = 30; spec.Guns[0].HideBarrel = true;
+            OpenPlane.Core.Builder.CockpitKits.Apply(spec, OpenPlane.Core.Builder.CockpitKits.Glass);   // screens with pages, warning lights, side stick
+            spec.Decals.Add(new OpenPlane.Core.Builder.DecalSpec { Id = "d1", Name = "Wing roundel", Image = image, Position = new[] { 3.0, 0.1, -2.4 }, Normal = new[] { 0.0, 1, 0 }, WidthM = 1.0, HeightM = 1.0, Mirror = true });
+            spec.Decals.Add(new OpenPlane.Core.Builder.DecalSpec { Id = "d2", Name = "Body roundel", Image = image, Position = new[] { 0.78, 0.15, 0.5 }, Normal = new[] { 1.0, 0, 0 }, WidthM = 0.8, HeightM = 0.8, Mirror = true });
+            var plane = OpenPlane.Core.Builder.DesignGenerator.Generate(spec);
+            var output = Path.Combine(folder, Sanitize(spec.Name) + OplanePackage.Extension);
+            OpenPlane.Core.Builder.BuilderPackage.Write(output, spec, plane, null, ThreeView.RenderPng(plane.Design, plane.Meshes, 300), null,
+                new Dictionary<string, byte[]> { [image] = png });
+            Console.WriteLine($"Saved {output} ({plane.Design.Decals.Count} decals)");
+            return 0;
         }
 
         /// <summary>openplane starters [-o folder]: the starter planes, exactly as the app adds them.</summary>

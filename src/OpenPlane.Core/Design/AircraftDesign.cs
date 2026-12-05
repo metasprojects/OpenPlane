@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 
 namespace OpenPlane.Core.Design
 {
@@ -43,17 +44,30 @@ namespace OpenPlane.Core.Design
         public HandlingDef Handling { get; set; } = new HandlingDef();
         public MassDef Mass { get; set; } = new MassDef();
         public PaintDef Paint { get; set; } = new PaintDef();
+        /// <summary>Plane-wide weapon rules (kinds it never carries); null or empty for none.</summary>
+        public LoadoutDef? Loadout { get; set; }
+        public bool ShouldSerializeLoadout() => Loadout != null && Loadout.HasRules();
+        /// <summary>Pictures on the skin (roundels, numbers, nose art); their images are in the .oplane's decals folder.</summary>
+        public List<DecalDef> Decals { get; set; } = new List<DecalDef>();
+        public bool ShouldSerializeDecals() => Decals != null && Decals.Count > 0;
 
         /// <summary>The plane's materials (paints, glass, lights). Meshes, panels and surfaces point at them by index.</summary>
         public List<MaterialDef> Materials { get; set; } = new List<MaterialDef>();
         /// <summary>Cockpit instruments OpenPlane draws and animates in the game.</summary>
         public List<InstrumentDef> Instruments { get; set; } = new List<InstrumentDef>();
         public List<LightDef> Lights { get; set; } = new List<LightDef>();
+        /// <summary>A helicopter's rotors: main rotors, and the tail rotor, ducted fan or NOTAR outlet that cancels their
+        /// torque. A design with a main rotor is a helicopter (the mod builds those from 0.3 on).</summary>
+        public List<RotorDef> Rotors { get; set; } = new List<RotorDef>();
 
         // Left out of the file while empty, so planes without them stay exactly as before.
         public bool ShouldSerializeMaterials() => Materials != null && Materials.Count > 0;
         public bool ShouldSerializeInstruments() => Instruments != null && Instruments.Count > 0;
         public bool ShouldSerializeLights() => Lights != null && Lights.Count > 0;
+        public bool ShouldSerializeRotors() => Rotors != null && Rotors.Count > 0;
+
+        /// <summary>True for a helicopter: it has a main rotor. (A method, so it is never saved in the file.)</summary>
+        public bool IsHelicopter() => Rotors != null && Rotors.Any(r => r != null && r.Role == RotorDef.Main);
 
         /// <summary>Numbers worked out from the shape (filled in by <see cref="DesignStats"/>); not authoritative input.</summary>
         public DesignStatsResult? Stats { get; set; }
@@ -68,6 +82,12 @@ namespace OpenPlane.Core.Design
         public string? Builder { get; set; }
         public string? SourceVersion { get; set; }
         public string? ConvertedWith { get; set; }
+        /// <summary>For a variant: the plane id of the first plane of its family (the one the others were made from).</summary>
+        public string? VariantOf { get; set; }
+        /// <summary>For a variant: the family's name (the first plane's name when the variant was made), and this variant's
+        /// label in it, like "B" or "Night attack".</summary>
+        public string? Family { get; set; }
+        public string? VariantLabel { get; set; }
     }
 
     /// <summary>One flat wing panel (also used for tails and fins). Corners are in aircraft space.</summary>
@@ -107,13 +127,16 @@ namespace OpenPlane.Core.Design
         public bool ShouldSerializeMinDeg() => ShouldSerializeInputs();
         public bool ShouldSerializeMaxDeg() => ShouldSerializeInputs();
         public bool ShouldSerializeServoDegPerSec() => ShouldSerializeInputs() && ServoDegPerSec > 0;
+        /// <summary>A swing wing: the panel sweeps back about a pivot (variable sweep). Null for a fixed wing.</summary>
+        public SwingDef? Swing { get; set; }
     }
 
     /// <summary>A control surface, flap or slat attached to a wing panel's edge.</summary>
     public sealed class SurfaceDef
     {
         public int? SourcePartId { get; set; }
-        /// <summary>aileron, elevator, rudder, flap, elevon, ruddervator, flaperon, airbrake, slat, fixed, other.</summary>
+        /// <summary>aileron, elevator, rudder, flap, elevon, ruddervator, flaperon, airbrake, slat, split-rudder (yaw by drag: splits
+        /// open on one side; flying wings), fixed, other.</summary>
         public string Role { get; set; } = "fixed";
         /// <summary>"trailing" or "leading".</summary>
         public string Edge { get; set; } = "trailing";
@@ -172,6 +195,43 @@ namespace OpenPlane.Core.Design
         public bool Estimated { get; set; } = true;
     }
 
+    /// <summary>
+    /// A rotor. Main rotors lift and steer a helicopter (the game's own blade-by-blade rotor physics flies them); a tail
+    /// rotor, a ducted fan (fenestron) or a NOTAR outlet pushes sideways to cancel the main rotor's torque. Two main rotors
+    /// turning opposite ways (coaxial or tandem) cancel each other's torque instead.
+    /// </summary>
+    public sealed class RotorDef
+    {
+        public const string Main = "main";
+        public const string Tail = "tail";
+        public const string Fan = "fan";
+        public const string Notar = "notar";
+        public static readonly string[] Roles = { Main, Tail, Fan, Notar };
+
+        public string Role { get; set; } = Main;
+        public string? Title { get; set; }
+        /// <summary>The hub (m). For a NOTAR outlet, where its sideways push comes out.</summary>
+        public double[] Position { get; set; } = new double[3];
+        /// <summary>The way it pushes, unit vector: up for a main rotor (tilt it a few degrees forward if you like), sideways
+        /// for a tail rotor.</summary>
+        public double[] Axis { get; set; } = new double[] { 0, 1, 0 };
+        /// <summary>Blade tip radius (m); a ducted fan's or NOTAR outlet's radius.</summary>
+        public double RadiusM { get; set; } = 7;
+        public int Blades { get; set; } = 4;
+        /// <summary>Blade chord, its width from leading to trailing edge (m).</summary>
+        public double ChordM { get; set; } = 0.5;
+        /// <summary>Rotor speed in normal flight (revolutions a minute).</summary>
+        public double Rpm { get; set; } = 300;
+        /// <summary>"ccw" or "cw", seen looking against the axis (from above, for a main rotor). Most western helicopters'
+        /// main rotors turn counter-clockwise from above.</summary>
+        public string Direction { get; set; } = "ccw";
+        /// <summary>Blade pitch range the collective covers (degrees).</summary>
+        public double CollectiveMinDeg { get; set; }
+        public double CollectiveMaxDeg { get; set; } = 14;
+        /// <summary>How far the cyclic tilts the blades (degrees).</summary>
+        public double CyclicDeg { get; set; } = 10;
+    }
+
     public sealed class GearDef
     {
         public int? SourcePartId { get; set; }
@@ -183,6 +243,12 @@ namespace OpenPlane.Core.Design
         public bool Steerable { get; set; }
         public bool Brakes { get; set; }
         public bool Retractable { get; set; } = true;
+        /// <summary>A helicopter skid instead of a wheel: Position is the skid's middle, StrutLength the height of its legs,
+        /// WheelRadius the tube's radius and SkidLengthM its length. Saved only for skids.</summary>
+        public bool Skid { get; set; }
+        public double SkidLengthM { get; set; }
+        public bool ShouldSerializeSkid() => Skid;
+        public bool ShouldSerializeSkidLengthM() => Skid;
     }
 
     public sealed class HardpointDef
@@ -206,6 +272,9 @@ namespace OpenPlane.Core.Design
         public double RoundsPerMinute { get; set; }
         public double MuzzleVelocity { get; set; }
         public int Barrels { get; set; } = 1;
+        /// <summary>Hide the gun's barrel from the cockpit view in the game (it still shows from outside and fires).</summary>
+        public bool HideBarrel { get; set; }
+        public bool ShouldSerializeHideBarrel() => HideBarrel;
     }
 
     public sealed class CockpitDef
@@ -218,6 +287,12 @@ namespace OpenPlane.Core.Design
         /// the stock plane's cockpit view. Null means yes.
         /// </summary>
         public bool? OwnView { get; set; }
+        public const string HudGame = "game";
+        public const string HudNone = "none";
+        /// <summary>The game's head-up display in this plane: "game" (null) keeps it, "none" hides it (older planes without one).</summary>
+        public string? Hud { get; set; }
+        /// <summary>The game's helmet display (HMD) in this plane; null means on.</summary>
+        public bool? Hmd { get; set; }
 
         /// <summary>The eye position to use.</summary>
         public double[] EyeOrDefault() => Eye != null && Eye.Length == 3 ? Eye : new[] { Position[0], Position[1] + 0.7, Position[2] };

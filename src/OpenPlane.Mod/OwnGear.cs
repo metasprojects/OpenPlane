@@ -1,0 +1,228 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using OpenPlane.Core.Design;
+using OpenPlane.Core.Physics;
+using UnityEngine;
+
+namespace OpenPlane.Mod
+{
+    internal static partial class PlaneBuilder
+    {
+        /// <summary>
+        /// The design's own landing gear on a plane with its own airframe (0.2): each stock leg stands exactly under one of the
+        /// design's wheels (along the plane as well: the plane balances where the design does now), at the design's height
+        /// (wheel on the design's ground line), with the design's wheel size and strut travel, springs that hold the wheel's share
+        /// of the weight at half travel, dampers at 45 % of critical, and the design's steering and brakes. Stock legs left over
+        /// (a nose leg under a tail-dragger) stop touching the ground and are hidden; the plane spawns on its own wheels.
+        /// </summary>
+        private static void FitOwnGear(AircraftDefinition def, GameObject prefab, AircraftDesign design, FlightReport flight,
+                                       Func<double[], Vector3> toRoot, Vector3 cg, Vector3 stockCg, List<string> notes)
+        {
+            var root = prefab.transform;
+            var legs = prefab.GetComponentsInChildren<LandingGear>(true).Where(g => g != null).ToList();
+            var gearDefs = design.Gear.Where(g => g?.Position != null && Finite(toRoot(g.Position))).ToList();
+            if (legs.Count == 0 || gearDefs.Count == 0) { notes.Add("own gear: no stock legs or no design wheels; the stock gear kept"); return; }
+
+            var contact = gearDefs.Select(g =>
+            {
+                var p = toRoot(g.Position);
+                return new Vector3(p.x, p.y - (float)Math.Max(0, g.StrutLength) - (float)Math.Max(0.05, g.WheelRadius), p.z);
+            }).ToList();
+            double weight = Math.Max(1, flight.GrossMassKg) * 9.81;
+
+            // Where the plane really balances in the game: the stock body parts, the design's own parts and the fuel where its tanks
+            // are (three quarters full). The design's main wheels must stand behind that by a tip-back angle of 12 degrees, or the
+            // plane sits on its tail (the Lanner did: its fuel is in the stock plane's tanks until they move to the design's).
+            var real = RealCg(prefab, 0.75f);
+            float groundY = contact.Min(c => c.y);
+            float tipBack = Mathf.Max(0.4f, Mathf.Tan(12f * Mathf.Deg2Rad) * Mathf.Max(0.5f, real.y - groundY));
+            int movedBack = 0;
+            for (int k = 0; k < contact.Count; k++)
+            {
+                if (contact[k].z > cg.z) continue;   // a nose wheel
+                float limit = Mathf.Min(cg.z, real.z) - tipBack;
+                if (contact[k].z > limit) { contact[k] = new Vector3(contact[k].x, contact[k].y, limit); movedBack++; }
+            }
+            var loads = StaticLoads(contact, real, weight);
+
+            // Which stock leg goes to which wheel: legs on the centre line take centre wheels, side legs wheels on their side;
+            // nearest first, keeping fore and aft of the centre of gravity where it can.
+            bool converted = string.Equals(design.Origin?.Source, "flyout", StringComparison.OrdinalIgnoreCase);
+            var taken = new bool[contact.Count];
+            var matched = new List<(LandingGear leg, int wheel)>();
+            var armTargets = prefab.GetComponentsInChildren<Transform>(true).Where(t => t.name.IndexOf("armtarget", StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+            // Legs are known by where their wheel meets the ground (the cast point): a leg's own transform can sit anywhere in its
+            // rig (the CI-22's left main leg sits on the centre line, and was taken for a nose leg).
+            Vector3 Foot(LandingGear g) => root.InverseTransformPoint((g.castPoint != null ? g.castPoint : g.bumpStop != null ? g.bumpStop.transform : g.transform).position);
+            foreach (var g in legs.OrderBy(g => Mathf.Abs(Foot(g).x)))
+            {
+                var cur = Foot(g);
+                bool centre = Mathf.Abs(cur.x) < 0.35f;
+                int best = -1; float bestD = float.MaxValue;
+                for (int pass = 0; pass < 2 && best < 0; pass++)
+                    for (int k = 0; k < contact.Count; k++)
+                    {
+                        if (taken[k]) continue;
+                        var w = contact[k];
+                        bool wCentre = Mathf.Abs(w.x) < 0.35f;
+                        if (wCentre != centre || (!centre && Mathf.Sign(w.x) != Mathf.Sign(cur.x))) continue;
+                        if (pass == 0 && Mathf.Sign(w.z - cg.z) != Mathf.Sign(cur.z - cg.z)) continue;
+                        float d = new Vector2(w.x - cur.x, w.z - cur.z).sqrMagnitude;
+                        if (d < bestD) { bestD = d; best = k; }
+                    }
+                if (best < 0) continue;
+                taken[best] = true;
+                matched.Add((g, best));
+            }
+
+            // Each stock leg's load as the stock plane stands (its feet, its balance point, this weight): the springs as they are now
+            // hold that load with the sag the game was tuned for. Each keeps that sag under the design's load (spring and damper
+            // scaled by the load), and its stroke and breaking point. (A stock leg's travel is the whole reach from a cast point high
+            // in the leg, 0.9 m on the CI-22: setting the sag to a quarter of that made springs so soft the Wren sat on its nose.)
+            var stockLoads = StaticLoads(legs.Select(Foot).ToList(), stockCg, weight);
+            var log = new List<string>();
+            foreach (var (g, k) in matched)
+            {
+                int li = legs.IndexOf(g);
+                var gd = gearDefs[k];
+                var cast = g.castPoint != null ? g.castPoint : g.bumpStop != null ? g.bumpStop.transform : g.transform;
+                float travel = Mathf.Max(0.05f, g.suspensionTravel);
+                double load = Math.Max(0.02 * weight, loads[k]);
+                double stockLoad = Math.Max(0.02 * weight, stockLoads[li]);
+                float sag = g.springRate > 0 ? Mathf.Clamp((float)(stockLoad / g.springRate), 0.04f * travel, 0.6f * travel) : 0.2f * travel;
+                // At rest the cast point is the stroke less the sag above the ground: so the wheel stands on the design's ground line.
+                var target = contact[k] + new Vector3(0, travel - sag, 0);
+                var delta = target - root.InverseTransformPoint(cast.position);
+                if (delta.magnitude > 15f) continue;
+                var leg = LegRoot(root, g.transform);
+                var worldDelta = root.TransformVector(delta);
+                var arm = armTargets.Where(a => !a.IsChildOf(leg))
+                    .Select(a => (a, p: root.InverseTransformPoint(a.position)))
+                    .Where(x => (x.p - root.InverseTransformPoint(g.transform.position)).magnitude < 3f)
+                    .OrderBy(x => (x.p - root.InverseTransformPoint(g.transform.position)).sqrMagnitude).Select(x => x.a).FirstOrDefault();
+                leg.position += worldDelta;
+                if (arm != null) { arm.position += worldDelta; armTargets.Remove(arm); }
+
+                float stockRadius = Mathf.Max(0.05f, g.wheelRadius);
+                float radius = (float)Math.Max(0.05, gd.WheelRadius);
+                float scale = (float)(load / stockLoad);
+                g.springRate = g.springRate > 0 ? g.springRate * scale : (float)(load / sag);
+                g.dampingRate = g.dampingRate > 0 ? g.dampingRate * scale : (float)(2 * 0.5 * Math.Sqrt(g.springRate * load / 9.81));
+                g.wheelRadius = radius;
+                if (g.wheels != null)
+                    foreach (var w in g.wheels) if (w != null) w.localScale *= radius / stockRadius;
+                if (!converted && gearDefs.Any(x => x.Steerable)) g.steering = gd.Steerable;
+                if (!converted && gearDefs.Any(x => x.Brakes)) g.braked = gd.Brakes;
+                log.Add($"{g.name} -> ({contact[k].x:0.0},{contact[k].y:0.00},{contact[k].z:0.0}) {load / 9.81:0} kg (stock {stockLoad / 9.81:0}), sag {sag:0.00} of {travel:0.00} m, spring {g.springRate / 1000:0} kN/m, wheel {radius:0.00} m");
+            }
+
+            // Stock legs no design wheel needs: they no longer reach the ground, and don't show.
+            int off = 0;
+            foreach (var g in legs.Where(g => matched.All(m => m.leg != g)))
+            {
+                g.suspensionTravel = 0.001f;
+                if (g.gearCollider != null) g.gearCollider.enabled = false;
+                foreach (var r in LegRoot(root, g.transform).GetComponentsInChildren<Renderer>(true)) r.enabled = false;
+                off++;
+            }
+            int missing = taken.Count(t => !t);
+
+            // It spawns standing on its lowest wheel (the others settle onto the ground).
+            float lowest = matched.Count > 0 ? matched.Min(m => contact[m.wheel].y) : contact.Min(c => c.y);
+            def.spawnOffset = new Vector3(def.spawnOffset.x, -lowest + 0.03f, def.spawnOffset.z);
+
+            if (movedBack > 0)
+                Warn($"In the game it balances {cg.z - real.z:0.00} m further back than in the builder (its fuel sits in the {_donorName}'s tanks), so {movedBack} of its main wheels stand further back to keep it off its tail.");
+            notes.Add($"own gear: real centre of gravity z {real.z:0.00} (design {cg.z:0.00}), {movedBack} main wheels moved back; {matched.Count} of {legs.Count} stock legs under the design's {contact.Count} wheels, {off} switched off, {missing} wheels without a leg; " +
+                      $"spawn height {def.spawnOffset.y:0.00} m; [{string.Join("; ", log)}]");
+            Change($"It stands on its own landing gear: wheels where you placed them, their size, strut travel, steering and brakes ({matched.Count} of the {_donorName}'s legs moved there).");
+            if (missing > 0)
+                Warn($"{missing} of its wheels have no landing-gear leg in the game (the {_donorName} has {legs.Count}); it stands on the others.");
+        }
+
+        /// <summary>The plane's centre of gravity as built (root space): every part's weight at its centre, plus fuel at its tanks.</summary>
+        private static Vector3 RealCg(GameObject prefab, float fuelFraction)
+        {
+            var root = prefab.transform;
+            var rt = prefab.GetComponent<OwnAirframeRuntime>();
+            // Each part's weight where its centre of mass really is: own parts at their lift points, stock parts at their old
+            // centres (both pinned at runtime; their hit boxes have changed, so the colliders no longer tell).
+            var at = new Dictionary<UnitPart, Vector3>();
+            if (rt != null)
+            {
+                for (int i = 0; i < rt.Parts.Length && i < rt.LocalCom.Length; i++)
+                    if (rt.Parts[i] != null) at[rt.Parts[i]] = root.InverseTransformPoint(rt.Parts[i].transform.TransformPoint(rt.LocalCom[i]));
+                for (int i = 0; i < rt.BodyParts.Length && i < rt.BodyCom.Length; i++)
+                    if (rt.BodyParts[i] != null) at[rt.BodyParts[i]] = root.InverseTransformPoint(rt.BodyParts[i].transform.TransformPoint(rt.BodyCom[i]));
+            }
+            Vector3 Where(UnitPart p) => at.TryGetValue(p, out var w) ? w : PartCentre(root, p);
+            double total = 0; var sum = Vector3.zero;
+            foreach (var p in prefab.GetComponentsInChildren<UnitPart>(true))
+            {
+                if (!(p.mass > 0)) continue;
+                sum += Where(p) * p.mass; total += p.mass;
+            }
+            foreach (var t in prefab.GetComponentsInChildren<FuelTank>(true))
+            {
+                var part = t.part != null ? t.part : t.GetComponent<UnitPart>() ?? t.GetComponentInParent<UnitPart>();
+                if (part == null) continue;
+                double m = Mathf.Max(0, t.fuelCapacity) * fuelFraction;
+                sum += Where(part) * (float)m; total += m;
+            }
+            return total > 0 ? sum / (float)total : Vector3.zero;
+        }
+
+        /// <summary>
+        /// The share of the weight each wheel carries at rest: the smallest loads that hold the weight up and balance it about
+        /// the centre of gravity, fore and aft and side to side (a minimum-norm solution; a wheel that would pull is set to a
+        /// small share).
+        /// </summary>
+        private static double[] StaticLoads(List<Vector3> wheels, Vector3 cg, double weight)
+        {
+            int n = wheels.Count;
+            var loads = new double[n];
+            if (n == 0) return loads;
+            bool sides = wheels.Max(w => w.x) - wheels.Min(w => w.x) > 0.2f;
+            var rows = new List<double[]> { Enumerable.Repeat(1.0, n).ToArray(), wheels.Select(w => (double)(w.z - cg.z)).ToArray() };
+            var b = new List<double> { weight, 0 };
+            if (sides) { rows.Add(wheels.Select(w => (double)(w.x - cg.x)).ToArray()); b.Add(0); }
+            int m = rows.Count;
+            var aat = new double[m, m];
+            for (int i = 0; i < m; i++)
+                for (int j = 0; j < m; j++)
+                    aat[i, j] = Enumerable.Range(0, n).Sum(k => rows[i][k] * rows[j][k]);
+            var y = Solve(aat, b.ToArray());
+            if (y == null) { for (int k = 0; k < n; k++) loads[k] = weight / n; return loads; }
+            for (int k = 0; k < n; k++) loads[k] = Enumerable.Range(0, m).Sum(i => rows[i][k] * y[i]);
+            for (int k = 0; k < n; k++) if (!(loads[k] > 0.03 * weight / n)) loads[k] = 0.03 * weight / n;
+            double sum = loads.Sum();
+            for (int k = 0; k < n; k++) loads[k] *= weight / sum;
+            return loads;
+        }
+
+        /// <summary>Gaussian elimination with partial pivoting; null when singular.</summary>
+        private static double[]? Solve(double[,] a, double[] b)
+        {
+            int n = b.Length;
+            var m = new double[n, n + 1];
+            for (int i = 0; i < n; i++) { for (int j = 0; j < n; j++) m[i, j] = a[i, j]; m[i, n] = b[i]; }
+            for (int c = 0; c < n; c++)
+            {
+                int p = c;
+                for (int r = c + 1; r < n; r++) if (Math.Abs(m[r, c]) > Math.Abs(m[p, c])) p = r;
+                if (Math.Abs(m[p, c]) < 1e-9) return null;
+                for (int j = 0; j <= n; j++) { var t = m[c, j]; m[c, j] = m[p, j]; m[p, j] = t; }
+                for (int r = 0; r < n; r++)
+                {
+                    if (r == c) continue;
+                    double f = m[r, c] / m[c, c];
+                    for (int j = c; j <= n; j++) m[r, j] -= f * m[c, j];
+                }
+            }
+            var x = new double[n];
+            for (int i = 0; i < n; i++) x[i] = m[i, n] / m[i, i];
+            return x;
+        }
+    }
+}

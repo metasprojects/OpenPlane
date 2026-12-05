@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1
+
+Cockpit and own-airframe fixes for 0.2.0. These weren't tested in the game before release: if the dials still flicker or
+the radar screen stays blank, tell me (Settings, Help and problems, Copy a problem report).
+
+- Cockpit dials and screens no longer take the sun's shadows. On parts a few millimetres apart those shadows crawled and
+  flickered as the plane moved; the cockpit panel and the inside of the hull no longer cast or catch them either.
+- The glass cockpit's radar and map screen takes the radar picture from the game's own tactical screen (it stayed blank).
+- Own airframe (preview): weapons stay on the wings. Pylons were hung on stock wing parts that the own airframe switches
+  off, so stores floated off the wing and could fall off.
+
 ## 0.2.0
 
 Tested in game on 2026-12-05 with 18 planes (the four starters, the flying-wing template, 12 converted planes and a test

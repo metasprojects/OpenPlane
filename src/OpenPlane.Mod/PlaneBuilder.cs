@@ -334,6 +334,10 @@ namespace OpenPlane.Mod
                     interiorRenderers.Add(Renderer("OpenPlane Hull Inside", DesignVisuals.Inside(DesignVisuals.Subset(bodyG.Mesh, painted, "hull"), bodyG.Mesh.name + " inside"),
                                                    new[] { mats.Solid(new Color(0.22f, 0.23f, 0.24f), 0.1f, 0.3f) }, false));
             }
+            // 0.2.1: the cockpit (interior pieces, the hull's inside) neither casts nor receives shadows: self-shadowing between
+            // layers millimetres apart made the panel and dials flicker in motion.
+            foreach (var r in interiorRenderers)
+                if (r != null) { r.shadowCastingMode = ShadowCastingMode.Off; r.receiveShadows = false; }
             int instruments = 0, lamps = 0;
             if (mats.CanPaint)
             {

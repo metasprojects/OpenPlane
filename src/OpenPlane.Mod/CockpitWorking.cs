@@ -15,7 +15,8 @@ namespace OpenPlane.Mod
         public string Mode = "tactical";
         public Renderer? Target;
         private Aircraft? _aircraft;
-        private Material? _camera;
+        private Material? _camera, _tac;
+        private bool _logged;
         private float _next;
 
         private void Start() { _aircraft = GetComponentInParent<Aircraft>(); }
@@ -28,6 +29,29 @@ namespace OpenPlane.Mod
             {
                 var cockpit = _aircraft.GetComponentInChildren<Cockpit>(true);
                 var stock = cockpit != null ? cockpit.tacScreenRender : null;
+                // 0.2.1: the tactical screen's live picture is its TacScreen's render texture (the stock screen's shared
+                // material doesn't hold it, so 0.2.0 showed a blank screen).
+                var tacRt = Mode == "tactical" && cockpit != null && cockpit.tacScreen != null ? cockpit.tacScreen.renderTexture : null;
+                if (tacRt != null)
+                {
+                    if (_tac == null)
+                    {
+                        _tac = new Material(Target.sharedMaterial) { name = "OpenPlane tactical screen" };
+                        _tac.EnableKeyword("_EMISSION");
+                    }
+                    if (_tac.mainTexture != tacRt)
+                    {
+                        _tac.mainTexture = tacRt;
+                        if (_tac.HasProperty("_BaseMap")) _tac.SetTexture("_BaseMap", tacRt);
+                        if (_tac.HasProperty("_BaseColor")) _tac.SetColor("_BaseColor", Color.white);
+                        _tac.SetTexture("_EmissionMap", tacRt);
+                        _tac.SetColor("_EmissionColor", Color.white);
+                    }
+                    if (Target.sharedMaterial != _tac) Target.sharedMaterial = _tac;
+                    if (cockpit.tacScreen.cam != null && !cockpit.tacScreen.cam.enabled) cockpit.tacScreen.cam.enabled = true;
+                    if (!_logged) { _logged = true; Plugin.Log.LogInfo($"Stock screen: tactical picture {tacRt.width}x{tacRt.height} on {name}"); }
+                    return;
+                }
                 if (Mode == "camera")
                 {
                     var rt = _aircraft.targetCam != null && _aircraft.targetCam.cam != null ? _aircraft.targetCam.cam.targetTexture : null;
@@ -38,7 +62,12 @@ namespace OpenPlane.Mod
                             _camera = new Material(stock != null ? stock.sharedMaterial : Target.sharedMaterial) { name = "OpenPlane camera screen" };
                             _camera.EnableKeyword("_EMISSION");
                         }
-                        if (_camera.mainTexture != rt) { _camera.mainTexture = rt; _camera.SetTexture("_EmissionMap", rt); _camera.SetColor("_EmissionColor", Color.white); }
+                        if (_camera.mainTexture != rt)
+                        {
+                            _camera.mainTexture = rt;
+                            if (_camera.HasProperty("_BaseMap")) _camera.SetTexture("_BaseMap", rt);
+                            _camera.SetTexture("_EmissionMap", rt); _camera.SetColor("_EmissionColor", Color.white);
+                        }
                         if (Target.sharedMaterial != _camera) Target.sharedMaterial = _camera;
                         return;
                     }

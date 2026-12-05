@@ -758,6 +758,27 @@ namespace OpenPlane.Mod
                 if (decalsOn > 0) notes.Add($"own airframe: {decalsOn} decals ride on their wing pieces");
             }
 
+            // Weapon pylons the weapons step hung on stock wing parts that are now dead (1 kg, hit boxes off) go onto the own wing
+            // piece nearest them, else the nearest live body part: on a dead part the store floated off the wing and one fell off
+            // (the OP-1 Wren in the 2026-12-05 run).
+            {
+                int rehung = 0;
+                var live = donorParts.Where(p => p != null && !dead.Contains(p)).ToList();
+                foreach (var hp in prefab.GetComponentsInChildren<Hardpoint>(true))
+                {
+                    if (hp?.transform == null || !(hp.part is AeroPart hpPart) || !dead.Contains(hpPart)) continue;
+                    var at = hp.transform.position;
+                    var best = built.Where(b => b.Part != null && !b.Moving).OrderBy(b => (W(b.Centroid) - at).sqrMagnitude).FirstOrDefault();
+                    UnitPart? target = best != null && (W(best.Centroid) - at).magnitude < 8f ? best.Part : null;
+                    if (target == null) target = live.OrderBy(p => (p.transform.position - at).sqrMagnitude).FirstOrDefault();
+                    if (target == null) continue;
+                    hp.part = target;
+                    hp.transform.SetParent(target.transform, true);
+                    rehung++;
+                }
+                if (rehung > 0) notes.Add($"own airframe: {rehung} weapon pylons moved off dead stock parts onto their wing pieces");
+            }
+
             // The design's body gets hit boxes of its own: slices along its length, each on the nearest stock body part (hits near
             // the cockpit damage the cockpit's part, near the engines the engines'). Stock body hit boxes that stick out of the
             // design's shape go.

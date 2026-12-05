@@ -430,6 +430,9 @@ namespace OpenPlane.Mod
             var mr = go.AddComponent<MeshRenderer>();
             mr.sharedMaterial = mat;
             mr.shadowCastingMode = ShadowCastingMode.Off;
+            // 0.2.1: no shadows on cockpit parts either. The sun's shadow maps cover kilometres, so on parts a few millimetres
+            // apart they crawled and flickered as the plane moved (player report, 2026-12-05).
+            mr.receiveShadows = false;
             return go;
         }
 

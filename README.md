@@ -30,7 +30,7 @@ OpenPlane is a free, open-source app for Nuclear Option planes. It does three th
 - **The mod only (NOMM, Steam Deck, servers):** with NOMM, install OpenPlane from its list (it is in the NOMNOM
   registry); NOMM adds Blueprinter too and uses `OpenPlane-nomm.zip` by itself. By hand: unzip
   `OpenPlane-mod.zip` into the Nuclear Option folder (the one with `NuclearOption.exe`) and install
-  [Blueprinter](https://github.com/nikkorap/NOBlueprinter-Releases) 2.1.1 or newer. Use one or the other: the OpenPlane
+  [Blueprinter](https://github.com/nikkorap/NOBlueprinter-Releases) 2.2.1 or newer. Use one or the other: the OpenPlane
   app sees a copy NOMM installed and leaves it to NOMM.
 
 ## For players
@@ -169,7 +169,7 @@ mod's log lines, with your Windows user name and folders replaced so it's safe t
 
 - **The OpenPlane app** is the only thing you open. It converts and builds planes, and installs the mod for you.
 - **The OpenPlane mod** runs inside Nuclear Option. It is a [Blueprinter](https://github.com/nikkorap/NOBlueprinter-Releases)
-  add-on (BepInEx 5) and needs Blueprinter 2.1.1 or newer. At startup it loads every `.oplane` file from the game's
+  add-on (BepInEx 5) and needs Blueprinter 2.2.1 or newer. At startup it loads every `.oplane` file from the game's
   planes folder, and from the planes folder you chose in the app, if you chose one (the app writes it into the mod's
   settings as `ExtraAircraftFolder`). The game's planes folder is
   `%USERPROFILE%\AppData\LocalLow\Shockfront\NuclearOption\OpenPlane\Aircraft` on Windows and

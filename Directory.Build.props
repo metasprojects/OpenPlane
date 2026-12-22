@@ -6,7 +6,7 @@
     <Copyright>Copyright (c) 2026 Meta</Copyright>
     <!-- The one place the version is set. OpenPlane.Core turns it into OpenPlane.Core.BuildInfo.Version (a constant the
          app, the mod and the converter use), the assemblies get it as their version, and tools/package.ps1 reads it. -->
-    <Version>0.2.1</Version>
+    <Version>0.2.2</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -20,7 +20,7 @@
          (never commit them), or point GameManagedDir at <game>\NuclearOption_Data\Managed in
          Directory.Build.local.props. -->
     <GameManagedDir Condition="'$(GameManagedDir)' == ''">$(MSBuildThisFileDirectory)lib\game</GameManagedDir>
-    <BlueprinterDll Condition="'$(BlueprinterDll)' == ''">$(MSBuildThisFileDirectory)lib\blueprinter\Blueprinter_2.1.1.dll</BlueprinterDll>
+    <BlueprinterDll Condition="'$(BlueprinterDll)' == ''">$(MSBuildThisFileDirectory)lib\blueprinter\Blueprinter_2.2.1.dll</BlueprinterDll>
   </PropertyGroup>
   <Import Project="Directory.Build.local.props" Condition="Exists('$(MSBuildThisFileDirectory)Directory.Build.local.props')" />
 </Project>

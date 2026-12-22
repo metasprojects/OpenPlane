@@ -49,7 +49,7 @@ namespace OpenPlane.Mod
             foreach (var p in GetComponentsInChildren<UnitPart>(true))
             {
                 var part = p;
-                part.onPartDetached += x => Plugin.Log.LogInfo($"[OwnDiag] {Name} t={Time.time - _start:0.00}: part {x.name} DETACHED");
+                part.OnDetach += x => Plugin.Log.LogInfo($"[OwnDiag] {Name} t={Time.time - _start:0.00}: part {x.name} DETACHED");
                 part.onJointBroken += x => Plugin.Log.LogInfo($"[OwnDiag] {Name} t={Time.time - _start:0.00}: joint of {x.name} BROKE");
             }
             if (rt != null)
@@ -95,8 +95,8 @@ namespace OpenPlane.Mod
                 var surfaces = new List<string>();
                 foreach (var p in rt.Parts)
                 {
-                    if (p == null || p.attachInfo == null || p.attachInfo.parentPart == null) continue;
-                    var drift = (p.attachInfo.parentPart.xform.InverseTransformPoint(p.xform.position) - p.attachInfo.localPosition).magnitude;
+                    if (p == null || !p.attachInfo.Valid || p.attachInfo.ParentPart == null) continue;
+                    var drift = (p.attachInfo.ParentPart.xform.InverseTransformPoint(p.xform.position) - p.attachInfo.LocalPosition).magnitude;
                     if (drift > worst) { worst = drift; worstName = p.name.Replace("OpenPlane ", ""); }
                     foreach (var cs in p.GetComponents<ControlSurface>())
                     {

@@ -21,7 +21,7 @@ namespace OpenPlane.Mod
         public static void Install(Harmony harmony)
         {
             Hook(harmony, typeof(Aircraft), "StartEjectionSequence", Type.EmptyTypes, nameof(OnEject));
-            Hook(harmony, typeof(Unit), "DetachPart", new[] { typeof(byte), typeof(Vector3), typeof(Vector3) }, nameof(OnDetach));
+            Hook(harmony, typeof(Unit), "BreakPart", new[] { typeof(DamageableIndex), typeof(Vector3), typeof(Vector3) }, nameof(OnDetach));
             Hook(harmony, typeof(LandingGear), "BreakWheel", Type.EmptyTypes, nameof(OnBreakWheel));
             Hook(harmony, typeof(Pilot), "TakeGForceDamage", new[] { typeof(float) }, nameof(OnGForce));
             Hook(harmony, typeof(UnitPart), "TakeDamage", null, nameof(OnPartDamage));
@@ -30,6 +30,45 @@ namespace OpenPlane.Mod
             Hook(harmony, typeof(AIPilotTaxiState), "Taxi_OnTakeDamage", null, nameof(OnTaxiDamage));
             Hook(harmony, typeof(UnitPart), "ApplyDamage", new[] { typeof(float), typeof(float), typeof(float), typeof(float) }, nameof(OnApplyDamage));
             Hook(harmony, typeof(UnitPart), "ApplyDamage", new[] { typeof(float), typeof(float), typeof(float), typeof(float) }, nameof(Shield));
+            // Once a second while an OpenPlane plane taxis: speed, the 0.34 speed it would keep, inputs, lean, slide, each leg.
+            try { harmony.Patch(AccessTools.Method(typeof(AIPilotTaxiState), nameof(AIPilotTaxiState.FixedUpdateState)), postfix: new HarmonyMethod(typeof(SelfTestHooks), nameof(OnTaxiStep))); }
+            catch (Exception e) { Plugin.Log.LogWarning("[SelfTest] couldn't hook the taxi trace: " + e.Message); }
+        }
+
+        private static readonly Dictionary<Aircraft, List<LandingGear>> LegsOf = new Dictionary<Aircraft, List<LandingGear>>();
+
+        private static void OnTaxiStep(AIPilotTaxiState __instance)
+        {
+            try
+            {
+                if (!(TaxiAircraft(__instance) is Aircraft a) || a.rb == null) return;
+                if (!Due(a.GetInstanceID() + ":taxitrace", 1f)) return;
+                var inputs = Traverse.Create(__instance).Field("controlInputs").GetValue<ControlInputs>();
+                if (!LegsOf.TryGetValue(a, out var legs))
+                {
+                    legs = UnityEngine.Object.FindObjectsByType<LandingGear>(FindObjectsSortMode.None).Where(g => g != null && g.aircraft == a).ToList();
+                    LegsOf[a] = legs;
+                    var com = a.rb.worldCenterOfMass;
+                    var feet = legs.Where(g => g.castPoint != null).Select(g => (g, p: a.transform.InverseTransformPoint(g.castPoint.position))).ToList();
+                    string fl = string.Join(" ", feet.Select(f => $"{f.g.name}@({f.p.x:0.00},{f.p.y:0.00},{f.p.z:0.00}) travel {f.g.suspensionTravel:0.00} spring {f.g.springRate / 1000:0} damp {f.g.dampingRate / 1000:0.0} steer {(f.g.steering ? "y" : "n")} lock {f.g.steeringLock:0}"));
+                    var lc = a.transform.InverseTransformPoint(com);
+                    Log(a, $"taxi setup: mass {a.rb.mass:0} kg, centre of mass ({lc.x:0.00},{lc.y:0.00},{lc.z:0.00}), inertia {a.rb.inertiaTensor.x:0},{a.rb.inertiaTensor.y:0},{a.rb.inertiaTensor.z:0}, legs {fl}");
+                }
+                var v = a.rb.linearVelocity;
+                var fwd = Vector3.ProjectOnPlane(a.transform.forward, Vector3.up);
+                var vel = Vector3.ProjectOnPlane(v, Vector3.up);
+                float slip = vel.magnitude > 1f ? Vector3.SignedAngle(fwd, vel, Vector3.up) : 0f;
+                float roll = Mathf.Asin(Mathf.Clamp(Vector3.Dot(a.transform.right, Vector3.up), -1f, 1f)) * Mathf.Rad2Deg;
+                float pitch = Mathf.Asin(Mathf.Clamp(Vector3.Dot(a.transform.forward, Vector3.up), -1f, 1f)) * Mathf.Rad2Deg;
+                string t34 = "n/a";
+                var path = Traverse.Create(__instance).Field("pathfinder").GetValue<PathfindingAgent>();
+                if (path != null && SteerpointCapturePatch.LastAgent == path && SteerpointCapturePatch.LastTime == Time.fixedTime && SteerpointCapturePatch.Last is SteeringInfo s)
+                    t34 = $"{TaxiSpeedPatch.Speed034(Vector3.Angle(a.transform.forward, s.steerVector), s.nextWaypointAngle, s.steerVector.magnitude, false):0.0} (off {Vector3.Angle(a.transform.forward, s.steerVector):0}, corner {s.nextWaypointAngle:0})";
+                string ls = string.Join(" ", legs.Where(g => g != null).Select(g =>
+                    $"{g.name}:{(g.suspensionTravel > 0 ? g.compressionDistance / g.suspensionTravel : 0f):0.00}{(g.onTarmac ? "" : "/grass")}"));
+                Log(a, $"taxi trace: 0.34 speed {t34}, throttle {inputs?.throttle:0.00} brake {inputs?.brake:0.00} yaw {inputs?.yaw:0.00}, roll {roll:0.0} pitch {pitch:0.0}, slide {slip:0.0} deg, yaw rate {a.rb.angularVelocity.y * Mathf.Rad2Deg:0} deg/s, legs compressed {ls}");
+            }
+            catch (Exception e) { if (Due("taxitrace-error", 30f)) Plugin.Log.LogWarning("[SelfTest] taxi trace: " + e.Message); }
         }
 
         /// <summary>
@@ -133,13 +172,13 @@ namespace OpenPlane.Mod
             try { if (Ours(__instance) is Aircraft a && !a.ejected) Log(a, "pilot ejects"); } catch { }
         }
 
-        private static void OnDetach(Unit __instance, byte partID)
+        private static void OnDetach(Unit __instance, DamageableIndex partID)
         {
             try
             {
                 if (!(Ours(__instance) is Aircraft a)) return;
                 var part = a.partLookup?.FirstOrDefault(p => p != null && p.id == partID);
-                Log(a, $"part {(part != null ? part.name : "#" + partID)} breaks off");
+                Log(a, $"part {(part != null ? part.name : "#" + partID.Index)} breaks off");
             }
             catch { }
         }

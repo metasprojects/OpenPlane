@@ -11,7 +11,7 @@
 # Needs the .NET 10 SDK, and the game's DLLs in lib/game plus Blueprinter in lib/blueprinter (see README).
 # Every file that goes into a zip is checked first: no .pdb files, no build paths from this computer, the licence texts
 # of everything shipped in licenses/. The script stops (and makes no zips) when a check fails.
-# Usage: powershell -ExecutionPolicy Bypass -File tools/package.ps1 [-Dotnet <path to dotnet>] [-SkipTests] [-AllowMissingNotices]
+# Usage: powershell -ExecutionPolicy Bypass -File tools/package.ps1 [-Dotnet <path to dotnet>] [-SkipTests] [-AllowMissingNotices] [-OutDir out\release]
 #   -AllowMissingNotices  build even when a licence text can't be found (for test builds only; never for a release)
 param(
     [string]$Dotnet = "dotnet",
@@ -20,7 +20,9 @@ param(
     # Where the releases are published (GitHub owner/repository): used in the NOMNOM manifest and Thunderstore website_url.
     [string]$Repo = "metasprojects/OpenPlane",
     # The Nuclear Option version this release was tested on.
-    [string]$GameVersion = "0.34.6"
+    [string]$GameVersion = "0.35.3",
+    # Where the packages go, relative to the repository (cleared of earlier zips first).
+    [string]$OutDir = "out\release"
 )
 $ErrorActionPreference = "Stop"
 # UTF-8 without a byte-order mark (Windows PowerShell's -Encoding utf8 adds one; Thunderstore and JSON readers reject it).
@@ -47,7 +49,7 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw "Tests failed; nothing was packaged." }
 }
 
-$out = Join-Path $root "out\release"
+$out = Join-Path $root $OutDir
 $appName = "OpenPlane-$version-win-x64"
 $appDir = Join-Path $out $appName
 $modStage = Join-Path $out "mod-stage"
@@ -135,7 +137,7 @@ Copy-Item (Join-Path $appDir "mod\OpenPlane\*.dll") $modPlugins
 Copy-Item LICENSE (Join-Path $modPlugins "LICENSE.txt")
 @"
 OpenPlane mod $version for Nuclear Option (BepInEx 5).
-Needs Blueprinter 2.1.1 or newer by nikkorap: https://github.com/nikkorap/NOBlueprinter-Releases
+Needs Blueprinter 2.2.1 or newer by nikkorap: https://github.com/nikkorap/NOBlueprinter-Releases
 Unzip into the Nuclear Option folder (the one that holds NuclearOption.exe).
 Put .oplane plane files in the game's planes folder:
   Windows:              %USERPROFILE%\AppData\LocalLow\Shockfront\NuclearOption\OpenPlane\Aircraft
@@ -298,7 +300,7 @@ $modHash = (Get-FileHash $nommZip -Algorithm SHA256).Hash.ToLowerInvariant()
         gameVersion = $GameVersion
         downloadUrl = "https://github.com/$Repo/releases/download/v$version/OpenPlane-nomm.zip"
         hash = "sha256:$modHash"
-        dependencies = @([ordered]@{ id = "com.nikkorap.blueprinter"; version = "2.1.1" })
+        dependencies = @([ordered]@{ id = "com.nikkorap.blueprinter"; version = "2.2.1" })
     })
 } | ConvertTo-Json -Depth 6 | Write-Utf8 (Join-Path $out "com.meta.openplane.json")
 Write-Host ""

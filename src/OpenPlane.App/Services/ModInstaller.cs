@@ -71,7 +71,7 @@ public sealed class ModInstaller
     public const string NommId = "com.meta.openplane";
     public const string BlueprinterFolder = "Blueprinter";
     /// <summary>The Blueprinter version whose API the OpenPlane mod uses.</summary>
-    public static readonly Version MinBlueprinter = new(2, 1, 1);
+    public static readonly Version MinBlueprinter = new(2, 2, 1);
 
     /// <summary>The mod's BepInEx config file (its plugin GUID), and the setting that names an extra planes folder.</summary>
     public const string ModConfigFile = "com.meta.openplane.cfg";

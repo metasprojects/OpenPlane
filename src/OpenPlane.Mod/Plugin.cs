@@ -13,7 +13,8 @@ namespace OpenPlane.Mod
     /// game's aircraft list, its multiplayer prefab registry and its hangars.
     /// </summary>
     [BepInPlugin(Guid, Name, Version)]
-    // OpenPlane uses Blueprinter's 2.1.1 API (Api.StateChanged / Api.CurrentState); BepInEx refuses older copies.
+    // OpenPlane uses Blueprinter's 2.1.1 API (Api.StateChanged / Api.CurrentState), and Nuclear Option 0.35 (Unity 6) needs
+    // Blueprinter 2.2 or newer (2.2.1 is what it's built and tested with); BepInEx refuses older copies.
     [BepInDependency(BlueprinterGuid, BlueprinterMinVersion)]
     public sealed class Plugin : BaseUnityPlugin
     {
@@ -22,7 +23,7 @@ namespace OpenPlane.Mod
         /// <summary>From Directory.Build.props (via OpenPlane.Core.BuildInfo); also part of the multiplayer version suffix.</summary>
         public const string Version = OpenPlane.Core.BuildInfo.Version;
         public const string BlueprinterGuid = "com.nikkorap.blueprinter";
-        public const string BlueprinterMinVersion = "2.1.1";
+        public const string BlueprinterMinVersion = "2.2.1";
 
         internal static ManualLogSource Log = null!;
         internal static Plugin Instance = null!;

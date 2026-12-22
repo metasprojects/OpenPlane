@@ -189,12 +189,11 @@ namespace OpenPlane.Mod
             catch (Exception e) { Plugin.Log.LogWarning("[TestFly] " + e.Message); done(false); }
         }
 
-        /// <summary>The plane's default loadout (index 1 is what the loadout screen starts from), already trimmed to fit it.</summary>
+        /// <summary>The plane's default loadout (what the loadout screen starts from), already trimmed to fit it.</summary>
         private static Loadout DefaultLoadout(AircraftDefinition def)
         {
-            var list = def.aircraftParameters?.loadouts;
-            var lo = list != null && list.Count > 1 ? list[1] : null;
-            return lo?.weapons != null ? new Loadout { weapons = new List<WeaponMount>(lo.weapons) } : new Loadout();
+            var lo = def.aircraftParameters?.DefaultPlayerLoadout;
+            return lo != null ? lo.Clone() : new Loadout();
         }
 
         private static bool SafeCanSpawn(Airbase a, AircraftDefinition def)

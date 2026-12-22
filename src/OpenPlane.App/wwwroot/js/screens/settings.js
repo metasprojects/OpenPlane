@@ -305,7 +305,7 @@ async function drawMod(ctx) {
         ${row(m.game_found ? m.bepinex_installed : null, 'BepInEx 5', m.bepinex_installed ? `Installed${m.bepinex_version ? ` (${esc(m.bepinex_version)})` : ''}. It loads mods into the game.`
           : m.bepinex_incomplete ? `Incomplete: ${esc((m.bepinex_missing || []).map(f => f.split(/[\\/]/).pop()).join(', '))} missing, so the game won't load mods. Installing puts the missing files back.`
           : 'Not installed. OpenPlane downloads it from its official GitHub release when you install.')}
-        ${row(m.game_found ? m.blueprinter_installed && !m.blueprinter_too_old : null, 'Blueprinter by nikkorap', m.blueprinter_installed ? `${m.blueprinter_installed_by_others ? 'Installed (by you or NOMM)' : 'Installed by OpenPlane'}${m.blueprinter_version ? `, version ${esc(m.blueprinter_version)}` : ''}.${m.blueprinter_too_old ? ' OpenPlane needs 2.1.1 or newer: update it.' : ''}`
+        ${row(m.game_found ? m.blueprinter_installed && !m.blueprinter_too_old : null, 'Blueprinter by nikkorap', m.blueprinter_installed ? `${m.blueprinter_installed_by_others ? 'Installed (by you or NOMM)' : 'Installed by OpenPlane'}${m.blueprinter_version ? `, version ${esc(m.blueprinter_version)}` : ''}.${m.blueprinter_too_old ? ' OpenPlane needs 2.2.1 or newer: update it.' : ''}`
           : m.blueprinter_disabled_in_nomm ? 'Turned off in NOMM. Turn it back on there; OpenPlane planes need it.' : 'Not installed. It comes with OpenPlane; it lets the game load new planes.')}
         ${row(m.game_found ? m.mod_installed && !m.update_available : null, 'OpenPlane mod', m.mod_installed ? (m.update_available ? 'Installed, and a newer version is ready.' : `Installed (version ${esc(m.mod_version || '?')}).`) : 'Not installed.')}
       </div>
@@ -360,7 +360,7 @@ export async function installModFlow() {
       ? 'Download <strong>BepInEx 5.4.23.4</strong> (the mod loader, about 625 KB) from its official GitHub release, check it, and unpack it into the game folder.'
       : "BepInEx isn't installed, but <code>NuclearOption.exe</code> isn't in this folder, so OpenPlane won't download it here. The other files are still copied.");
   }
-  if (!m.blueprinter_installed) steps.push('Copy <strong>Blueprinter 2.1.1</strong> by nikkorap (MIT licence) into <code>BepInEx/plugins/Blueprinter</code>.');
+  if (!m.blueprinter_installed) steps.push('Copy <strong>Blueprinter 2.2.1</strong> by nikkorap (MIT licence) into <code>BepInEx/plugins/Blueprinter</code>.');
   steps.push(`Copy the <strong>OpenPlane mod</strong> into <code>BepInEx/plugins/OpenPlane</code>.`);
   steps.push('Make sure the planes folder exists.');
   await modal(close => {

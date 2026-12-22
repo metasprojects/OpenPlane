@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.2
+
+Works with Nuclear Option 0.35 "Cold Front" (Unity 6) and Blueprinter 2.2.1. 0.2.1 and older don't load planes on game
+0.35: update OpenPlane and Blueprinter together.
+
+- Follows the game's new loadouts (a station can now hold weapons, cargo or nothing): weapon rules, the carrying limit,
+  calibre swaps and the AI's preset loadouts work on the new format, and cargo is left as the game sets it.
+- The default loadout a plane spawns with is trimmed to what it can carry, as before (the game now keeps one default
+  loadout per plane instead of a list).
+- Needs Blueprinter 2.2.1 or newer (the first Blueprinter releases for game 0.35); the app says so when an older one is
+  installed.
+- AI pilots taxi OpenPlane planes without tipping them over. Game 0.35's AI taxis faster and turns harder, and a plane
+  with its main wheels close together (the OP-2 Kite starter, the Ta-183) rolled onto a wing in the first corner. The
+  AI now takes each plane's corners at a speed its own wheels can hold, slows before corners and brakes if a wheel lifts.
+
+Tested in game on 2026-12-21 (game 0.35.3, Blueprinter 2.2.1) with 18 planes: all load and are offered at airbases;
+16 of 18 keep flying from an air start (as 0.2.0 on game 0.34); from a runway the AI gets all 18 airborne (before the
+taxi fix: 14, four tipped over taxiing).
+
 ## 0.2.1
 
 Cockpit and own-airframe fixes for 0.2.0. These weren't tested in the game before release: if the dials still flicker or

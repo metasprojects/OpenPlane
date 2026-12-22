@@ -66,7 +66,7 @@ namespace OpenPlane.Mod
                     // goes hunting instead of landing; one empty slot per station set means nothing.
                     var wm = def.unitPrefab.GetComponentInChildren<WeaponManager>(true);
                     int sets = wm?.hardpointSets?.Length ?? 0;
-                    var unarmed = new Loadout { weapons = Enumerable.Repeat<WeaponMount>(null!, Math.Max(1, sets)).ToList() };
+                    var unarmed = new Loadout(Enumerable.Repeat(Loadout.Mount.Empty, Math.Max(1, sets)).ToList());
                     t.Plane = NetworkSceneSingleton<Spawner>.i.SpawnAircraft(null, def.unitPrefab, unarmed, 0.3f, default, pos.ToGlobalPosition(),
                         Quaternion.LookRotation(forward, Vector3.up), forward * speed, null, hq, "OP land " + def.unitName, 1f, 0.5f);
                     t.StartAlt = pos.GlobalY();
@@ -165,21 +165,21 @@ namespace OpenPlane.Mod
             WeaponMount? GunAmmo(HardpointSet? s) => s?.weaponOptions != null && (IsGun(s) || BodyGun(s)) ? s.weaponOptions.FirstOrDefault(o => o != null) : null;
             foreach (var m in mounts)
             {
-                var lo = new Loadout { weapons = new List<WeaponMount>() };
+                var loMounts = new List<Loadout.Mount>();
                 int n = 0;
                 for (int i = 0; i < sets.Length; i++)
                 {
                     bool offers = sets[i]?.weaponOptions != null && !IsGun(sets[i]) && sets[i].weaponOptions.Contains(m);
-                    lo.weapons.Add(offers ? m : GunAmmo(sets[i])!);
+                    loMounts.Add(Loadout.Mount.FromWeaponMountSafe(offers ? m : GunAmmo(sets[i])));
                     if (offers) n++;
                 }
-                list.Add(new Sortie { Name = m.mountName ?? m.info.weaponName, Mount = m, Loadout = lo, Targets = Kind(m.info), Stations = n });
+                list.Add(new Sortie { Name = m.mountName ?? m.info.weaponName, Mount = m, Loadout = new Loadout(loMounts), Targets = Kind(m.info), Stations = n });
             }
             // Strategic stores last: they wreck the test area.
             list = list.OrderBy(s => s.Mount?.info != null && (s.Mount.info.nuclear || s.Mount.info.strategic) ? 1 : 0).ToList();
-            var guns = new Loadout { weapons = sets.Select(s => GunAmmo(s)!).ToList() };
+            var guns = new Loadout(sets.Select(s => Loadout.Mount.FromWeaponMountSafe(GunAmmo(s))).ToList());
             if (sets.Any(s => s != null && IsGun(s)))
-                list.Add(new Sortie { Name = "guns only", Mount = null, Loadout = guns, Targets = "air", Stations = guns.weapons.Count(w => w != null) });
+                list.Add(new Sortie { Name = "guns only", Mount = null, Loadout = guns, Targets = "air", Stations = guns.mounts.Count(w => w.MountType != MountType.Empty) });
             return list;
         }
 

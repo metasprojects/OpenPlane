@@ -164,7 +164,7 @@ namespace OpenPlane.Mod
                             {
                                 if (runs.Count(r => r.Base == ab && !r.Done) >= 2) continue;
                                 if (!ab.CanSpawnAircraft(p.Definition)) continue;
-                                var r = ab.TrySpawnAircraft(null, p.Definition, default, new Loadout(), 0.5f);
+                                var r = ab.TrySpawnAircraft(null, p.Definition, default, new Loadout(), null, 0.5f);
                                 if (r.Allowed) { used = ab; break; }
                             }
                             catch (Exception e) { Plugin.Log.LogInfo($"[SelfTest] spawn error for {p.Definition.unitName} at {ab.name}: {e.Message}"); }
@@ -338,7 +338,7 @@ namespace OpenPlane.Mod
                 float load = 0;
                 if (a.weaponManager?.hardpointSets != null)
                     foreach (var set in a.weaponManager.hardpointSets)
-                        if (set?.weaponMount != null) load += Mathf.Max(set.weaponMount.mass, set.weaponMount.emptyMass) * Mathf.Max(1, set.hardpoints?.Count ?? 1);
+                        if (set != null && PlaneBuilder.WeaponOf(set.mount) is WeaponMount wmt) load += Mathf.Max(wmt.mass, wmt.emptyMass) * Mathf.Max(1, set.hardpoints?.Count ?? 1);
                 double reach = stiff > 1e-6 ? Math.Abs(ctrl) / stiff : double.PositiveInfinity;
                 var localCom = a.transform.InverseTransformPoint(com);
                 Line($"  pitch {t.Label,-32} {(a.simplePhysics ? "SIMPLE" : "full")} physics, {mass:0} kg with {load:0} kg of weapons, centre of gravity z {localCom.z:0.00}, lifting area {area:0.0} m2, " +

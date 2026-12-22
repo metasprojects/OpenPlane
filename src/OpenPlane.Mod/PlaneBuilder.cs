@@ -1502,6 +1502,9 @@ namespace OpenPlane.Mod
 
         private static float SetMass(HardpointSet s, WeaponMount? m) => MountMass(m) * Mathf.Max(1, s.hardpoints?.Count ?? 1);
 
+        /// <summary>The weapon on a loadout mount, or null for an empty or cargo mount (game 0.35 loadouts).</summary>
+        internal static WeaponMount? WeaponOf(Loadout.Mount mount) => mount.MountType == MountType.Weapon ? mount.WeaponMount : null;
+
         /// <summary>
         /// Takes off weapons a station no longer offers, then the heaviest stores until the load fits what the plane can carry.
         /// Used on the AI's preset loadouts when the plane is built, and on every loadout (player, mission, AI) when it spawns;
@@ -1509,28 +1512,32 @@ namespace OpenPlane.Mod
         /// </summary>
         internal static int TrimLoadout(Loadout? loadout, HardpointSet[] sets, float capacityKg, bool weightOnly = false)
         {
-            if (loadout?.weapons == null || sets == null) return 0;
+            // Since game 0.35 a loadout is a list of mounts (weapon, cargo or empty). Cargo is the game's own cargo system
+            // (vehicles in a bay or pod): it is left as it is, never swapped, counted or trimmed here.
+            var mounts = loadout?.mounts;
+            if (mounts == null || sets == null) return 0;
             int removed = 0;
-            for (int i = 0; !weightOnly && i < loadout.weapons.Count && i < sets.Length; i++)
+            for (int i = 0; !weightOnly && i < mounts.Count && i < sets.Length; i++)
             {
+                if (mounts[i].MountType != MountType.Weapon || sets[i] == null) continue;
+                var m = mounts[i].WeaponMount;
                 // A station gun swapped for the design's calibre: the loadout gets the new gun.
-                if (loadout.weapons[i] != null && sets[i] != null && StationGunSwaps.TryGetValue(sets[i], out var sw) && sw.TryGetValue(loadout.weapons[i], out var nm)) loadout.weapons[i] = nm;
-                var m = loadout.weapons[i];
-                if (m != null && sets[i]?.weaponOptions != null && !sets[i].weaponOptions.Contains(m)) { loadout.weapons[i] = null!; removed++; }
+                if (m != null && StationGunSwaps.TryGetValue(sets[i], out var sw) && sw.TryGetValue(m, out var nm)) { mounts[i] = Loadout.Mount.FromWeaponMountSafe(nm); m = nm; }
+                if (m != null && sets[i].weaponOptions != null && !sets[i].weaponOptions.Contains(m)) { mounts[i] = Loadout.Mount.Empty; removed++; }
             }
             while (true)
             {
                 float total = 0, heaviestMass = 0; int heaviest = -1;
-                for (int i = 0; i < loadout.weapons.Count && i < sets.Length; i++)
+                for (int i = 0; i < mounts.Count && i < sets.Length; i++)
                 {
-                    var m = loadout.weapons[i];
+                    var m = WeaponOf(mounts[i]);
                     if (m == null || sets[i] == null || IsGunSet(sets[i])) continue;
                     float mass = SetMass(sets[i], m);
                     total += mass;
                     if (mass > heaviestMass) { heaviestMass = mass; heaviest = i; }
                 }
                 if (total <= capacityKg + 0.5f || heaviest < 0) break;
-                loadout.weapons[heaviest] = null!;
+                mounts[heaviest] = Loadout.Mount.Empty;
                 removed++;
             }
             return removed;
@@ -1689,10 +1696,11 @@ namespace OpenPlane.Mod
             if (stockParams?.StandardLoadouts != null)
                 foreach (var sl in stockParams.StandardLoadouts)
                 {
-                    if (sl?.loadout?.weapons == null) continue;
+                    var slMounts = sl?.loadout?.mounts;
+                    if (slMounts == null) continue;
                     float t = 0;
-                    for (int i = 0; i < sl.loadout.weapons.Count && i < sets.Length; i++)
-                        if (sets[i] != null && !IsGunSet(sets[i])) t += SetMass(sets[i], sl.loadout.weapons[i]);
+                    for (int i = 0; i < slMounts.Count && i < sets.Length; i++)
+                        if (sets[i] != null && !IsGunSet(sets[i])) t += SetMass(sets[i], WeaponOf(slMounts[i]));
                     stockMax = Mathf.Max(stockMax, t);
                 }
             if (!(stockMax > 0))
@@ -1960,20 +1968,18 @@ namespace OpenPlane.Mod
             if (ps != null && ps != stockParams && ps.StandardLoadouts != null)
                 ps.StandardLoadouts = ps.StandardLoadouts.Where(sl => sl != null).Select(sl =>
                 {
-                    var copy = new Loadout { weapons = new List<WeaponMount>(sl.loadout?.weapons ?? new List<WeaponMount>()) };
+                    var copy = sl.loadout != null ? sl.loadout.Clone() : new Loadout(new List<Loadout.Mount>());
                     if (TrimLoadout(copy, sets, capacity) > 0) presetsTrimmed++;
                     return new StandardLoadout { disabled = sl.disabled, Name = sl.Name, FuelRatio = sl.FuelRatio, loadout = copy };
                 }).ToArray();
-            // The default loadouts too: loadouts[1] is what a plane spawned with an empty loadout gets, and what the loadout
-            // screen starts from. Same length, so index 1 stays the default.
-            if (ps != null && ps != stockParams && ps.loadouts != null)
-                ps.loadouts = ps.loadouts.Select(lo =>
-                {
-                    if (lo == null) return lo!;
-                    var copy = new Loadout { weapons = new List<WeaponMount>(lo.weapons ?? new List<WeaponMount>()) };
-                    if (TrimLoadout(copy, sets, capacity) > 0) presetsTrimmed++;
-                    return copy;
-                }).ToList();
+            // The default loadout too (game 0.35: DefaultPlayerLoadout, was loadouts[1]): what a plane spawned with an empty
+            // loadout gets, and what the loadout screen starts from.
+            if (ps != null && ps != stockParams && ps.DefaultPlayerLoadout != null)
+            {
+                var copy = ps.DefaultPlayerLoadout.Clone();
+                if (TrimLoadout(copy, sets, capacity) > 0) presetsTrimmed++;
+                ps.DefaultPlayerLoadout = copy;
+            }
 
             if (gunCalibres.Count > 0) Change($"Its guns fire the game's rounds nearest the calibre you set ({string.Join(", ", gunCalibres.Distinct())}).");
             if (barrelsHidden > 0) Change($"{(barrelsHidden == 1 ? "Its gun's barrel is" : "Its guns' barrels are")} hidden from the cockpit as set in the builder (seen from outside and firing as before).");

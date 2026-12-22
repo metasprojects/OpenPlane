@@ -30,7 +30,7 @@ namespace OpenPlane.Mod
                 if (forward.sqrMagnitude < 0.5f) forward = Vector3.forward;
                 var pos = at.transform.position + Vector3.up * 2500f - forward * 6000f;
                 var wm = def.unitPrefab.GetComponentInChildren<WeaponManager>(true);
-                var unarmed = new Loadout { weapons = Enumerable.Repeat<WeaponMount>(null!, Math.Max(1, wm?.hardpointSets?.Length ?? 0)).ToList() };
+                var unarmed = new Loadout(Enumerable.Repeat(Loadout.Mount.Empty, Math.Max(1, wm?.hardpointSets?.Length ?? 0)).ToList());
                 Aircraft? a = null;
                 try
                 {
@@ -45,7 +45,7 @@ namespace OpenPlane.Mod
                 var own = new HashSet<AeroPart>(rt?.Parts ?? new AeroPart[0]);
                 var broke = new List<string>();
                 foreach (var part in a.partLookup.ToList())
-                    if (part != null) part.onPartDetached += x => broke.Add($"{x.name}@{Time.time:0.0}");
+                    if (part != null) part.OnDetach += x => broke.Add($"{x.name}@{Time.time:0.0}");
 
                 // Targets: the outermost right wing piece, the left tailplane, and the body behind the cockpit (design positions,
                 // read from the plane as it flies).

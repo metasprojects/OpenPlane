@@ -53,9 +53,9 @@ namespace OpenPlane.Cli
             }
             var result = FlyoutConverter.Convert(craft, Option(args, "--builder"));
             result.Design.Id ??= OplanePackage.NewId();
-            var png = ThreeView.RenderPng(result.Design, result.Meshes, 300);
+            var png = PlanePicture.RenderPng(result.Design, result.Meshes, result.Images);
             var output = Option(args, "-o") ?? Path.Combine(Directory.GetCurrentDirectory(), Sanitize(craft.Name) + OplanePackage.Extension);
-            OplanePackage.Write(output, result.Design, result.Meshes, result.Report, png);
+            OplanePackage.Write(output, result.Design, result.Meshes, result.Report, png, result.Images);
             var pngPath = Option(args, "--png");
             if (pngPath != null) File.WriteAllBytes(pngPath, ThreeView.RenderPng(result.Design, result.Meshes, 500));
             Print(result.Design, result.Report);
@@ -71,7 +71,7 @@ namespace OpenPlane.Cli
             var plane = OpenPlane.Core.Builder.DesignGenerator.Generate(spec);
             plane.Design.Id ??= OplanePackage.NewId();
             var output = Option(args, "-o") ?? Path.Combine(Directory.GetCurrentDirectory(), Sanitize(spec.Name) + OplanePackage.Extension);
-            OpenPlane.Core.Builder.BuilderPackage.Write(output, spec, plane, null, ThreeView.RenderPng(plane.Design, plane.Meshes, 300));
+            OpenPlane.Core.Builder.BuilderPackage.Write(output, spec, plane, null, PlanePicture.RenderPng(plane.Design, plane.Meshes));
             Print(plane.Design, new ImportReport());
             bool problems = PrintFlight(plane.Design, plane.Meshes);
             Console.WriteLine($"Saved {output}");
@@ -104,7 +104,7 @@ namespace OpenPlane.Cli
             spec.Decals.Add(new OpenPlane.Core.Builder.DecalSpec { Id = "d2", Name = "Body roundel", Image = image, Position = new[] { 0.78, 0.15, 0.5 }, Normal = new[] { 1.0, 0, 0 }, WidthM = 0.8, HeightM = 0.8, Mirror = true });
             var plane = OpenPlane.Core.Builder.DesignGenerator.Generate(spec);
             var output = Path.Combine(folder, Sanitize(spec.Name) + OplanePackage.Extension);
-            OpenPlane.Core.Builder.BuilderPackage.Write(output, spec, plane, null, ThreeView.RenderPng(plane.Design, plane.Meshes, 300), null,
+            OpenPlane.Core.Builder.BuilderPackage.Write(output, spec, plane, null, PlanePicture.RenderPng(plane.Design, plane.Meshes), null,
                 new Dictionary<string, byte[]> { [image] = png });
             Console.WriteLine($"Saved {output} ({plane.Design.Decals.Count} decals)");
             return 0;
@@ -121,7 +121,7 @@ namespace OpenPlane.Cli
                 var spec = OpenPlane.Core.Builder.Templates.Starter(i);
                 var plane = OpenPlane.Core.Builder.DesignGenerator.Generate(spec);
                 var output = Path.Combine(folder, Sanitize(spec.Name) + OplanePackage.Extension);
-                OpenPlane.Core.Builder.BuilderPackage.Write(output, spec, plane, null, ThreeView.RenderPng(plane.Design, plane.Meshes, 300));
+                OpenPlane.Core.Builder.BuilderPackage.Write(output, spec, plane, null, PlanePicture.RenderPng(plane.Design, plane.Meshes));
                 problems |= PrintFlight(plane.Design, plane.Meshes);
                 Console.WriteLine($"Saved {output}");
             }

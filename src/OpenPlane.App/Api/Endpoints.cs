@@ -363,6 +363,15 @@ public static class Endpoints
             return ApiJson.Ok(new { spec });
         });
 
+        // A canopy made to fit the body under the pilot (CanopyFit), in place of the one it has.
+        app.MapPost("/api/cockpit/canopy", async (HttpRequest req) =>
+        {
+            var spec = (await ApiJson.Body<CockpitKitRequest>(req)).Spec ?? throw new UserFacingException("The request has no plane.");
+            if (spec.Cockpit == null) throw new UserFacingException("Add a cockpit first (Add, Cockpit), then fit a canopy over it.");
+            if (!CanopyFit.Apply(spec)) throw new UserFacingException("There's no body right under the pilot to fit a canopy to. Move the seat so the pilot's eye is 20 to 60 cm above the body.");
+            return ApiJson.Ok(new { spec });
+        });
+
         app.MapGet("/api/templates/{id}", (string id) =>
         {
             var t = Templates.Find(id) ?? Templates.FindHelicopter(id) ?? throw new UserFacingException("That template doesn't exist.", 404);
@@ -378,7 +387,7 @@ public static class Endpoints
             var png = TemplateThumbs.GetOrAdd(id, _ =>
             {
                 var g = DesignGenerator.Generate(t.Create());
-                return ThreeView.RenderPng(g.Design, g.Meshes, 220);
+                return PlanePicture.RenderPng(g.Design, g.Meshes);
             });
             return Results.File(png, "image/png");
         });
@@ -458,7 +467,23 @@ public static class Endpoints
 
         app.MapDelete("/api/drafts/{id}", (string id) => { s.Drafts.Clear(id); return ApiJson.Ok(new { ok = true }); });
 
+        // "My parts": parts kept to use in other planes.
+        app.MapGet("/api/parts", () => ApiJson.Ok(new
+        {
+            parts = s.Parts.List().Select(p => new { id = p.Id, name = p.Name, count = PartStore.Count(p.Spec), section = p.Section, saved_at = p.SavedAt }).ToList(),
+        }));
+        app.MapGet("/api/parts/{id}", (string id) => { var p = s.Parts.Load(id); return ApiJson.Ok(new { part = new { id = p.Id, name = p.Name, lead = p.Lead, section = p.Section, spec = p.Spec } }); });
+        app.MapPost("/api/parts", async (HttpRequest req) =>
+        {
+            var body = await ApiJson.Body<PartRequest>(req);
+            var p = s.Parts.Save(body.Name, body.Spec, body.Lead, body.Section);
+            return ApiJson.Ok(new { part = new { id = p.Id, name = p.Name, count = PartStore.Count(p.Spec) } });
+        });
+        app.MapDelete("/api/parts/{id}", (string id) => { s.Parts.Remove(id); return ApiJson.Ok(new { ok = true }); });
+
         ShapeEndpoints.Map(app, s);
+        MunitionEndpoints.Map(app);
+        EngineEndpoints.Map(app);
 
         // ------------------------------------------------------------ mod, game, jobs
         app.MapGet("/api/mod/status", () => ApiJson.Ok(s.Installer.Status()));
@@ -558,18 +583,26 @@ public static class Endpoints
     {
         var plane = DesignGenerator.Generate(spec, meshes);
         var flight = FlightModel.Analyze(plane.Design, plane.Meshes);
+        var seen = Signature.Estimate(plane.Design, plane.Meshes);
         return new
         {
             stats = plane.Design.Stats,
             donor = plane.Design.Donor,
             flight = ApiJson.Flight(flight),
+            signature = ApiJson.Seen(seen),
+            weapon_bays = ApiJson.Bays(plane.Design, plane.Meshes),
+            pylons = ApiJson.Pylons(plane.Design, plane.Meshes),
+            skid_legs = ApiJson.SkidLegs(plane.Design, plane.Meshes),
+            on_skin = ApiJson.OnSkin(plane.Design, plane.Meshes),
+            munitions = flight.Munitions,
+            game = ApiJson.Game(GameEstimates.PriceAndRank(plane.Design, flight, seen)),
             notes = plane.Notes,
             ground_y = GearPlacer.GroundLevel(plane.Design),
             takeoff = new
             {
                 min_pitch_reach = GameEstimates.MinPitchReach,
                 // The plane's own takeoff run, and the least runway the game ever offers a plane built on this stock plane.
-                own_run_m = System.Math.Round(GameEstimates.RunwayNeededM(flight.StallSpeedMs, flight.ThrustToWeight)),
+                own_run_m = System.Math.Round(GameEstimates.OwnRunM(flight)),
                 stock_min_m = GameEstimates.StockTakeoffDistanceM(plane.Design.Donor),
                 runways = GameEstimates.HeartlandRunways.Select(r => new { name = r.Name, length_m = r.LengthM }),
             },
@@ -618,7 +651,7 @@ public static class Endpoints
         try
         {
             var result = FlyoutConverter.Convert(FlyoutCraft.Load(craft.Folder), builder);
-            var (plane, replaced) = s.Planes.SaveConverted(result.Design, result.Meshes, result.Report, replaceTarget(result.Design.Origin?.CraftName ?? craft.Name));
+            var (plane, replaced) = s.Planes.SaveConverted(result.Design, result.Meshes, result.Report, replaceTarget(result.Design.Origin?.CraftName ?? craft.Name), result.Images);
             var flight = FlightModel.Analyze(result.Design, result.Meshes);
             return new
             {
@@ -684,6 +717,7 @@ public static class Endpoints
     };
 
     private sealed class PathRequest { public string? Path { get; set; } }
+    private sealed class PartRequest { public string? Name { get; set; } public string? Lead { get; set; } public PlaneSpec? Spec { get; set; } public double[][]? Section { get; set; } }
     private sealed class KeysRequest { public Dictionary<string, List<string>>? Keys { get; set; } }
     private sealed class TokenRequest { public string? Token { get; set; } }
     /// <summary>Replace: put each new plane in place of the one converted from the same craft before (that one goes to "Deleted planes"). Off unless asked for.</summary>

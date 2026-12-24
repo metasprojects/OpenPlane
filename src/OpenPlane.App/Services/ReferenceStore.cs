@@ -41,6 +41,13 @@ public sealed class ReferenceStore
         }
     }
 
+    /// <summary>Forgets a picture (nothing happens when it isn't there).</summary>
+    public void Remove(string name)
+    {
+        if (!BuilderPackage.IsImageName(name)) return;
+        try { File.Delete(Path.Combine(_dir, name)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
     /// <summary>The picture's bytes, or null when the name is malformed or unknown.</summary>
     public byte[]? Get(string? name)
     {
@@ -59,6 +66,7 @@ public sealed class ReferenceStore
             var bytes = Get(d.Image);
             if (bytes != null) result[d.Image] = bytes;
         }
+        if (OpenPlane.Core.Design.Decals.IsImageName(spec.PaintSheet) && Get(spec.PaintSheet) is byte[] sheet) result[spec.PaintSheet!] = sheet;
         return result;
     }
 

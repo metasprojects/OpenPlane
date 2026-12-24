@@ -28,6 +28,33 @@ namespace OpenPlane.Core.Builder
         /// <summary>Stock aircraft keys the mod can build on.</summary>
         public static readonly string[] StockKeys = { "COIN", "Fighter1", "Multirole1", "CAS1", "FastBomber1", "QuadVTOL1", "VTOLTrainer1" };
 
+        /// <summary>The game's jump jet: the only stock plane a hovering design can be built on.</summary>
+        public const string HoverKey = "VTOLTrainer1";
+
+        /// <summary>The game's tilt-wing (VL-49 Tarantula): the only stock plane a design with tilting propellers can be built on.</summary>
+        public const string TiltKey = "QuadVTOL1";
+
+        /// <summary>The stock planes with propellers; the others have jets.</summary>
+        public static bool HasPropellers(string key) => key == "COIN" || key == "CAS1" || key == TiltKey;
+
+        /// <summary>The name the game shows for a stock plane (as ui.js DONORS); the key itself for one it doesn't know.</summary>
+        public static string NameOf(string key)
+        {
+            switch (key)
+            {
+                case "COIN": return "CI-22 Cricket";
+                case "Fighter1": return "FS-12 Revoker";
+                case "Multirole1": return "KR-67 Ifrit";
+                case "CAS1": return "A-19 Brawler";
+                case "FastBomber1": return "Alkyon AB-4";
+                case "QuadVTOL1": return "VL-49 Tarantula";
+                case "VTOLTrainer1": return "VT-7 Vagrant";
+                case "AttackHelo1": return "SAH-46 Chicane";
+                case "UtilityHelo1": return "UH-90 Ibis";
+                default: return key;
+            }
+        }
+
         /// <summary>A stock plane "auto" can pick, with its size and empty mass (read from the game's prefabs).</summary>
         public sealed class StockPlane
         {
@@ -52,26 +79,25 @@ namespace OpenPlane.Core.Builder
         };
 
         /// <summary>
-        /// Any propeller engine: COIN. Otherwise the jet donor whose length and empty mass are closest to the design's
+        /// Propellers that tilt up: the game's tilt-wing. Any other propeller engine: COIN. Otherwise the jet donor whose length and empty mass are closest to the design's
         /// (smallest sum of the two size ratios, in log terms), because the mod keeps the donor's internals and balance
         /// points: a donor much bigger or heavier than the design flies it badly.
         /// </summary>
-        /// <summary>The stock helicopters: the SAH-46 Chicane (attack, open tail rotor, stub-wing pylons) and the UH-80 Ibis
-        /// (utility, ducted-fan tail).</summary>
+        /// <summary>The stock helicopters: the SAH-46 Chicane (one main rotor and a tail rotor) and the UH-90 Ibis (two main rotors
+        /// turning opposite ways on one mast, and two fans that push it forward).</summary>
         public static readonly string[] HelicopterKeys = { "AttackHelo1", "UtilityHelo1" };
 
-        /// <summary>A helicopter's stock helicopter: the Ibis for a ducted-fan or NOTAR tail or an unarmed one, else the Chicane.</summary>
+        /// <summary>A helicopter's stock helicopter: the Ibis for two main rotors and no tail rotor, else the Chicane, whose tail rotor
+        /// holds the one main rotor's torque.</summary>
         public static string PickHelicopter(AircraftDesign d)
-        {
-            bool fanTail = d.Rotors.Any(r => r.Role == RotorDef.Fan || r.Role == RotorDef.Notar);
-            bool armed = d.Hardpoints.Count > 0 || d.Guns.Count > 0;
-            return fanTail || !armed ? "UtilityHelo1" : "AttackHelo1";
-        }
+            => d.Rotors.Count(r => r.Role == RotorDef.Main) > 1 && d.Rotors.All(r => r.Role == RotorDef.Main) ? "UtilityHelo1" : "AttackHelo1";
 
         public static string Pick(AircraftDesign d, IList<MeshData> meshes)
         {
             if (d.IsHelicopter()) return PickHelicopter(d);
+            if (Physics.TiltRotors.Any(d)) return TiltKey;
             if (d.Engines.Any(e => e.Type.EndsWith("prop", StringComparison.Ordinal))) return "COIN";
+            if (Physics.HoverJets.Any(d)) return HoverKey;
             var stats = DesignStats.Compute(d, meshes);
             double mass = d.Mass.EmptyKg > 0 ? d.Mass.EmptyKg : Physics.FlightModel.Analyze(d, meshes).EmptyMassKg;
             return PickJet(stats.LengthM, mass);
@@ -121,6 +147,16 @@ namespace OpenPlane.Core.Builder
             return list.Count - 1;
         }
 
+        /// <summary>The dark inside of intakes and nozzles.</summary>
+        private static int DuctIndex()
+        {
+            var list = _paletteList!;
+            int at = list.FindIndex(m => m.Id == "duct" && m.Kind == MaterialDef.Paint);
+            if (at >= 0) return at;
+            list.Add(new MaterialDef { Id = "duct", Name = "Duct", Color = new[] { 0.07, 0.07, 0.075, 1 }, Metallic = 0.2, Smoothness = 0.25, Skin = OpenPlane.Core.Skin.SkinTexture.Smooth });
+            return list.Count - 1;
+        }
+
         public static GeneratedPlane Generate(PlaneSpec spec, IList<MeshData>? sourceMeshes = null)
         {
             var previous = (_palette, _paletteList);
@@ -140,12 +176,16 @@ namespace OpenPlane.Core.Builder
                 Author = spec.Author ?? "",
                 Description = spec.Description,
                 Origin = spec.Origin ?? new DesignOrigin { Source = "openplane", Builder = string.IsNullOrWhiteSpace(spec.Author) ? null : spec.Author },
-                Cockpit = spec.Cockpit != null ? new CockpitDef { Position = Copy(spec.Cockpit.Position), Eye = spec.Cockpit.Eye != null ? Copy(spec.Cockpit.Eye) : null, OwnView = spec.Cockpit.OwnView, Hud = spec.Cockpit.Hud == CockpitDef.HudNone ? CockpitDef.HudNone : null, Hmd = spec.Cockpit.Hmd == false ? false : (bool?)null } : null,
+                Cockpit = spec.Cockpit?.Clone(),
                 Sensors = spec.Sensors ?? new SensorSet(),
+                Stealth = spec.Stealth != null && spec.Stealth.Any() ? spec.Stealth : null,
+                Protection = spec.Protection != null && spec.Protection.Any() ? spec.Protection : null,
+                Game = spec.Game != null && spec.Game.Any() ? spec.Game : null,
                 Handling = spec.Handling ?? new HandlingDef(),
                 Mass = spec.Mass ?? new MassDef(),
                 Paint = spec.Paint ?? new PaintDef(),
                 Loadout = spec.Loadout != null && spec.Loadout.HasRules() ? new LoadoutDef { Never = spec.Loadout.Never.Where(k => WeaponKinds.NeverKinds.Contains(k)).Distinct().ToList() } : null,
+                Munitions = (spec.Munitions ?? new List<MunitionDef>()).Where(m => m != null && !string.IsNullOrWhiteSpace(m.Id)).GroupBy(m => m.Id).Select(m => m.First().Clone().Tidy()).Take(MunitionDef.Max).ToList(),
             };
 
             // The palette, in the spec's order (converted planes keep their indices).
@@ -156,8 +196,18 @@ namespace OpenPlane.Core.Builder
 
             var indexByItem = new Dictionary<string, int>();
             int budget = MaxTotalTriangles;
-            foreach (var f in spec.Fuselages) AddFuselage(f, sourceMeshes, d, meshes, notes, indexByItem, ref budget);
+            foreach (var f in spec.Fuselages)
+            {
+                int first = meshes.Count;
+                AddFuselage(f, sourceMeshes, d, meshes, notes, indexByItem, ref budget);
+                // A nacelle that turns with its propeller (TiltRotors.Place gives it the pivot).
+                if (f.Tilts) for (int i = first; i < meshes.Count; i++) meshes[i].Motion = new MotionDef { Driver = MotionDef.Tilt };
+                else if (f.Kind == FuselageSpec.MeshKind && f.Motion != null)
+                    for (int i = first; i < meshes.Count; i++) meshes[i].Motion = i == first ? MotionDef.Of(f.Motion) : meshes[first].Motion?.Mirrored();
+            }
             foreach (var s in spec.Shapes ?? new List<ShapeSpec>()) AddShape(s, d, meshes, notes, indexByItem, ref budget);
+            AttachMoving(spec, meshes, indexByItem);
+            CutOpenings(spec, meshes, notes);
             foreach (var w in spec.Wings) d.Wings.AddRange(BuildWing(w, notes));
             foreach (var e in spec.Engines) foreach (var p in Placements(e.Position, e.Mirror)) d.Engines.Add(MakeEngine(e, p.pos));
             foreach (var rs in spec.Rotors ?? new List<RotorSpec>()) d.Rotors.Add(MakeRotor(rs, notes));
@@ -172,14 +222,15 @@ namespace OpenPlane.Core.Builder
                     });
             foreach (var h in spec.Hardpoints)
             {
-                if (h.Allows.Count == 0)
+                var own = d.Munitions.FirstOrDefault(m => m.Id == h.Carries);
+                if (h.Allows.Count == 0 && own == null)
                     notes.Add(new BuilderNote { Level = "warning", ItemId = h.Id, Message = $"\"{h.Name}\" doesn't allow any weapons, so it will stay empty. Tick at least one weapon type." });
                 foreach (var p in Placements(h.Position, h.Mirror))
                     d.Hardpoints.Add(new HardpointDef
                     {
                         SourcePartId = h.SourcePartId, Position = p.pos,
                         Rotation = p.mirrored ? MirrorRotation(h.Rotation) : Copy(h.Rotation, 4),
-                        OriginalPayload = h.OriginalPayload, Allows = h.Allows.Distinct().ToList(), Internal = h.Internal,
+                        OriginalPayload = h.OriginalPayload, Allows = (own != null ? h.Allows.Append(own.StationKind) : h.Allows).Distinct().ToList(), Internal = h.Internal, Carries = own?.Id,
                     });
             }
             foreach (var g in spec.Guns)
@@ -191,7 +242,7 @@ namespace OpenPlane.Core.Builder
                     {
                         SourcePartId = g.SourcePartId, Position = p.pos, Direction = dir, CaliberMm = g.CaliberMm,
                         RoundsPerMinute = g.RoundsPerMinute, MuzzleVelocity = g.MuzzleVelocity, Barrels = System.Math.Max(1, g.Barrels),
-                        HideBarrel = g.HideBarrel,
+                        HideBarrel = g.HideBarrel, Turret = Turrets.Clean(g.Turret),
                     });
                 }
 
@@ -208,6 +259,7 @@ namespace OpenPlane.Core.Builder
                         Id = n.Id, Name = n.Name, Kind = n.Kind, Reads = n.Reads, Position = p.pos, Rotation = p.mirrored ? MirrorRotation(n.Rotation) : Copy(n.Rotation, 4),
                         Size = n.Size, Min = n.Min, Max = n.Max, MinDeg = n.MinDeg, MaxDeg = n.MaxDeg, SourcePartId = n.SourcePartId,
                         Pages = n.Kind == "screen" && n.Pages != null && n.Pages.Count > 1 ? n.AllPages() : null,
+                        Readouts = OpenPlane.Core.Design.Readouts.For(n) is { Count: > 0 } shown ? shown : null,
                     });
             foreach (var l in spec.Lights ?? new List<LightDef>())
                 foreach (var p in Placements(l.Position, l.Mirror))
@@ -222,6 +274,9 @@ namespace OpenPlane.Core.Builder
                     });
                 }
 
+            Physics.TiltRotors.Place(d, meshes);
+            AddHoverNozzles(d, meshes);
+            d.PaintSheet = Decals.IsImageName(spec.PaintSheet) && (meshes.Any(m => m.Uvs != null) || d.Wings.Any(w => w.Paint != null || w.Surfaces.Any(s => s.Paint != null))) ? spec.PaintSheet : null;
             d.Stats = DesignStats.Compute(d, meshes);
             d.Donor = string.IsNullOrWhiteSpace(spec.Donor) || spec.Donor == DonorPicker.Auto ? DonorPicker.Pick(d, meshes) : spec.Donor;
             // A helicopter goes on a stock helicopter and a plane on a stock plane, whatever was picked before a rotor was added or removed.
@@ -229,6 +284,61 @@ namespace OpenPlane.Core.Builder
             var result = new GeneratedPlane(d, meshes, notes);
             foreach (var kv in indexByItem) result.MeshIndexByItem[kv.Key] = kv.Value;
             return result;
+        }
+
+        /// <summary>The windows and holes, cut out of the bodies made so far.</summary>
+        private static void CutOpenings(PlaneSpec spec, List<MeshData> meshes, List<BuilderNote> notes)
+        {
+            var openings = (spec.Openings ?? new List<OpeningSpec>()).Where(o => o != null).Take(OpenPlane.Core.Skin.SkinOpenings.MaxOpenings).ToList();
+            if (openings.Count == 0) return;
+            var jobs = new List<OpenPlane.Core.Skin.SkinOpenings.Job>();
+            foreach (var o in openings)
+            {
+                string kind = OpeningSpec.Kinds.Contains(o.Kind) ? o.Kind : OpeningSpec.Window;
+                int pane = Mat(o.MaterialId) ?? (kind == OpeningSpec.Glass ? GlassIndex() : kind == OpeningSpec.Hole ? DuctIndex() : DarkGlassIndex());
+                foreach (var p in OpenPlane.Core.Skin.SkinOpenings.Places(o))
+                    jobs.Add(new OpenPlane.Core.Skin.SkinOpenings.Job { Id = o.Id, Kind = kind, Where = p, Depth = kind == OpeningSpec.Hole && !(o.DepthM > 0) ? 0.1 : o.DepthM, Frame = o.FrameM, Pane = pane, Ring = Mat(o.FrameMaterialId), Walls = kind == OpeningSpec.Glass && o.DepthM > 0 ? DuctIndex() : pane });
+            }
+            if (jobs.Count > OpenPlane.Core.Skin.SkinOpenings.MaxInAll)
+            {
+                notes.Add(new BuilderNote { Level = "warning", Message = $"The plane has {jobs.Count} windows and holes; only the first {OpenPlane.Core.Skin.SkinOpenings.MaxInAll} are used." });
+                jobs.RemoveRange(OpenPlane.Core.Skin.SkinOpenings.MaxInAll, jobs.Count - OpenPlane.Core.Skin.SkinOpenings.MaxInAll);
+            }
+            OpenPlane.Core.Skin.SkinOpenings.Cut(meshes, jobs, GlassIndex);
+            foreach (var o in openings)
+            {
+                var mine = jobs.Where(j => j.Id == o.Id).ToList(); int missed = mine.Count(j => !j.Done);
+                if (missed == 0) continue;
+                notes.Add(new BuilderNote { Level = "warning", ItemId = o.Id, Message = missed == mine.Count
+                    ? $"\"{o.Name}\" isn't on a body, so it was left out. Place it again on the plane's body (wings can't have windows)."
+                    : $"\"{o.Name}\": {missed} of {mine.Count} aren't on a body, so they were left out. Use fewer in the row, or put them closer together." });
+            }
+        }
+
+        /// <summary>A window's pane as it looks from outside: dark and shiny.</summary>
+        private static int DarkGlassIndex()
+        {
+            var list = _paletteList!;
+            int at = list.FindIndex(m => m.Id == "window-pane" && m.Kind == MaterialDef.Paint);
+            if (at >= 0) return at;
+            list.Add(new MaterialDef { Id = "window-pane", Name = "Window pane", Color = new[] { 0.035, 0.045, 0.055, 1 }, Metallic = 0.35, Smoothness = 0.92, Skin = OpenPlane.Core.Skin.SkinTexture.Smooth });
+            return list.Count - 1;
+        }
+
+        /// <summary>A jump jet's nozzles, balanced around the plane's own balance point.</summary>
+        private static void AddHoverNozzles(AircraftDesign d, List<MeshData> meshes)
+        {
+            if (!Physics.HoverJets.Any(d)) return;
+            var nozzles = Physics.HoverJets.Layout(d, meshes, Physics.FlightModel.Analyze(d, meshes).CenterOfMass);
+            if (nozzles.Count == 0) return;
+            int metal = -1;
+            if (_paletteList!.Count > 0)
+            {
+                metal = _paletteList.FindIndex(m => m.Kind == MaterialDef.Paint && m.Id == "nozzle-metal");
+                if (metal < 0) { metal = _paletteList.Count; _paletteList.Add(new MaterialDef { Id = "nozzle-metal", Name = "Nozzle metal", Color = new[] { 0.36, 0.34, 0.32, 1 }, Metallic = 0.85, Smoothness = 0.45 }); }
+            }
+            foreach (var n in nozzles) { n.MeshIndex = meshes.Count; meshes.Add(Physics.HoverJets.Mesh(n, metal)); }
+            d.HoverNozzles = nozzles;
         }
 
         // ---------------------------------------------------------------- fuselages
@@ -243,6 +353,8 @@ namespace OpenPlane.Core.Builder
                     return;
                 }
                 var src = sourceMeshes[f.MeshIndex];
+                if (src.Uvs == null && PaintUnwrap.IsArea(f.PaintArea?.Right))
+                    src = PaintUnwrap.Split(src, PaintUnwrap.Box(PaintUnwrap.Points(src), src.Triangles, null, f.PaintArea!.Right!, t => !TakesPaint(src, t)));
                 if (!Fits(f.Id, f.Name, src.Triangles.Length / 3 * (f.Mirror ? 2 : 1), ref budget, notes)) return;
                 double scale = f.Scale > 0 ? f.Scale : 1;
                 bool turned = FuselageLoft.IsTurned(f.RotationDeg);
@@ -256,7 +368,7 @@ namespace OpenPlane.Core.Builder
                 if (!string.IsNullOrEmpty(f.Id)) indexByItem[f.Id] = meshes.Count;
                 AddBody(f, mesh, frontal, d, meshes);
                 if (f.Mirror && !FuselageLoft.IsSelfMirrored(mesh))
-                    AddBody(f, FuselageLoft.MirrorX(mesh, f.Name + " (left)"), frontal, d, meshes);
+                    AddBody(f, Twin(mesh, f.Name, f.PaintArea), frontal, d, meshes);
                 return;
             }
 
@@ -267,7 +379,13 @@ namespace OpenPlane.Core.Builder
             }
             if (!Fits(f.Id, f.Name, EstimateLoftTriangles(f) * (f.Mirror ? 2 : 1), ref budget, notes)) return;
             var loft = FuselageLoft.Build(f);
+            var slots = loft.TriangleMaterials;
             ApplyLook(loft, f.MaterialId, f.Interior, keepOwn: false);
+            if (slots.Contains(1) && _paletteList!.Count > 0)
+            {
+                loft.TriangleMaterials = slots;
+                loft.Materials = new[] { loft.Materials != null ? loft.Materials[0] : -1, DuctIndex() };
+            }
             if (!string.IsNullOrEmpty(f.Id)) indexByItem[f.Id] = meshes.Count;
             var body = FuselageLoft.Measure(f, loft, meshes.Count);
             body.SourcePartId = f.SourcePartId;
@@ -275,12 +393,20 @@ namespace OpenPlane.Core.Builder
             d.Fuselages.Add(body);
             if (f.Mirror && LoftNeedsTwin(f, loft))
             {
-                var twin = FuselageLoft.MirrorX(loft, f.Name + " (left)");
+                var twin = Twin(loft, f.Name, f.PaintArea);
                 var tb = FuselageLoft.MeasureMesh(twin, meshes.Count);
-                tb.Name = twin.Name; tb.FrontalArea = body.FrontalArea; tb.SkinThickness = f.SkinThickness;
+                tb.Name = twin.Name; tb.FrontalArea = body.FrontalArea; tb.WettedArea = body.WettedArea; tb.SkinThickness = f.SkinThickness;
                 meshes.Add(twin);
                 d.Fuselages.Add(tb);
             }
+        }
+
+        /// <summary>A body's copy on the left, with paint of its own when the builder gave it a place.</summary>
+        private static MeshData Twin(MeshData mesh, string name, PaintArea? area)
+        {
+            var twin = FuselageLoft.MirrorX(mesh, name + " (left)");
+            PaintUnwrap.Move(twin, area?.Right, area?.Left);
+            return twin;
         }
 
         /// <summary>
@@ -304,7 +430,7 @@ namespace OpenPlane.Core.Builder
             long n = FuselageLoft.ClampSides(f.Sides);
             long smooth = System.Math.Max(0, System.Math.Min(FuselageLoft.MaxSmooth, f.Smooth));
             long rings = (long)(f.Rings.Count - 1) * (1L << (int)smooth) + 1;
-            return rings * 2 * n + 2 * n;
+            return rings * 2 * n * (f.OpenNose > 0 || f.OpenTail > 0 ? 3 : 1) + 2 * n;
         }
 
         /// <summary>Takes <paramref name="triangles"/> from the plane's budget, or leaves the part out with a note.</summary>
@@ -338,6 +464,14 @@ namespace OpenPlane.Core.Builder
                 table[s] = isPaint ? chosen.Value : current;
             }
             mesh.Materials = table;
+        }
+
+        /// <summary>Whether a fixed body's triangle can be painted: not its glass or lights.</summary>
+        private static bool TakesPaint(MeshData m, int triangle)
+        {
+            int slot = triangle < m.TriangleMaterials.Length ? m.TriangleMaterials[triangle] : 0;
+            int at = m.Materials != null && slot < m.Materials.Length ? m.Materials[slot] : slot == 0 ? -1 : GlassIndex();
+            return at < 0 || at >= _paletteList!.Count || _paletteList[at].Kind == MaterialDef.Paint;
         }
 
         private static void AddBody(FuselageSpec f, MeshData mesh, double frontal, AircraftDesign d, List<MeshData> meshes)
@@ -385,12 +519,37 @@ namespace OpenPlane.Core.Builder
                 notes.Add(new BuilderNote { Level = "warning", ItemId = s.Id, Message = $"\"{s.Name}\" has no faces, so it was left out." });
                 return;
             }
-            if (open > 0)
+            bool glass = s.Material == ShapeSpec.Glass || (Mat(s.MaterialId) is int gi && _paletteList != null && gi < _paletteList.Count && _paletteList[gi].Kind == MaterialDef.Glass);
+            if (open > 0 && !glass)   // (glass is a thin shell on purpose)
                 notes.Add(new BuilderNote { Level = "note", ItemId = s.Id, Message = $"\"{s.Name}\" has a hole in it. It still counts as body, but closing it gives better drag and weight estimates." });
             if (!string.IsNullOrEmpty(s.Id)) indexByItem[s.Id] = meshes.Count;
+            mesh.Motion = MotionDef.Of(s.Motion);
             AddShapeBody(s, mesh, d, meshes);
             if (s.Mirror && !FuselageLoft.IsSelfMirrored(mesh))
-                AddShapeBody(s, FuselageLoft.MirrorX(mesh, s.Name + " (left)"), d, meshes);
+            {
+                var twin = Twin(mesh, s.Name, s.PaintArea);
+                twin.Motion = mesh.Motion?.Mirrored();
+                AddShapeBody(s, twin, d, meshes);
+            }
+        }
+
+        /// <summary>Moving pieces that hang on another: the right one on the right one, its left copy on that one's left copy.</summary>
+        private static void AttachMoving(PlaneSpec spec, List<MeshData> meshes, Dictionary<string, int> indexByItem)
+        {
+            var next = indexByItem.Values.Concat(new[] { meshes.Count }).OrderBy(i => i).ToList();
+            foreach (var id in spec.Fuselages.Select(f => f?.Id).Concat((spec.Shapes ?? new List<ShapeSpec>()).Select(s => s?.Id)))
+            {
+                if (id == null || !indexByItem.TryGetValue(id, out int at) || meshes[at].Motion?.AttachedTo is not string on) continue;
+                int End(int start) => next.First(i => i > start);
+                if (!indexByItem.TryGetValue(on, out int parent) || on == id) parent = -1;
+                else if (meshes[parent].Motion == null) parent = -1;
+                for (int i = at; i < End(at); i++)
+                {
+                    meshes[i].Motion!.AttachedTo = null;
+                    meshes[i].Motion!.ParentMesh = parent < 0 ? (int?)null : System.Math.Min(parent + (i - at), End(parent) - 1);
+                }
+            }
+            MotionDef.CheckParents(meshes);
         }
 
         private static void AddShapeBody(ShapeSpec s, MeshData mesh, AircraftDesign d, List<MeshData> meshes)
@@ -444,6 +603,22 @@ namespace OpenPlane.Core.Builder
                 sw.Mode = sw.Mode == SwingDef.Manual ? SwingDef.Manual : SwingDef.Auto;
                 foreach (var p in right) p.Swing = sw.Clone();
             }
+            else if (w.Fold != null && w.Kind == WingSpec.WingKind && !w.Vertical && right[0].Inputs.Count == 0)
+            {
+                var (inner, outer) = WingFold.Split(right[0], w.Fold.At, w.Fold.AngleDeg);
+                right = new List<WingPanel> { inner, outer };
+            }
+            // A tilting wing, or its outer part (TiltRotors.Place gives it the propellers' pivot).
+            else if (w.TiltFrom is double from && w.Kind == WingSpec.WingKind && !w.Vertical && right[0].Inputs.Count == 0)
+            {
+                if (from >= 0.05)
+                {
+                    var (inner, outer) = WingFold.Split(right[0], from, 90);
+                    outer.FoldDeg = null;
+                    right = new List<WingPanel> { inner, outer };
+                }
+                right[right.Count - 1].TiltPivot = new double[3];
+            }
             var result = new List<WingPanel>();
             double tol = w.Kind == WingSpec.PanelsKind ? FixedShapeTolerance : CentreTolerance;
             bool twin = w.Mirror && right.SelectMany(Corners).Any(p => System.Math.Abs(p.X) > tol);
@@ -453,7 +628,16 @@ namespace OpenPlane.Core.Builder
                 result.Add(p);
             }
             if (twin)
-                foreach (var p in right) result.Add(MirrorPanel(p, w.Kind == WingSpec.WingKind ? w.Name + " (left)" : p.Name + " (left)"));
+                foreach (var p in right)
+                {
+                    var left = MirrorPanel(p, w.Kind == WingSpec.WingKind ? w.Name + " (left)" : p.Name + " (left)");
+                    if (w.Kind == WingSpec.WingKind)
+                    {
+                        PaintUnwrap.Move(left.Paint, w.PaintArea?.Right, w.PaintArea?.Left);
+                        foreach (var s in left.Surfaces) PaintUnwrap.Move(s.Paint, w.PaintArea?.Right, w.PaintArea?.Left);
+                    }
+                    result.Add(left);
+                }
             return result;
         }
 
@@ -543,6 +727,7 @@ namespace OpenPlane.Core.Builder
                 notes.Add(new BuilderNote { Level = "note", ItemId = w.Id, Message = $"The leading-edge strips on \"{w.Name}\" were made narrower so the surfaces leave a tenth of the chord fixed." });
             }
             double fp = 1 - cmax;
+            var area = PaintUnwrap.IsArea(w.PaintArea?.Right) ? w.PaintArea!.Right : null;
             var panel = new WingPanel
             {
                 Name = w.Name,
@@ -550,7 +735,8 @@ namespace OpenPlane.Core.Builder
                 TipLeading = (lmax > 0 ? P(1, lmax) : tl).ToArray(), TipTrailing = P(1, fp).ToArray(),
                 Up = up.ToArray(),
                 TipTwistDeg = w.TwistDeg,
-                ThicknessRatio = Clamp(w.ThicknessRatio, 0.02, 0.3),
+                ThicknessRatio = Clamp(w.ThicknessRatio, 0.02, 0.3), Section = WingSection.Of(w.Section),
+                Paint = area == null ? null : PaintUnwrap.Wing(area, 0, 1, lmax, fp),
             };
             double midX = (rl.X + tl.X) / 2;
 
@@ -559,6 +745,7 @@ namespace OpenPlane.Core.Builder
                 Role = "fixed", Edge = edge,
                 RootLeading = P(s0, f0).ToArray(), RootTrailing = P(s0, f1).ToArray(),
                 TipLeading = P(s1, f0).ToArray(), TipTrailing = P(s1, f1).ToArray(),
+                Paint = area == null ? null : PaintUnwrap.Wing(area, s0, s1, f0, f1),
             };
 
             double covered = 0;
@@ -675,6 +862,14 @@ namespace OpenPlane.Core.Builder
             s.ServoDegPerSec = type == "flap" || type == "slat" ? 20 : type == "airbrake" ? 45 : 90;
         }
 
+        private static SwingDef? SwingAt(SwingDef? s, System.Func<double[], double[]> move)
+        {
+            if (s == null) return null;
+            var c = s.Clone();
+            c.Pivot = move(c.Pivot);
+            return c;
+        }
+
         private static List<WingPanel> TransformPanels(WingSpec w)
         {
             var pts = w.Panels.SelectMany(Corners).ToList();
@@ -687,16 +882,17 @@ namespace OpenPlane.Core.Builder
                 Name = p.Name, SourcePartId = p.SourcePartId,
                 RootLeading = T(p.RootLeading), RootTrailing = T(p.RootTrailing), TipLeading = T(p.TipLeading), TipTrailing = T(p.TipTrailing),
                 Up = Copy(p.Up), RootTwistDeg = p.RootTwistDeg, TipTwistDeg = p.TipTwistDeg,
-                ThicknessRaw = p.ThicknessRaw, ThicknessRatio = p.ThicknessRatio, FuelTank = p.FuelTank, Material = p.Material,
+                ThicknessRaw = p.ThicknessRaw, ThicknessRatio = p.ThicknessRatio, Section = WingSection.Of(w.Section) ?? WingSection.Copy(p.Section), FuelTank = p.FuelTank, Material = p.Material, Paint = PaintPatch.Copy(p.Paint),
                 Inputs = (p.Inputs ?? new List<InputLink>()).Select(i => new InputLink { Axis = i.Axis, Gain = i.Gain }).ToList(),
                 MinDeg = p.MinDeg, MaxDeg = p.MaxDeg, ServoDegPerSec = p.ServoDegPerSec,
                 Surfaces = p.Surfaces.Select(s => new SurfaceDef
                 {
                     SourcePartId = s.SourcePartId, Role = s.Role, Edge = s.Edge,
                     RootLeading = T(s.RootLeading), RootTrailing = T(s.RootTrailing), TipLeading = T(s.TipLeading), TipTrailing = T(s.TipTrailing),
-                    MinDeg = s.MinDeg, MaxDeg = s.MaxDeg, ServoDegPerSec = s.ServoDegPerSec, Material = s.Material,
+                    MinDeg = s.MinDeg, MaxDeg = s.MaxDeg, ServoDegPerSec = s.ServoDegPerSec, Material = s.Material, Paint = PaintPatch.Copy(s.Paint),
                     Inputs = s.Inputs.Select(i => new InputLink { Axis = i.Axis, Gain = i.Gain }).ToList(),
                 }).ToList(),
+                FoldDeg = p.FoldDeg, TiltPivot = (double[]?)p.TiltPivot?.Clone(), Swing = SwingAt(p.Swing, T),
             }).ToList();
         }
 
@@ -709,16 +905,16 @@ namespace OpenPlane.Core.Builder
                 RootLeading = MirrorPoint(p.RootLeading), RootTrailing = MirrorPoint(p.RootTrailing),
                 TipLeading = MirrorPoint(p.TipLeading), TipTrailing = MirrorPoint(p.TipTrailing),
                 Up = MirrorPoint(p.Up), RootTwistDeg = p.RootTwistDeg, TipTwistDeg = p.TipTwistDeg,
-                ThicknessRaw = p.ThicknessRaw, ThicknessRatio = p.ThicknessRatio, FuelTank = p.FuelTank, Material = p.Material,
+                ThicknessRaw = p.ThicknessRaw, ThicknessRatio = p.ThicknessRatio, Section = WingSection.Copy(p.Section), FuelTank = p.FuelTank, Material = p.Material, Paint = PaintPatch.Copy(p.Paint),
                 Inputs = (p.Inputs ?? new List<InputLink>()).Select(i => new InputLink { Axis = i.Axis, Gain = MirrorsGain(i.Axis) ? -i.Gain : i.Gain }).ToList(),
-                MinDeg = p.MinDeg, MaxDeg = p.MaxDeg, ServoDegPerSec = p.ServoDegPerSec,
+                MinDeg = p.MinDeg, MaxDeg = p.MaxDeg, ServoDegPerSec = p.ServoDegPerSec, FoldDeg = p.FoldDeg, TiltPivot = p.TiltPivot == null ? null : MirrorPoint(p.TiltPivot),
                 Swing = p.Swing == null ? null : new SwingDef { Pivot = MirrorPoint(p.Swing.Pivot), SweptDeg = p.Swing.SweptDeg, Mode = p.Swing.Mode, ForwardMach = p.Swing.ForwardMach, SweptMach = p.Swing.SweptMach },
                 Surfaces = p.Surfaces.Select(s => new SurfaceDef
                 {
                     SourcePartId = s.SourcePartId, Role = s.Role, Edge = s.Edge,
                     RootLeading = MirrorPoint(s.RootLeading), RootTrailing = MirrorPoint(s.RootTrailing),
                     TipLeading = MirrorPoint(s.TipLeading), TipTrailing = MirrorPoint(s.TipTrailing),
-                    MinDeg = s.MinDeg, MaxDeg = s.MaxDeg, ServoDegPerSec = s.ServoDegPerSec, Material = s.Material,
+                    MinDeg = s.MinDeg, MaxDeg = s.MaxDeg, ServoDegPerSec = s.ServoDegPerSec, Material = s.Material, Paint = PaintPatch.Copy(s.Paint),
                     Inputs = s.Inputs.Select(i => new InputLink { Axis = i.Axis, Gain = MirrorsGain(i.Axis) ? -i.Gain : i.Gain }).ToList(),
                 }).ToList(),
             };
@@ -733,13 +929,14 @@ namespace OpenPlane.Core.Builder
         public static bool IsProp(EngineSpec e)
             => e.Variant != null ? e.Variant == "piston" || e.Variant == "turboprop" || e.Variant == "electric" : e.Type == EngineSpec.Prop;
 
-        /// <summary>The design's engine type: the variant's (ramjets become turbojets), else the converted type, else from Type.</summary>
+        /// <summary>The design's engine type: the variant's, else the converted type, else from Type.</summary>
         public static string DesignEngineType(EngineSpec e)
         {
             switch (e.Variant)
             {
                 case "turbofan": return "turbofan";
-                case "turbojet": case "ramjet": return "turbojet";
+                case "turbojet": return "turbojet";
+                case "ramjet": return Physics.EngineCurves.Ramjet;
                 case "piston": return "piston-prop";
                 case "turboprop": return "turboprop";
                 case "electric": return "electric-prop";
@@ -790,6 +987,9 @@ namespace OpenPlane.Core.Builder
             return 0.1697 * System.Math.PI * r * r * System.Math.Pow(System.Math.Max(0, turbineTempK - 300), 1.766);
         }
 
+        /// <summary>The engine a spec stands for, at the origin.</summary>
+        public static EngineDef EngineOf(EngineSpec e) => MakeEngine(e, new double[3]);
+
         private static EngineDef MakeEngine(EngineSpec e, double[] pos)
         {
             bool prop = IsProp(e);
@@ -809,6 +1009,8 @@ namespace OpenPlane.Core.Builder
                 def.MaxThrustN = 0;
                 return def;
             }
+            if (e.Hover == true) def.Hover = true;
+            if (!prop) { def.VectoringDeg = e.VectoringDeg; def.VectoringYaw = e.VectoringDeg > 0 && e.VectoringYaw == true ? true : (bool?)null; }
             if (prop)
             {
                 def.PowerKw = System.Math.Max(0, e.PowerKw);
@@ -820,13 +1022,13 @@ namespace OpenPlane.Core.Builder
                 def.DiameterM = System.Math.Max(0, e.DiameterM);
                 double dry = JetThrustN(e.DiameterM, e.TurbineTempK);
                 def.MaxThrustN = System.Math.Round(dry);
-                def.AfterburnerThrustN = e.Afterburner ? System.Math.Round(dry * 1.55) : 0;
+                def.AfterburnerThrustN = def.Type != Physics.EngineCurves.Ramjet && e.Afterburner ? System.Math.Round(dry * 1.55) : 0;
             }
             else
             {
                 def.DiameterM = System.Math.Max(0, e.DiameterM);
                 def.MaxThrustN = System.Math.Max(0, e.ThrustKn) * 1000;
-                def.AfterburnerThrustN = e.AfterburnerKn > e.ThrustKn ? e.AfterburnerKn * 1000 : 0;
+                def.AfterburnerThrustN = def.Type != Physics.EngineCurves.Ramjet && e.AfterburnerKn > e.ThrustKn ? e.AfterburnerKn * 1000 : 0;
             }
             return def;
         }

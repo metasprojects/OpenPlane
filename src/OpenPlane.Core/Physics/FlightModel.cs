@@ -46,6 +46,9 @@ namespace OpenPlane.Core.Physics
         /// See <see cref="GameEstimates.MinPitchReach"/>.
         /// </summary>
         public double PitchReach { get; set; } = double.PositiveInfinity;
+        /// <summary>The same with a usual load of weapons on its stations, and how far that moves the balance point (m, forward positive).</summary>
+        public double LoadedPitchReach { get; set; }
+        public double WeaponsMoveBalanceM { get; set; }
         /// <summary>Runway needed to take off, in metres (<see cref="GameEstimates.RunwayNeededM"/>).</summary>
         public double RunwayNeededM { get; set; }
         public string Stability { get; set; } = "";
@@ -55,13 +58,33 @@ namespace OpenPlane.Core.Physics
         public double WingLoadingKgM2 { get; set; }
         public double ThrustToWeight { get; set; }
         public double StallSpeedMs { get; set; }
+        /// <summary>The most it lifts straight up on its swivelling nozzles or tilting propellers (kg, with some control left); 0 when it can't hover.</summary>
+        public double HoverLiftKg { get; set; }
+        /// <summary>Planes with nothing but ramjets: the booster that pushes them off the runway and up to speed (N).</summary>
+        public double BoosterN { get; set; }
+        /// <summary>The most lift its wings give, flaps up (a lift coefficient): 1.3 for plain sections, more with camber, less with sharp noses.</summary>
+        public double MostLift { get; set; } = 1.3;
         public double StallSpeedKnots => StallSpeedMs * 1.94384;
         /// <summary>Skin in the air (body plus both sides of every wing), the base of the drag estimate.</summary>
         public double WettedAreaM2 { get; set; }
         /// <summary>Top speed, climb, ceiling and turns (estimated by the Performance class).</summary>
         public PerformanceEstimate? Performance { get; set; }
+        /// <summary>The area rule: the plane's area along its length and the shock drag that makes; null for helicopters and bodiless planes.</summary>
+        public AreaRule? Area { get; set; }
+        /// <summary>The plane's own missiles and bombs: weight, speed, reach and price; null when it has none.</summary>
+        public List<MunitionReport>? Munitions { get; set; }
         /// <summary>For a helicopter: hover power, hover ceiling, top speed and its rotors' numbers (instead of Performance).</summary>
         public HoverEstimate? Hover { get; set; }
+        /// <summary>A jump jet's nozzles, for the builder's picture.</summary>
+        public List<HoverNozzleDef>? HoverNozzles { get; set; }
+        /// <summary>Where its tilting propellers turn (<see cref="EngineDef.TiltPivot"/>); null when none do.</summary>
+        public List<double[]>? TiltPivots { get; set; }
+        /// <summary>The open cockpit cut into the body and its tub; null when the skin is whole.</summary>
+        public OpenPlane.Core.Skin.CockpitOpening? CockpitOpening { get; set; }
+        /// <summary>Where the stock plane's cockpit it brings over comes to be; null without one.</summary>
+        public OpenPlane.Core.Skin.StockCockpitShape? StockCockpit { get; set; }
+        /// <summary>What the pilot sees from the seat; null without a cockpit of its own.</summary>
+        public CockpitSight? Sight { get; set; }
         public List<MassItem> MassBreakdown { get; set; } = new List<MassItem>();
         /// <summary>
         /// How each wing panel lifts in this model (by index into <see cref="AircraftDesign.Wings"/>): its whole wing's aspect
@@ -162,7 +185,7 @@ namespace OpenPlane.Core.Physics
 
             // ---- lifting surfaces
             var lifters = new List<Lifter>();
-            foreach (var w in d.Wings)
+            Lifter? Lift(WingPanel w)
             {
                 var quads = new List<(double[] rl, double[] rt, double[] tt, double[] tl)> { (w.RootLeading, w.RootTrailing, w.TipTrailing, w.TipLeading) };
                 quads.AddRange(w.Surfaces.Select(s => (s.RootLeading, s.RootTrailing, s.TipTrailing, s.TipLeading)));
@@ -173,7 +196,7 @@ namespace OpenPlane.Core.Physics
                     var c = (Vec3.FromArray(q.rl) + Vec3.FromArray(q.rt) + Vec3.FromArray(q.tt) + Vec3.FromArray(q.tl)) / 4;
                     area += a; weighted += c * a;
                 }
-                if (area < 1e-6) continue;
+                if (area < 1e-6) return null;
                 var centroid = weighted / area;
                 var rootMid = Vec3.Lerp(Vec3.FromArray(w.RootLeading), Vec3.FromArray(w.RootTrailing), 0.5);
                 var tipMid = Vec3.Lerp(Vec3.FromArray(w.TipLeading), Vec3.FromArray(w.TipTrailing), 0.5);
@@ -182,7 +205,7 @@ namespace OpenPlane.Core.Physics
                 // Each panel usually has a mirrored twin, so its aspect ratio is that of the pair.
                 double ar = (2 * spanLen) * (2 * spanLen) / (2 * area);
                 double upY = Vec3.FromArray(w.Up).Normalized.Y;
-                lifters.Add(new Lifter
+                return new Lifter
                 {
                     Panel = w,
                     Area = area,
@@ -193,7 +216,18 @@ namespace OpenPlane.Core.Physics
                     MeanChord = meanChord,
                     Horizontal = DesignStats.IsHorizontal(w),
                     PitchShare = upY * upY,
-                });
+                };
+            }
+            foreach (var w in d.Wings) if (Lift(w) is Lifter l) lifters.Add(l);
+            // The two lengths of a folding wing lift and weigh where the wing does in one piece.
+            foreach (var (i, o, whole) in WingFold.Cuts(d.Wings))
+            {
+                var (a, b, all) = (lifters.Find(l => l.Panel == d.Wings[i]), lifters.Find(l => l.Panel == d.Wings[o]), Lift(whole));
+                if (a == null || b == null || all == null) continue;
+                double area = a.Area + b.Area;
+                var middle = all.Centroid - (a.Centroid * a.Area + b.Centroid * b.Area) / area;
+                var lift = all.AeroCenter - (a.AeroCenter * a.Area + b.AeroCenter * b.Area) / area;
+                a.Centroid += middle; b.Centroid += middle; a.AeroCenter += lift; b.AeroCenter += lift;
             }
             // Flyout builders cut wings into many panels; each panel's lift slope comes from its whole wing's aspect ratio.
             var groupOf = GroupPanels(lifters);
@@ -214,6 +248,7 @@ namespace OpenPlane.Core.Physics
             // The main wing: the largest group of joined horizontal panels.
             var mainGroup = horizontal.GroupBy(l => l.Group).OrderByDescending(g => g.Sum(l => l.Area)).FirstOrDefault()?.ToList() ?? new List<Lifter>();
             r.WingAreaM2 = horizontal.Sum(l => l.Area);
+            if (r.WingAreaM2 > 0) r.MostLift = System.Math.Round(1.3 + horizontal.Sum(l => l.Area * (l.Panel.Section?.MoreLift() ?? 0)) / r.WingAreaM2, 3);
 
             // ---- mass estimate
             var items = new List<MassItem>();
@@ -227,6 +262,7 @@ namespace OpenPlane.Core.Physics
             }
             if (finArea > 0) items.Add(Item("Fins", 26 * finArea, Centroid(lifters.Where(l => !l.Horizontal).ToList())));
 
+            bool heli = d.IsHelicopter();
             double fuselageKg = 0; var fuselageCenter = cockpit;
             if (meshes.Count > 0 && d.Fuselages.Count > 0)
             {
@@ -236,6 +272,7 @@ namespace OpenPlane.Core.Physics
                 if (wetted > 0)
                 {
                     fuselageCenter = c / wetted;
+                    if (heli) fuselageCenter = CabinCentre(meshes) ?? fuselageCenter;
                     // Cap overlapping and internal pieces: no more than twice a simple tube of the plane's length and largest section.
                     double frontal = d.Fuselages.Where(f => f.MeshIndex < 0 || f.MeshIndex >= meshes.Count || meshes[f.MeshIndex].Role != MeshData.Interior).Select(f => f.FrontalArea).DefaultIfEmpty(0).Max();
                     double diameter = System.Math.Sqrt(4 * System.Math.Max(frontal, 0.05) / System.Math.PI);
@@ -254,6 +291,7 @@ namespace OpenPlane.Core.Physics
                 double kg = Helicopter.IsShaft(e) ? 0.15 * (e.PowerKw ?? 0)
                     : e.Type == "piston-prop" || e.Type == "electric-prop" || e.Type == "turboprop"
                     ? (e.Type == "turboprop" ? 0.3 : e.Type == "electric-prop" ? 0.5 : 0.9) * (e.PowerKw ?? e.MaxThrustN / 25) + 30 * (e.PropDiameterM ?? 2)
+                    : e.Type == EngineCurves.Ramjet ? 0.006 * e.MaxThrustN      // a tube without a turbine
                     : e.Type == "turbojet"
                         ? System.Math.Max(0.018 * System.Math.Max(e.MaxThrustN, e.AfterburnerThrustN / 1.55), 1300 * System.Math.Pow(e.DiameterM, 2))
                         : 0.018 * System.Math.Max(e.MaxThrustN, e.AfterburnerThrustN / 1.55);   // fans: light for their size
@@ -262,7 +300,6 @@ namespace OpenPlane.Core.Physics
             }
 
             // Helicopters: rotor blades and hubs where each rotor is, and the main gearbox under the main rotor.
-            bool heli = d.IsHelicopter();
             if (heli)
             {
                 foreach (var rotor in d.Rotors)
@@ -273,7 +310,7 @@ namespace OpenPlane.Core.Physics
 
             // Guns and their ammunition (a 30 mm cannon with its rounds is about 110 kg).
             foreach (var gun in d.Guns)
-                if (gun.CaliberMm > 0) items.Add(Item($"Gun ({gun.CaliberMm:0.#} mm)", (2.0 * gun.CaliberMm + 50) * System.Math.Max(1, gun.Barrels > 2 ? 2 : 1), Vec3.FromArray(gun.Position)));
+                if (gun.CaliberMm > 0 && !Turrets.Is(gun)) items.Add(Item($"Gun ({gun.CaliberMm:0.#} mm)", (2.0 * gun.CaliberMm + 50) * System.Math.Max(1, gun.Barrels > 2 ? 2 : 1), Vec3.FromArray(gun.Position)));
 
             double structure = items.Sum(i => i.Kg);
             items.Add(Item("Cockpit and systems", 250 + 0.04 * structure, d.Cockpit != null ? cockpit : fuselageCenter));
@@ -284,22 +321,51 @@ namespace OpenPlane.Core.Physics
             }
 
             // Real airframes get heavier faster than their size: the simple area estimate times (size / 324 m²)^0.6, where size is
-            // the body skin plus both sides of every wing. Fitted to the Me 262, He 162 and the stock KR-67 and AB-4 (within ~10 %).
+            // the body skin plus both sides of every wing.
             double size = fuselageKg / 18 + 2 * (r.WingAreaM2 + finArea);
             double sizeFactor = size > 0 ? System.Math.Min(2.0, System.Math.Max(0.5, System.Math.Pow(size / 324, 0.6))) : 1;
             foreach (var i in items)
                 if (!i.Name.StartsWith("Engine", StringComparison.Ordinal) && !i.Name.StartsWith("Gun", StringComparison.Ordinal)
                     && !i.Name.StartsWith("Rotor", StringComparison.Ordinal) && i.Name != "Transmission") i.Kg = System.Math.Round(i.Kg * sizeFactor, 1);
 
-            double estimatedEmpty = items.Sum(i => i.Kg);
-            double empty = d.Mass.EmptyKg > 0 ? d.Mass.EmptyKg : estimatedEmpty;
+            // A stronger engine needs a stronger airframe, bigger pumps, tanks and cooling, and flies with more systems: 3 kg for
+            // every 100 N of jet thrust (afterburner included), 0.9 kg per kW of propeller power. With it the Me 262, the stock KR-67
+            // and AB-4 land within 5 % of their real empty weight and the He 162 and Ta 183 within 20 %; a fighter the size of a
+            // Gripen no longer weighs less than half of one. It sits at the balance point of the rest, so it moves no balance.
+            double power = d.Engines.Where(e => !Helicopter.IsShaft(e) && e.Type != EngineCurves.Ramjet)
+                .Sum(e => e.Type.EndsWith("prop", StringComparison.Ordinal) ? 0.9 * (e.PowerKw ?? e.MaxThrustN / 25) : 0.03 * System.Math.Max(e.MaxThrustN, e.AfterburnerThrustN));
+            double soFar = items.Sum(i => i.Kg);
+            if (power > 0 && soFar > 0)
+                items.Add(Item("Strength and systems for the engines' power", power,
+                    items.Aggregate(Vec3.Zero, (sum, i) => sum + Vec3.FromArray(i.Position) * i.Kg) / soFar));
+
+            // Stealth fittings and armour come on top of a typed-in empty weight: they are never free.
+            int bare = items.Count;
+            if (d.Stealth != null && d.Stealth.Any())
+            {
+                double coating = StealthDef.CoatingKgPerM2(d.Stealth.Coating) * (fuselageKg / 18 + 2.04 * (r.WingAreaM2 + finArea));
+                double engines = items.Where(i => i.Name.StartsWith("Engine", StringComparison.Ordinal)).Sum(i => i.Kg);
+                items.Add(Item("Stealth coating and fittings", coating + engines * d.Stealth.FittingsShare(), fuselageCenter));
+            }
+            if (d.Protection != null && d.Protection.Any())
+            {
+                double plate = ProtectionDef.ArmorKg(d.Protection.Armor, items.Sum(i => i.Kg));
+                if (plate > 0) items.Add(Item("Armour", plate, fuselageCenter));
+                if (d.Protection.SelfSealing == true) items.Add(Item("Self-sealing tanks", 0.05 * (d.Mass.FuelKg > 0 ? d.Mass.FuelKg : 0.3 * items.Sum(i => i.Kg)), fuselageCenter));
+            }
+
+            double extras = items.Skip(bare).Sum(i => i.Kg), estimatedEmpty = items.Take(bare).Sum(i => i.Kg);
+            double empty = (d.Mass.EmptyKg > 0 ? d.Mass.EmptyKg : estimatedEmpty) + extras;
             if (d.Mass.EmptyKg > 0 && estimatedEmpty > 0)
-                foreach (var i in items) i.Kg *= empty / estimatedEmpty;
+                foreach (var i in items.Take(bare)) i.Kg *= d.Mass.EmptyKg / estimatedEmpty;
 
             bool props = d.Engines.Count > 0 && d.Engines.All(e => e.Type.EndsWith("prop", StringComparison.Ordinal));
             double fuel = d.Mass.FuelKg > 0 ? d.Mass.FuelKg : empty * (heli ? 0.22 : props ? 0.18 : 0.35);
             var tankPanels = horizontal.Where(l => l.Panel.FuelTank).ToList();
-            var fuelAt = tankPanels.Count > 0 ? Centroid(tankPanels) : mainGroup.Count > 0 ? Centroid(mainGroup) : fuselageCenter;
+            // A helicopter's tanks sit under its mast, so it stays level as they empty (its largest "wing" is the tailplane).
+            var fuelAt = tankPanels.Count > 0 ? Centroid(tankPanels)
+                : heli ? new Vec3(0, fuselageCenter.Y, d.Rotors.Where(x => x.Role == RotorDef.Main).Average(x => x.Position[2]))
+                : mainGroup.Count > 0 ? Centroid(mainGroup) : fuselageCenter;
             items.Add(Item("Fuel", fuel, fuelAt));
 
             r.EmptyMassKg = System.Math.Round(empty);
@@ -311,6 +377,10 @@ namespace OpenPlane.Core.Physics
                 ? Vec3.FromArray(d.Mass.CenterOfMass)
                 : items.Aggregate(Vec3.Zero, (a, i) => a + Vec3.FromArray(i.Position) * i.Kg) / System.Math.Max(1e-9, items.Sum(i => i.Kg));
             r.CenterOfMass = com.ToArray();
+            r.HoverNozzles = d.HoverNozzles;
+            if (TiltRotors.Any(d)) r.TiltPivots = d.Engines.Where(e => e.TiltPivot != null).Select(e => e.TiltPivot!).ToList();
+            r.CockpitOpening = OpenPlane.Core.Skin.CockpitOpening.Plan(d, meshes);
+            r.StockCockpit = OpenPlane.Core.Skin.StockCockpitShape.Plan(d, meshes);
 
             // ---- pitch stability (neutral point)
             if (horizontal.Count > 0)
@@ -349,6 +419,14 @@ namespace OpenPlane.Core.Physics
                     }
                 }
                 r.PitchReach = stiffness > 1e-6 ? control / stiffness : double.PositiveInfinity;
+                // With its weapons on: a usual load is about a tenth of the plane's weight, shared by its stations.
+                if (d.Hardpoints.Count > 0 && stiffness > 1e-6 && r.GrossMassKg > 0)
+                {
+                    double load = 0.1 * r.GrossMassKg, at = d.Hardpoints.Average(h => h.Position[2]);
+                    r.WeaponsMoveBalanceM = (at - com.Z) * load / (r.GrossMassKg + load);
+                    double left = stiffness + r.WeaponsMoveBalanceM * lifters.Sum(l => l.PitchShare * l.Area);
+                    r.LoadedPitchReach = left > 1e-6 ? control / left : double.PositiveInfinity;
+                }
                 // The fuselage pushes the neutral point forward (Munk moment): dCm/da = Kf w^2 L / (S c), Kf ~ 0.3 per radian (conservative; tune against in-game flight).
                 if (d.Fuselages.Count > 0)
                 {
@@ -372,15 +450,25 @@ namespace OpenPlane.Core.Physics
                 });
 
             r.WingLoadingKgM2 = r.WingAreaM2 > 0 ? r.GrossMassKg / r.WingAreaM2 : 0;
-            double thrust = d.Engines.Sum(e => System.Math.Max(e.MaxThrustN, e.AfterburnerThrustN));
+            double thrust = d.Engines.Where(e => e.Type != EngineCurves.Ramjet).Sum(e => System.Math.Max(e.MaxThrustN, e.AfterburnerThrustN));
+            r.BoosterN = EngineCurves.BoosterN(d.Engines, r.GrossMassKg);
+            thrust += r.BoosterN;
             r.ThrustToWeight = r.GrossMassKg > 0 ? thrust / (r.GrossMassKg * Gravity) : 0;
-            r.StallSpeedMs = r.WingAreaM2 > 0 ? System.Math.Sqrt(2 * r.GrossMassKg * Gravity / (SeaLevelDensity * r.WingAreaM2 * 1.3)) : 0;
-            r.RunwayNeededM = System.Math.Round(GameEstimates.RunwayInGameM(d.Donor, r.StallSpeedMs, r.ThrustToWeight));
+            r.StallSpeedMs = r.WingAreaM2 > 0 ? System.Math.Sqrt(2 * r.GrossMassKg * Gravity / (SeaLevelDensity * r.WingAreaM2 * r.MostLift)) : 0;
+            r.HoverLiftKg = System.Math.Round(TiltRotors.Any(d) ? TiltRotors.LiftN(d) / (Gravity * TiltRotors.LiftMargin)
+                : HoverJets.Any(d) && d.HoverNozzles?.Count > 2 ? d.Engines.Where(HoverJets.Hovers).Sum(e => e.MaxThrustN) / (Gravity * HoverJets.LiftMargin) : 0);
+            r.RunwayNeededM = System.Math.Round(System.Math.Max(GameEstimates.StockTakeoffDistanceM(d.Donor), GameEstimates.OwnRunM(r)));
             // Skin in the air: the body (as capped for its weight) and both sides of every wing and fin.
             r.WettedAreaM2 = System.Math.Round(fuselageKg / 18 + 2.04 * lifters.Sum(l => l.Area), 1);
             if (heli)
             {
                 r.Hover = Helicopter.Estimate(d, r, fuselageKg / 18);
+                // Hanging from its rotor, it leans until the balance point is under the mast. One main rotor (or a coaxial pair) only.
+                var masts = d.Rotors.Where(x => x.Role == RotorDef.Main).ToList();
+                double off = com.Z - masts.Average(x => x.Position[2]);
+                if (masts.Max(x => x.Position[2]) - masts.Min(x => x.Position[2]) < 1 && System.Math.Abs(off) > Helicopter.MastReachM)
+                    r.Checks.Add(new FlightCheck { Level = CheckLevel.Warning, Message = $"Its balance point is {System.Math.Abs(off):0.0} m {(off > 0 ? "ahead of" : "behind")} the main rotor's mast, " +
+                        $"so it would hang nose {(off > 0 ? "down" : "up")}. In the game the rotor is moved over it; move the rotor (or the weight) in the builder to choose where it sits." });
                 r.Checks.AddRange(Helicopter.Checks(d, r.Hover));
                 r.Stability = "Helicopter";
                 r.RunwayNeededM = 0;
@@ -390,14 +478,28 @@ namespace OpenPlane.Core.Physics
             }
             else
             {
+                r.Area = AreaRule.Of(d, meshes);
                 r.Performance = Performance.Estimate(d, r, r.WettedAreaM2);
                 AddChecks(d, r, lifters, meshes);
             }
+            if (d.Munitions.Count > 0)
+            {
+                r.Munitions = d.Munitions.Select(Munitions.Of).ToList();
+                foreach (var m in r.Munitions) foreach (var tip in m.Tips) r.Checks.Add(new FlightCheck { Level = CheckLevel.Note, Message = $"\"{m.Name}\": {tip}" });
+            }
+            if (r.BoosterN > 0)
+                r.Checks.Add(new FlightCheck { Level = CheckLevel.Warning, Message = $"Ramjets give no thrust standing still and need about Mach 1 to work well. With nothing else to take off with, it gets a {r.BoosterN / 1000:0} kN booster until then; a turbojet or turbofan beside them does it properly." });
             foreach (var note in OpenPlane.Core.Builder.CockpitKits.Checks(d)) r.Checks.Add(new FlightCheck { Level = CheckLevel.Note, Message = note });
+            if (r.StockCockpit != null) r.Checks.AddRange(r.StockCockpit.Checks());
             if (CockpitView.Blocked(d, meshes))
                 r.Checks.Add(new FlightCheck { Level = CheckLevel.Warning, Message =
                     "From the pilot's eye the body's skin blocks the view ahead and above, so in the game the cockpit view would be the inside of the hull. " +
                     "Move the eye up (Cockpit, Pilot's eye), or make that part of the body glass." });
+            else
+            {
+                r.Sight = CockpitSight.Look(d, meshes, r.CockpitOpening, r.StockCockpit);
+                if (r.Sight != null) r.Checks.AddRange(r.Sight.Checks(d));
+            }
             return r;
         }
 
@@ -450,6 +552,10 @@ namespace OpenPlane.Core.Physics
                     Add(CheckLevel.Note, $"In the game OpenPlane adjusts its pitch balance a little so it can lift its nose on takeoff (pitch reach {r.PitchReach:0.0}; the game needs about {GameEstimates.MinPitchReach:0.0}). A bigger elevator, or the wing a little further forward, makes that unnecessary.");
             }
 
+            // Weapons behind the balance point take its steadiness away (the jump jet of the in-game tests tumbled because of it).
+            if (r.WingAreaM2 > 0 && r.WeaponsMoveBalanceM < -0.02 && r.LoadedPitchReach > GameEstimates.MaxPitchReach && r.LoadedPitchReach > r.PitchReach)
+                Add(CheckLevel.Note, $"Its weapons hang behind its balance point and move that point about {-100 * r.WeaponsMoveBalanceM:0} cm back, which leaves it touchy in pitch. In the game OpenPlane moves its lift back to make up for it. Weapon stations further forward make this unnecessary.");
+
             // Runway: where the game offers it.
             if (r.RunwayNeededM > 0)
             {
@@ -477,7 +583,37 @@ namespace OpenPlane.Core.Physics
             if (swing != null)
                 Add(CheckLevel.Note, $"Swing wings: they sweep from {SwingWing.LeadingEdgeSweepDeg(swing):0}° to {SwingWing.LeadingEdgeSweepDeg(SwingWing.Swept(swing, 1)):0}° " +
                     (swing.Swing!.Mode == SwingDef.Manual ? "when the pilot sweeps them" : $"between Mach {swing.Swing.ForwardMach:0.0#} and {swing.Swing.SweptMach:0.0#}") +
-                    ". These estimates are for the wings forward. In the game they stay forward for now; they sweep from the next update.");
+                    ". These estimates are for the wings forward. In the game they sweep on the plane's own airframe (Settings, Experimental).");
+            if (WingFold.FoldedWidth(d) is double folded)
+            {
+                double open = 2 * d.Wings.SelectMany(w => new[] { w.TipLeading, w.TipTrailing, w.RootLeading }).Max(q => System.Math.Abs(q[0]));
+                Add(CheckLevel.Note, $"Folding wings: {open:0.0} m wide, {folded:0.0} m with them folded. In the game they fold when it's parked with its engines off, on the plane's own airframe (Settings, Experimental).");
+            }
+            r.Checks.AddRange(HoverJets.Checks(d, r));
+            r.Checks.AddRange(TiltRotors.Checks(d, r));
+            if (TiltRotors.Any(d) && !string.IsNullOrEmpty(d.Donor) && d.Donor != Builder.DonorPicker.TiltKey)
+                Add(CheckLevel.Warning, "Tilting propellers need the game's tilt-wing underneath: set the stock plane it's built on to automatic, or they stay pointed forward.");
+            if (HoverJets.Any(d) && !string.IsNullOrEmpty(d.Donor) && d.Donor != Builder.DonorPicker.HoverKey)
+                Add(CheckLevel.Warning, "Hovering needs the game's jump jet underneath: set the stock plane it's built on to automatic, or its nozzles stay pointed back.");
+            if (Builder.DonorPicker.IsStock(d.Donor ?? ""))
+            {
+                bool props = Builder.DonorPicker.HasPropellers(d.Donor!);
+                if (d.Engines.Any(e => !Helicopter.IsShaft(e) && e.Type.EndsWith("prop", StringComparison.Ordinal) != props))
+                    Add(CheckLevel.Warning, $"It's built on the game's {Builder.DonorPicker.NameOf(d.Donor!)}, which has {(props ? "propellers" : "jets")}: its {(props ? "jets" : "propellers")} won't push in the game. " +
+                        (d.Engines.All(e => e.Type.EndsWith("prop", StringComparison.Ordinal) != props) ? "Set the stock plane it's built on to automatic." : "Use one kind of engine."));
+            }
+            var turrets = d.Guns.Where(Turrets.Is).ToList();
+            double turretKg = turrets.Sum(g => Turrets.Find(g.Turret)?.MassKg ?? 300);
+            if (turrets.Count > 0 && r.MeanChordM > 0 && r.GrossMassKg > 0)
+            {
+                double back = r.CenterOfMass[2] - (r.CenterOfMass[2] * r.GrossMassKg + turrets.Sum(g => g.Position[2] * (Turrets.Find(g.Turret)?.MassKg ?? 300))) / (r.GrossMassKg + turretKg);
+                if (back > 0.05 * r.MeanChordM)
+                    Add(CheckLevel.Warning, $"Its turrets weigh {turretKg:#,0} kg and move the balance point {back:0.00} m back when it's loaded, which makes it less stable. Put them nearer the wing, or move the wing back a little.");
+            }
+            if (turrets.Any(g => Turrets.Find(g.Turret)?.Heavy == true) && r.GrossMassKg < 18000)
+                Add(CheckLevel.Warning, "A gunship cannon or laser turret weighs up to several tonnes with its rounds. On a plane this light it upsets the balance; use a smaller turret or a bigger plane.");
+            else if (turrets.Count > 0)
+                Add(CheckLevel.Note, $"{(turrets.Count == 1 ? "Its turret isn't" : "Its turrets aren't")} counted in this weight: like bombs and missiles, the game adds {(turrets.Count == 1 ? "it" : "them")} when the plane is loaded.");
             if (d.Engines.Count == 0) Add(CheckLevel.Problem, "There's no engine. Add one.");
             else if (r.ThrustToWeight < 0.2) Add(CheckLevel.Warning, $"Underpowered: thrust is {r.ThrustToWeight:0.00} of the plane's weight. Takeoffs will be long. Add thrust or lose weight.");
             if (d.Gear.Count == 0) Add(CheckLevel.Warning, "There's no landing gear; the plane can only start in the air.");
@@ -531,6 +667,30 @@ namespace OpenPlane.Core.Physics
         {
             double a = list.Sum(l => l.Area);
             return a > 0 ? list.Aggregate(Vec3.Zero, (s, l) => s + l.Centroid * l.Area) / a : Vec3.Zero;
+        }
+
+        /// <summary>
+        /// Where a helicopter's body weighs: skin counted by how wide the body is there. Floor, doors, seats and glass are in the cabin,
+        /// and the long tail boom is a thin tube; counted alike, the boom put the balance point metres behind the mast.
+        /// </summary>
+        private static Vec3? CabinCentre(IList<MeshData> meshes)
+        {
+            double total = 0; var c = Vec3.Zero;
+            foreach (var m in meshes)
+            {
+                if (m.Role == MeshData.Interior) continue;
+                var v = m.Vertices; var t = m.Triangles;
+                for (int i = 0; i + 2 < t.Length; i += 3)
+                {
+                    var a = new Vec3(v[t[i] * 3], v[t[i] * 3 + 1], v[t[i] * 3 + 2]);
+                    var b = new Vec3(v[t[i + 1] * 3], v[t[i + 1] * 3 + 1], v[t[i + 1] * 3 + 2]);
+                    var e = new Vec3(v[t[i + 2] * 3], v[t[i + 2] * 3 + 1], v[t[i + 2] * 3 + 2]);
+                    var mid = (a + b + e) / 3;
+                    double w = Vec3.Cross(b - a, e - a).Length * System.Math.Abs(mid.X);
+                    total += w; c += mid * w;
+                }
+            }
+            return total > 1e-6 ? c / total : (Vec3?)null;
         }
 
         private static (double area, Vec3 centroid) MeshAreaCentroid(MeshData m)

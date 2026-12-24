@@ -166,6 +166,20 @@ export class CameraRig {
     this.update();
   }
 
+  /** Moves back just far enough to see a whole box (its corners) from the way it looks now. */
+  frameCorners(center, corners) {
+    this.frameSphere(center, 1);
+    const q = this.camera.quaternion.clone().invert(), tanH = Math.tan(this.persp.fov * DEG / 2), tanW = tanH * this.aspect;
+    let dist = 0.5;
+    for (const c of corners) {
+      const p = c.clone().sub(center).applyQuaternion(q);   // (z towards the camera)
+      const need = Math.max(Math.abs(p.x) / tanW, Math.abs(p.y) / tanH) * 1.12;
+      dist = Math.max(dist, this.orthographic ? need : need + p.z);
+    }
+    this.dist = dist;
+    this.update();
+  }
+
   label() {
     if (this.cockpit) return 'Cockpit view';
     const v = VIEWS[this.view];

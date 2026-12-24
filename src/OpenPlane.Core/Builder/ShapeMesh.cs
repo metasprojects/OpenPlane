@@ -830,7 +830,8 @@ namespace OpenPlane.Core.Builder
                 for (int i = 0; i + 2 < tris.Count; i += 3) { int t = tris[i + 1]; tris[i + 1] = tris[i + 2]; tris[i + 2] = t; }
             mesh.Triangles = tris.ToArray();
             mesh.TriangleMaterials = Enumerable.Repeat(s.Material == ShapeSpec.Glass ? 1 : 0, tris.Count / 3).ToArray();
-            return mesh;
+            var area = s.PaintArea?.Right;
+            return PaintUnwrap.IsArea(area) ? PaintUnwrap.Split(mesh, PaintUnwrap.Box(v, tris, sc, area!)) : mesh;
         }
 
         // ------------------------------------------------------------------ import

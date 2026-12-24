@@ -29,6 +29,21 @@ namespace OpenPlane.Core.Skin
         /// <summary>What the paint's shine is multiplied by.</summary>
         public byte[] Shine = new byte[0];
 
+        /// <summary>
+        /// How much of what lies under it each pixel hides: the shade as see-through black, clear where the paint is unmarked.
+        /// Laid over painted colours it gives them the skin's panel lines, rivets and dirt.
+        /// </summary>
+        public byte[] Dark()
+        {
+            double Linear(double v) => v <= 0.04045 ? v / 12.92 : System.Math.Pow((v + 0.055) / 1.055, 2.4);
+            var of = new double[256];
+            for (int i = 0; i < 256; i++) of[i] = Linear(i / 255.0) / Linear(Level);
+            var a = new byte[Shade.Length / 3];
+            for (int i = 0; i < a.Length; i++)
+                a[i] = (byte)System.Math.Round(255 * System.Math.Max(0, 1 - (0.2126 * of[Shade[i * 3]] + 0.7152 * of[Shade[i * 3 + 1]] + 0.0722 * of[Shade[i * 3 + 2]])));
+            return a;
+        }
+
         private int _n;
         private double _px;   // pixels per metre
         private float[] _h = new float[0], _s = new float[0], _d = new float[0], _g = new float[0];

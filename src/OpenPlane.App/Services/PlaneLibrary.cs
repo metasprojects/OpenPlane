@@ -143,7 +143,7 @@ public sealed class PlaneLibrary
         if (_thumbs.TryGetValue(path, out var cached) && cached.When == when) return cached.Png;
         var contents = OplanePackage.Read(path);
         byte[]? png;
-        try { png = ThreeView.RenderPng(contents.Design, contents.Meshes, 300); }
+        try { png = PlanePicture.RenderPng(contents.Design, contents.Meshes, contents.DecalImages); }
         catch { png = contents.Thumbnail; }
         if (png != null) _thumbs[path] = (when, png);
         return png;
@@ -183,7 +183,7 @@ public sealed class PlaneLibrary
             }
 
             var plane = DesignGenerator.Generate(spec, sourceMeshes);
-            var thumb = ThreeView.RenderPng(plane.Design, plane.Meshes, 300);
+            var thumb = PlanePicture.RenderPng(plane.Design, plane.Meshes, decalImages);
             if (existing == null)
             {
                 var target = UniqueFile(Folder, plane.Design.Name);
@@ -221,9 +221,9 @@ public sealed class PlaneLibrary
     /// With <paramref name="replacePlaneId"/> (the plane converted from the same craft before) that plane first moves to
     /// "Deleted planes", so replacing can be undone, and the new one keeps its plane id. No other file is ever overwritten.
     /// </summary>
-    public (PlaneSummary plane, DeletedPlane? replaced) SaveConverted(AircraftDesign design, List<MeshData> meshes, ImportReport report, string? replacePlaneId)
+    public (PlaneSummary plane, DeletedPlane? replaced) SaveConverted(AircraftDesign design, List<MeshData> meshes, ImportReport report, string? replacePlaneId, IDictionary<string, byte[]>? images = null)
     {
-        var thumb = ThreeView.RenderPng(design, meshes, 300);
+        var thumb = PlanePicture.RenderPng(design, meshes, images);
         lock (_writeLock)
         {
             Directory.CreateDirectory(Folder);
@@ -241,7 +241,7 @@ public sealed class PlaneLibrary
             var sid = OplanePackage.SanitizeId(design.Id);
             if (sid == null || UsedIds().Contains(sid)) design.Id = OplanePackage.NewId();
             var file = UniqueFile(Folder, design.Name);
-            try { OplanePackage.Write(file, design, meshes, report, thumb); }
+            try { OplanePackage.Write(file, design, meshes, report, thumb, images); }
             catch
             {
                 if (oldPath != null && oldDeleted != null) try { File.Move(oldDeleted, oldPath); } catch { }
@@ -263,7 +263,7 @@ public sealed class PlaneLibrary
         lock (_writeLock)
         {
             var target = UniqueFile(Folder, spec.Name);
-            BuilderPackage.Write(target, spec, plane, opened.Contents.Report, ThreeView.RenderPng(plane.Design, plane.Meshes, 300), opened.ReferenceImages, opened.Contents.DecalImages);
+            BuilderPackage.Write(target, spec, plane, opened.Contents.Report, PlanePicture.RenderPng(plane.Design, plane.Meshes, opened.Contents.DecalImages), opened.ReferenceImages, opened.Contents.DecalImages);
             return Summary(target);
         }
     }
@@ -296,7 +296,7 @@ public sealed class PlaneLibrary
         lock (_writeLock)
         {
             var target = UniqueFile(Folder, spec.Name);
-            BuilderPackage.Write(target, spec, plane, opened.Contents.Report, ThreeView.RenderPng(plane.Design, plane.Meshes, 300), opened.ReferenceImages, opened.Contents.DecalImages);
+            BuilderPackage.Write(target, spec, plane, opened.Contents.Report, PlanePicture.RenderPng(plane.Design, plane.Meshes, opened.Contents.DecalImages), opened.ReferenceImages, opened.Contents.DecalImages);
             return Summary(target);
         }
     }
@@ -481,7 +481,7 @@ public sealed class PlaneLibrary
                 var spec = Templates.Starter(i);
                 var plane = DesignGenerator.Generate(spec, new List<MeshData>());
                 var target = UniqueFile(Folder, spec.Name);
-                BuilderPackage.Write(target, spec, plane, null, ThreeView.RenderPng(plane.Design, plane.Meshes, 300));
+                BuilderPackage.Write(target, spec, plane, null, PlanePicture.RenderPng(plane.Design, plane.Meshes));
                 _cache.TryRemove(target, out _);
                 results.Add(new ImportOutcome(Summary(target), ImportOutcome.Added));
             }

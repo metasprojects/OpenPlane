@@ -35,10 +35,12 @@ export function skinTile(style, wear, anisotropy, done) {
       return x;
     };
     t = { shade: make([242, 242, 242, 230], true), normal: make([128, 128, 255, 255], false), waiting: [] };
+    // The same pictures laid by a mesh's second coordinates, for paint (its first ones are its place on the paint sheet).
+    for (const k of ['shade', 'normal']) { const c = t[k].clone(); c.channel = 1; c.needsUpdate = true; t[`${k}1`] = c; }
     tiles.set(key, t);
     fetch(`/api/skin/${style}/${wear}`).then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.status)))).then(buf => {
       const half = buf.byteLength / 2, n = Math.round(Math.sqrt(half / 4));
-      for (const [tex, at] of [[t.shade, 0], [t.normal, half]]) {
+      for (const [tex, at] of [[t.shade, 0], [t.shade1, 0], [t.normal, half], [t.normal1, half]]) {
         tex.dispose();   // the plain 1-pixel version
         tex.image = { data: new Uint8Array(buf, at, half), width: n, height: n };
         tex.needsUpdate = true;
@@ -49,7 +51,7 @@ export function skinTile(style, wear, anisotropy, done) {
   if (t.waiting && done) t.waiting.push(done);
   return t;
 }
-export const isSkinTexture = tex => [...tiles.values()].some(t => t.shade === tex || t.normal === tex);
+export const isSkinTexture = tex => [...tiles.values()].some(t => t.shade === tex || t.normal === tex || t.shade1 === tex || t.normal1 === tex);
 
 /** Lit paint with a skin tile: the tile's alpha is how shiny the paint is there. */
 export class SkinMaterial extends THREE.MeshStandardMaterial {
@@ -73,6 +75,60 @@ export function skinMaterial(color, def, style, wear, anisotropy, done) {
   const lin = ((LEVEL + 0.055) / 1.055) ** 2.4;
   m.color.multiplyScalar(1 / lin);
   return m;
+}
+
+/**
+ * What is painted on the plane: the paint sheet's colours with the skin's panel lines, rivets and wear over them. The mesh
+ * has its places on the sheet as `uv` and its skin coordinates as `uv1`.
+ */
+export class PaintMaterial extends THREE.MeshStandardMaterial {
+  constructor({ sheet = null, style = 'smooth', wear = 0, anisotropy = 1, done = null, ...o } = {}) {
+    super(o);
+    if (sheet) this.map = sheet;
+    this.tile = style === 'smooth' ? null : skinTile(style, wear, anisotropy, done);
+    if (this.tile) this.normalMap = this.tile.normal1;
+    this.onBeforeCompile = shader => {
+      if (!this.tile) return;
+      shader.uniforms.skinShade = { value: this.tile.shade1 };
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform sampler2D skinShade;')
+        .replace('#include <map_fragment>', `#include <map_fragment>
+  vec4 skinHere = texture2D(skinShade, vNormalMapUv);
+  diffuseColor.rgb *= skinHere.rgb * ${(1 / ((LEVEL + 0.055) / 1.055) ** 2.4).toFixed(4)};`)
+        .replace('#include <roughnessmap_fragment>', `float roughnessFactor = 1.0 - (1.0 - roughness) * min(1.1, skinHere.a / ${SHINE_LEVEL.toFixed(2)});`);
+    };
+  }
+  copy(from) { super.copy(from); this.tile = from.tile; return this; }
+  customProgramCacheKey() { return this.tile ? 'openplane-paint-skin' : 'openplane-paint'; }
+}
+
+/** How many openings can be cut out of the drawn plane at once: the cockpit's and the weapon bays'. */
+export const MAX_CUTS = 8;
+
+/** The boxes nothing is drawn in (world space), shared by every material they are cut out of: fill `low` and `high`, set `count`. */
+export function cutBoxes() {
+  const corners = () => ({ value: Array.from({ length: MAX_CUTS }, () => new THREE.Vector3()) });
+  return { low: corners(), high: corners(), count: { value: 0 } };
+}
+
+const cuttable = new WeakSet();     // (a copy of a material doesn't take its shader change with it, so it isn't in here either)
+/** Leaves the parts of whatever this material draws that lie in one of the boxes out. */
+export function cutOut(material, boxes) {
+  if (cuttable.has(material)) return;
+  cuttable.add(material);
+  const change = material.onBeforeCompile, key = material.customProgramCacheKey;
+  material.onBeforeCompile = function (shader, renderer) {
+    change.call(this, shader, renderer);
+    shader.uniforms.cutLow = boxes.low; shader.uniforms.cutHigh = boxes.high; shader.uniforms.cutCount = boxes.count;
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vCutAt;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\n  vCutAt = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\nuniform vec3 cutLow[${MAX_CUTS}];\nuniform vec3 cutHigh[${MAX_CUTS}];\nuniform int cutCount;\nvarying vec3 vCutAt;`)
+      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+  for (int i = 0; i < ${MAX_CUTS}; i++) if (i < cutCount && all(greaterThan(vCutAt, cutLow[i])) && all(lessThan(vCutAt, cutHigh[i]))) discard;`);
+  };
+  material.customProgramCacheKey = function () { return `${key.call(this)}|cut`; };
+  material.needsUpdate = true;
 }
 
 /**

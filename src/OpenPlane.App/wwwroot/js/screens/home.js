@@ -1,6 +1,6 @@
 // Home / My planes: the three big actions, game and mod status, and the saved planes.
 import { api, getStatus } from '../api.js';
-import { html, esc, fmt, toast, showError, timeAgo, originText, donorLabel } from '../ui.js';
+import { html, esc, fmt, toast, showError, timeAgo, originText, donorLabel, donorName } from '../ui.js';
 import { icon } from '../icons.js';
 import { go, chooseFilesToImport, refreshHeader, launchGame } from '../app.js';
 import { shareDialog } from './share.js';
@@ -195,14 +195,14 @@ function gameLine(p) {
 }
 
 function planeCard(p, page, hasDraft = false) {
-  const thumb = p.has_thumbnail ? `<img src="/api/planes/${p.id}/thumb?v=${encodeURIComponent(p.modified)}" alt="Top, side and front view of ${esc(p.name)}" loading="lazy">`
+  const thumb = p.has_thumbnail ? `<img src="/api/planes/${p.id}/thumb?v=${encodeURIComponent(p.modified)}" alt="Picture of ${esc(p.name)}" loading="lazy">`
     : `${icon('plane', 'big')}`;
   const card = html(`<article class="card plane-card ${p.error ? 'broken' : ''}" aria-label="${esc(p.name)}">
       <div class="thumb">${thumb}</div>
       <div class="body">
         <div class="name" title="${esc(p.name)}">${esc(p.name)}${p.origin?.variant_of ? ` <span class="pill" title="A variant in the ${esc(p.origin.family || '')} family">variant ${esc(p.origin.variant_label || '')}</span>` : ''}</div>
         ${p.error ? `<div class="small" style="color:var(--bad)">${esc(p.error)}</div>` : `
-        <div class="meta"><span class="num">${fmt(p.span_m, 1)} m span</span><span class="num">${fmt(p.length_m, 1)} m long</span><span title="${esc(donorLabel(p.donor))}">on ${esc(p.donor)}</span></div>
+        <div class="meta"><span class="num">${fmt(p.span_m, 1)} m span</span><span class="num">${fmt(p.length_m, 1)} m long</span><span title="${esc(donorLabel(p.donor))}">on ${esc(donorName(p.donor))}</span></div>
         <div class="credit" title="${esc(originText(p.origin, p.author))}">${esc(originText(p.origin, p.author))}</div>
         ${p.warning ? `<div class="small" style="color:var(--warn)" role="note">${esc(p.warning)}</div>` : ''}
         ${gameLine(p)}`}

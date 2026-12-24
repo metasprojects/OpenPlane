@@ -7,8 +7,8 @@ namespace OpenPlane.Core.Builder
     {
         /// <summary>
         /// Helicopter templates for the 0.3 helicopter update: a light scout on skids, a utility helicopter with a
-        /// ducted-fan tail (built on the UH-80 Ibis) and an armed attack helicopter with a tail rotor and stub wings (built
-        /// on the SAH-46 Chicane). Not in <see cref="All"/> until the builder draws rotors and the mod flies helicopters.
+        /// ducted-fan tail and an armed attack helicopter with a tail rotor and stub wings, all built on the SAH-46 Chicane
+        /// (the game's other helicopter has two rotors on one mast and no tail rotor). Not in <see cref="All"/> until the builder draws rotors and the mod flies helicopters.
         /// Numbers are real-world shaped: tip speeds near 210 m/s, disc loadings 180 to 400 N/m².
         /// </summary>
         public static readonly IReadOnlyList<PlaneTemplate> Helicopters = new List<PlaneTemplate>
@@ -35,8 +35,8 @@ namespace OpenPlane.Core.Builder
                 Rings = new List<FuselageRing>
                 {
                     Ring(2.30, -0.10, 0.40, 0.50, 1.0),
-                    Ring(1.90, 0.00, 1.20, 1.35, 0.8),
-                    Ring(0.60, 0.05, 1.35, 1.55, 0.75),
+                    Ring(1.90, 0.00, 1.32, 1.35, 0.7),
+                    Ring(0.60, 0.05, 1.52, 1.55, 0.6),
                     Ring(-0.90, 0.10, 1.20, 1.40, 0.75),
                     Ring(-1.60, 0.40, 0.40, 0.45, 0.9),
                     Ring(-6.40, 0.55, 0.20, 0.25, 0.9),
@@ -47,10 +47,10 @@ namespace OpenPlane.Core.Builder
             s.Engines.Add(new EngineSpec { Id = "eng1", Name = "Turboshaft", Type = EngineSpec.Shaft, PowerKw = 300, Position = new[] { 0, 0.85, -0.8 } });
             s.Rotors.Add(new RotorSpec { Id = "main", Name = "Main rotor", Role = RotorDef.Main, Position = new[] { 0, 1.55, 0 }, RadiusM = 5.0, Blades = 2, ChordM = 0.33, Rpm = 394, Direction = "ccw" });
             s.Rotors.Add(new RotorSpec { Id = "tail", Name = "Tail rotor", Role = RotorDef.Tail, Position = new[] { 0.2, 0.8, -6.35 }, RadiusM = 0.8, Blades = 2, ChordM = 0.12, Rpm = 2550, Direction = "ccw" });
-            s.Cockpit = new CockpitDef { Position = new[] { 0.35, 0.25, 1.0 } };
+            s.Cockpit = new CockpitDef { Position = new[] { 0.22, 0.12, 0.9 } };
             s.Gear.Add(Skid(0.95, -0.95, 0.1, 2.6));
             s.Mass = new MassDef { EmptyKg = 760, FuelKg = 280 };
-            AddCockpitKit(s);
+            AddCockpitKit(s, CockpitKits.Helicopter);
             return s;
         }
 
@@ -75,11 +75,11 @@ namespace OpenPlane.Core.Builder
             s.Engines.Add(new EngineSpec { Id = "eng1", Name = "Turboshaft", Type = EngineSpec.Shaft, PowerKw = 1300, Position = new[] { 0.7, 1.35, -0.6 }, Mirror = true });
             s.Rotors.Add(new RotorSpec { Id = "main", Name = "Main rotor", Role = RotorDef.Main, Position = new[] { 0, 2.35, 0.2 }, TiltDeg = 3, RadiusM = 8.0, Blades = 4, ChordM = 0.53, Rpm = 258, Direction = "ccw" });
             s.Rotors.Add(new RotorSpec { Id = "fan", Name = "Ducted fan", Role = RotorDef.Fan, Position = new[] { 0, 1.05, -9.55 }, RadiusM = 0.9, Blades = 10, ChordM = 0.12, Rpm = 2700, Direction = "ccw" });
-            s.Cockpit = new CockpitDef { Position = new[] { 0.55, 0.45, 3.4 } };
-            s.Gear.Add(new GearSpec { Id = "main", Name = "Main wheels", Kind = "main", Position = new[] { 1.25, -0.8, 0.9 }, Mirror = true, StrutLength = 0.55, WheelRadius = 0.35, Retractable = false });
+            s.Cockpit = new CockpitDef { Position = new[] { 0.42, 0.45, 2.95 } };
+            s.Gear.Add(new GearSpec { Id = "main", Name = "Main wheels", Kind = "main", Position = new[] { 1.12, -0.18, 0.9 }, Mirror = true, StrutLength = 1.17, WheelRadius = 0.35, Retractable = false });
             s.Mass = new MassDef { EmptyKg = 4900, FuelKg = 1100 };
-            s.Gear.Add(new GearSpec { Id = "tail", Name = "Tail wheel", Kind = "tail", Position = new[] { 0, -0.1, -6.8 }, Mirror = false, StrutLength = 0.7, WheelRadius = 0.2, Steerable = true, Brakes = false, Retractable = false });
-            AddCockpitKit(s);
+            s.Gear.Add(new GearSpec { Id = "tail", Name = "Tail wheel", Kind = "tail", Position = new[] { 0, 0.45, -6.8 }, Mirror = false, StrutLength = 1.25, WheelRadius = 0.2, Steerable = true, Brakes = false, Retractable = false });
+            AddCockpitKit(s, CockpitKits.Helicopter);
             return s;
         }
 
@@ -109,10 +109,10 @@ namespace OpenPlane.Core.Builder
             s.Guns.Add(new GunSpec { Id = "gun", Name = "Chin cannon", Position = new[] { 0, -0.75, 3.6 }, CaliberMm = 30 });
             s.Hardpoints.Add(new HardpointSpec { Id = "hp1", Name = "Inner pylon", Position = new[] { 1.3, -0.1, -0.2 }, Mirror = true, Allows = new List<string> { "rockets", "missile-ground", "missile-ir" } });
             s.Hardpoints.Add(new HardpointSpec { Id = "hp2", Name = "Outer pylon", Position = new[] { 2.2, -0.15, -0.2 }, Mirror = true, Allows = new List<string> { "rockets", "missile-ground", "missile-ir" } });
-            s.Gear.Add(new GearSpec { Id = "main", Name = "Main wheels", Kind = "main", Position = new[] { 1.0, -0.6, 2.0 }, Mirror = true, StrutLength = 0.7, WheelRadius = 0.32, Retractable = false });
+            s.Gear.Add(new GearSpec { Id = "main", Name = "Main wheels", Kind = "main", Position = new[] { 1.0, -0.4, 2.0 }, Mirror = true, StrutLength = 0.9, WheelRadius = 0.32, Retractable = false });
             s.Mass = new MassDef { EmptyKg = 5200, FuelKg = 1150 };
-            s.Gear.Add(new GearSpec { Id = "tail", Name = "Tail wheel", Kind = "tail", Position = new[] { 0, 0.2, -7.4 }, Mirror = false, StrutLength = 0.6, WheelRadius = 0.18, Steerable = true, Brakes = false, Retractable = false });
-            AddCockpitKit(s);
+            s.Gear.Add(new GearSpec { Id = "tail", Name = "Tail wheel", Kind = "tail", Position = new[] { 0, 0.47, -7.4 }, Mirror = false, StrutLength = 0.87, WheelRadius = 0.18, Steerable = true, Brakes = false, Retractable = false });
+            AddCockpitKit(s, CockpitKits.Helicopter);
             return s;
         }
     }

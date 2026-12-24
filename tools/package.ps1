@@ -161,6 +161,8 @@ if (Test-Path $starterStage) { Remove-Item $starterStage -Recurse -Force }
 & (Join-Path $root "src\OpenPlane.Cli\bin\Release\net10.0\openplane.exe") starters -o $starterStage | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Making the starter planes failed (or their flight check found a problem)." }
 if ((Get-ChildItem $starterStage -Filter *.oplane).Count -ne 4) { throw "The starter pack should hold 4 planes." }
+# Also next to the mod's DLL: a mod manager installs only the mod, and its main-menu message adds these (Welcome.cs).
+Copy-Item (Join-Path $starterStage "*.oplane") $modPlugins
 
 # ------------------------------------------------------------------ the Thunderstore package (r2modman / Thunderstore Mod Manager)
 # Thunderstore puts plugins/<anything> in BepInEx/plugins/Meta-OpenPlane/. Blueprinter isn't on Thunderstore, so it is

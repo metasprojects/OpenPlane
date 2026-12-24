@@ -396,6 +396,8 @@ public sealed class ModInstaller
         public double MaxThrustToWeight { get; set; }
         /// <summary>0 = no limit.</summary>
         public int MaxHardpoints { get; set; }
+        /// <summary>Whether computer pilots fly OpenPlane planes too.</summary>
+        public bool AiFlies { get; set; }
         /// <summary>False when the game or BepInEx isn't there yet, so there is no config file to change.</summary>
         public bool Available { get; set; }
         public string? Note { get; set; }
@@ -422,6 +424,7 @@ public sealed class ModInstaller
             v.MaxThrustToWeight = tw;
         if (int.TryParse(ModConfig.Read(cfg, HostSection, "MaxHardpoints"), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var hp) && hp > 0)
             v.MaxHardpoints = hp;
+        v.AiFlies = ModConfig.Read(cfg, HostSection, "AiFliesOpenPlanePlanes")?.Trim().Equals("true", StringComparison.OrdinalIgnoreCase) == true;
         return v;
     }
 
@@ -439,6 +442,8 @@ public sealed class ModInstaller
             "When you host: OpenPlane planes with more thrust for their weight than this (full fuel, no weapons) can't be flown. 0 = no limit.", "Single", "0");
         ModConfig.Set(cfg, HostSection, "MaxHardpoints", wanted.MaxHardpoints.ToString(inv),
             "When you host: OpenPlane planes with more weapon hardpoints than this can't be flown. 0 = no limit.", "Int32", "0");
+        ModConfig.Set(cfg, HostSection, "AiFliesOpenPlanePlanes", wanted.AiFlies ? "true" : "false",
+            "When you host: computer pilots on both sides fly OpenPlane planes too. A side gets them when the mission gives it the stock plane they are built on.", "Boolean", "false");
         var v = HostRules();
         v.Note = "Saved. Nuclear Option reads these when it starts: restart it if it's running.";
         return v;

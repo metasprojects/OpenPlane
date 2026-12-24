@@ -243,6 +243,24 @@ public class RoundTripTests
         finally { TestPaths.TryDelete(dir); }
     }
 
+    /// <summary>Writing brings numbers out of range back in. The plane must still open as the builder's own, not as fixed shapes.</summary>
+    [Fact]
+    public void ANumberTheFileCannotHoldDoesNotLockThePlane()
+    {
+        var dir = TestPaths.NewScratch("oddnumber");
+        try
+        {
+            var spec = Templates.Fighter();
+            spec.Instruments.Add(new InstrumentDef { Id = "tiny", Kind = "warning", Reads = "stall", Size = 0.001, Position = new double[] { 0, 1, 4 } });
+            var file = Path.Combine(dir, "f.oplane");
+            BuilderPackage.Write(file, spec, DesignGenerator.Generate(spec));
+            var opened = BuilderPackage.Read(file);
+            Assert.True(opened.FromBuilderData, opened.Note);
+            Assert.Null(opened.Note);
+        }
+        finally { TestPaths.TryDelete(dir); }
+    }
+
     [Fact]
     public void FileChangedByAnotherToolOpensAsFixedShapes()
     {
@@ -352,6 +370,11 @@ public class PreviewParityTests
         spec.Wings[0].Surfaces.Add(new SurfaceSpec { Type = "elevon", FromPct = 40, ToPct = 70, ChordPct = 15 }); // overlaps, smaller chord
         spec.Wings[1].IncidenceDeg = 2.5; spec.Wings[2].DihedralDeg = 12; spec.Wings[2].Mirror = true; spec.Wings[2].Root = new double[] { 1, 1.6, -7.8 };
         spec.Fuselages[0].Rings[2].Roundness = 0.3;
+        spec.Fuselages[0].OpenTail = 0.9;
+        var pod = Templates.FlyingWing().Fuselages[1]; pod.Position = new double[] { 5, 0.2, 0 }; pod.RotationDeg = new double[] { 3, 5, 0 }; pod.Smooth = 1; pod.OpenNose = 1.4; pod.OpenTail = 0.01;
+        spec.Fuselages.Add(pod);
+        spec.Wings[0].Fold = new FoldDef { At = 0.55, AngleDeg = 110 };   // across the overlapping surfaces
+        spec.Wings[0].Section = new WingSection { TipThickness = 0.06 };
         var dir = TestPaths.NewScratch("parity");
         try
         {
@@ -361,7 +384,7 @@ public class PreviewParityTests
                 import { buildWing, loft } from {{Js(new Uri(geometry).AbsoluteUri)}};
                 import { readFileSync } from 'node:fs';
                 const spec = JSON.parse(readFileSync({{Js(specFile)}}, 'utf8'));
-                const out = { wings: spec.wings.flatMap(w => buildWing(w)), lofts: spec.fuselages.map(f => { const m = loft(f); return { v: [...m.positions], t: [...m.indices] }; }) };
+                const out = { wings: spec.wings.flatMap(w => buildWing(w)), lofts: spec.fuselages.map(f => { const m = loft(f); return { v: [...m.positions], t: [...m.indices], duct: m.duct }; }) };
                 console.log(JSON.stringify(out));
                 """;
             var scriptFile = Path.Combine(dir, "parity.mjs");
@@ -388,6 +411,9 @@ public class PreviewParityTests
             {
                 var c = cs.Design.Wings[i]; var j = jsWings[i];
                 Same(c.RootLeading, j["root_leading"]!); Same(c.RootTrailing, j["root_trailing"]!); Same(c.TipLeading, j["tip_leading"]!); Same(c.TipTrailing, j["tip_trailing"]!); Same(c.Up, j["up"]!);
+                Assert.Equal(c.FoldDeg, (double?)j["fold_deg"]);
+                Assert.Equal(c.ThicknessRatio, (double)j["thickness_ratio"]!, 6);
+                if (c.FoldDeg.HasValue) Assert.Equal(c.Section!.TipThickness!.Value, (double)j["section"]!["tip_thickness"]!, 6);
                 var js2 = j["surfaces"]!.ToArray();
                 Assert.Equal(c.Surfaces.Count, js2.Length);
                 for (int k = 0; k < js2.Length; k++)
@@ -397,12 +423,16 @@ public class PreviewParityTests
                     Assert.Equal(c.Surfaces[k].Inputs.Select(x => $"{x.Axis}:{x.Gain}"), js2[k]["inputs"]!.Select(x => $"{x["axis"]}:{(double)x["gain"]!}"));
                 }
             }
-            var loftJs = js["lofts"]![0]!;
-            var loftCs = FuselageLoft.Build(spec.Fuselages[0]);
-            Assert.Equal(loftCs.Triangles, loftJs["t"]!.Select(x => (int)x).ToArray());
-            var vjs = loftJs["v"]!.Select(x => (double)x).ToArray();
-            Assert.Equal(loftCs.Vertices.Length, vjs.Length);
-            for (int i = 0; i < vjs.Length; i++) Assert.Equal(loftCs.Vertices[i], vjs[i], 3);
+            for (int f = 0; f < spec.Fuselages.Count; f++)
+            {
+                var loftJs = js["lofts"]![f]!;
+                var loftCs = FuselageLoft.Build(spec.Fuselages[f]);
+                Assert.Equal(loftCs.Triangles, loftJs["t"]!.Select(x => (int)x).ToArray());
+                Assert.Equal(Array.IndexOf(loftCs.TriangleMaterials, 1), (int)loftJs["duct"]! / 3);
+                var vjs = loftJs["v"]!.Select(x => (double)x).ToArray();
+                Assert.Equal(loftCs.Vertices.Length, vjs.Length);
+                for (int i = 0; i < vjs.Length; i++) Assert.Equal(loftCs.Vertices[i], vjs[i], 3);
+            }
         }
         finally { TestPaths.TryDelete(dir); }
     }
@@ -415,6 +445,18 @@ public class PreviewParityTests
         try
         {
             var designs = Templates.All.Select(t => (t.Id, Design: DesignGenerator.Generate(t.Create()).Design)).ToList();
+            // The same wings again with a section of their own: camber, reflex, a sharp nose, a thinner tip.
+            var sections = new[]
+            {
+                new WingSection { Camber = 0.04, CamberAt = 0.4 }, new WingSection { Sharp = true }, new WingSection { Camber = 0.02, CamberAt = 0.3, Reflex = 0.01 },
+                new WingSection { TipThickness = 0.05 }, new WingSection { Camber = -0.02, CamberAt = 0.6, Sharp = true, TipThickness = 0.03 },
+            };
+            foreach (var t in Templates.All)
+            {
+                var d = DesignGenerator.Generate(t.Create()).Design;
+                for (int i = 0; i < d.Wings.Count; i++) d.Wings[i].Section = sections[i % sections.Length];
+                designs.Add((t.Id + " with sections", d));
+            }
             var module = Path.Combine(TestPaths.RepoRoot, "src", "OpenPlane.App", "wwwroot", "js", "builder", "wingshape.js");
             var js = RunNode(dir, $$"""
                 const W = await import({{Js(new Uri(module).AbsoluteUri)}});
@@ -448,6 +490,329 @@ public class PreviewParityTests
         finally { TestPaths.TryDelete(dir); }
     }
 
+    /// <summary>The ready-made cross-sections, noses and tails give whole, even bodies whatever the number of sides, and leave the rest of the body alone.</summary>
+    [Fact]
+    public void SectionsAndNosesMakeGoodBodies()
+    {
+        var module = Path.Combine(TestPaths.RepoRoot, "src", "OpenPlane.App", "wwwroot", "js", "builder", "sections.js");
+        var dir = TestPaths.NewScratch("sections");
+        try
+        {
+            var body = new FuselageSpec { Id = "b", Name = "Body", Rings = new List<FuselageRing> { new() { Z = 4.2 }, new() { Z = 3.2, Width = 0.8, Height = 0.8 }, new() { Z = 1.2, Y = 0.05, Width = 1.25, Height = 1.35, Roundness = 0.8 }, new() { Z = -2, Y = 0.05, Width = 1.1, Height = 1.1 }, new() { Z = -4.2, Y = 0.2, Width = 0.35, Height = 0.5 } } };
+            var r = RunNode(dir, $$"""
+                const S = await import({{Js(new Uri(module).AbsoluteUri)}});
+                const bad = [], made = [];
+                const crosses = p => { const n = p.length, x = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+                  for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) { if (i === 0 && j === n - 1) continue; const [a, b, c, d] = [p[i], p[(i + 1) % n], p[j], p[(j + 1) % n]]; if (x(a, b, c) * x(a, b, d) < -1e-12 && x(c, d, a) * x(c, d, b) < -1e-12) return true; } return false; };
+                for (const { id } of S.SECTIONS) for (let n = 8; n <= 64; n += 2) {
+                  const p = S.sectionPoints(id, n); if (!p) continue;
+                  if (p.length !== n || p.some(q => !(Math.abs(q[0]) < 1.03 && Math.abs(q[1]) < 1.03)) || crosses(p)) bad.push(`${id} with ${n} sides`);
+                  if (p.some((q, k) => { const o = p[(n - k) % n]; return Math.abs(q[0] + o[0]) > 1e-9 || Math.abs(q[1] - o[1]) > 1e-9; })) bad.push(`${id} with ${n} sides isn't even`);
+                  for (const m of [8, 24, 48]) { const f = S.fitted(p, m); if (f.length !== m || crosses(f)) bad.push(`${id} from ${n} to ${m} sides`); }
+                }
+                // Sharp edges stay sharp: the outermost point of the stealth shape is still there with other numbers of sides.
+                for (const m of [16, 32, 48]) { const f = S.fitted(S.sectionPoints('chine', 24), m); if (Math.abs(Math.max(...f.map(q => q[0])) - 1) > 1e-6) bad.push(`the sharp side is lost at ${m} sides`); }
+                for (const { id } of S.SECTIONS) for (const nose of [true, false]) for (const e of S.ENDS) {
+                  const f = JSON.parse(JSON.stringify(body)); f.rings = f.rings.map(x => (G.isPointRing(x) ? x : S.withSection(x, id, f.sides)));
+                  const w = S.withEnd(f, nose, e.id), out = { ...f, id: `${id} ${nose ? 'nose' : 'tail'} ${e.id}`, name: 'x', rings: w.rings, [nose ? 'open_nose' : 'open_tail']: w.open };
+                  const kept = G.orderedRings(f).slice(...(nose ? [w.shoulder] : [0, w.shoulder + 1])), now = JSON.stringify(out.rings);
+                  if (!kept.every(x => now.includes(JSON.stringify(x)))) bad.push(`${out.id}: the rest of the body changed`);
+                  made.push(out);
+                }
+                console.log(JSON.stringify({ bad, made }));
+                """, ("body", body));
+            if (r == null) return;
+            Assert.Empty(r["bad"]!);
+            Assert.Equal(12 * 2 * 6, r["made"]!.Count());
+            foreach (var j in r["made"]!)
+            {
+                var f = OplanePackage.FromJson<FuselageSpec>(j.ToString());
+                var m = FuselageLoft.Build(f);
+                Assert.DoesNotContain(m.Vertices, v => !float.IsFinite(v));
+                // Closed and the right way out: every edge is used once each way, and the volume is positive.
+                var ids = new Dictionary<(long, long, long), int>(); var edges = new Dictionary<(int, int), int>(); double volume = 0;
+                int At(int i) { var k = ((long)Math.Round(m.Vertices[i * 3] * 1e4), (long)Math.Round(m.Vertices[i * 3 + 1] * 1e4), (long)Math.Round(m.Vertices[i * 3 + 2] * 1e4)); if (!ids.TryGetValue(k, out int id)) ids[k] = id = ids.Count; return id; }
+                for (int t = 0; t < m.Triangles.Length; t += 3)
+                {
+                    int[] v = { m.Triangles[t], m.Triangles[t + 1], m.Triangles[t + 2] };
+                    double X(int a, int b, int c) => m.Vertices[v[0] * 3 + a] * (double)m.Vertices[v[1] * 3 + b] * m.Vertices[v[2] * 3 + c];
+                    volume += (X(0, 1, 2) - X(0, 2, 1) - X(1, 0, 2) + X(1, 2, 0) + X(2, 0, 1) - X(2, 1, 0)) / 6;
+                    for (int e = 0; e < 3; e++) { int a = At(v[e]), b = At(v[(e + 1) % 3]); if (a != b) edges[(a, b)] = edges.GetValueOrDefault((a, b)) + 1; }
+                }
+                Assert.True(volume > 1, $"{f.Id}: {volume:0.00} m³");
+                foreach (var ((a, b), n) in edges) Assert.True(edges.GetValueOrDefault((b, a)) == n, f.Id + " has a gap");
+            }
+        }
+        finally { TestPaths.TryDelete(dir); }
+    }
+
+    /// <summary>Windows and holes look the same in the builder (openings.js) and in the game (SkinOpenings): the same pieces of skin, panes, walls and frames.</summary>
+    [Fact]
+    public void WindowsAreCutTheSameInTheBuilderAndTheGame()
+    {
+        OpeningSpec W(string id, string kind, double x, double y, double z, double[] n, Action<OpeningSpec>? more = null)
+        {
+            var o = new OpeningSpec { Id = id, Name = id, Kind = kind, Position = new[] { x, y, z }, Normal = n, Mirror = true }; more?.Invoke(o); return o;
+        }
+        var openings = new List<OpeningSpec>
+        {
+            W("cabin", OpeningSpec.Window, 1.18, 0.3, 8, new[] { 0.99, 0.08, 0.03 }, o => { o.Count = 12; o.SpacingM = 0.52; }),
+            W("door", OpeningSpec.Hole, 1.18, 0.15, 9.3, new double[] { 1, 0, 0 }, o => { o.WidthM = 0.8; o.HeightM = 1.6; o.Corners = 0.35; o.DepthM = 0.4; o.Mirror = false; }),
+            W("glass", OpeningSpec.Glass, 1.05, 0.55, 6.5, new[] { 0.8, 0.6, 0 }, o => { o.WidthM = o.HeightM = 0.4; o.Corners = 1; o.DepthM = 0.4; o.RotationDeg = 20; }),
+            W("slots", OpeningSpec.Hole, 1.1, -0.45, 6.2, new[] { 1, -0.3, 0 }, o => { o.WidthM = 0.05; o.HeightM = 0.3; o.Corners = 1; o.Lean = 0.3; o.FrameM = 0; o.DepthM = 0.06; o.Count = 6; o.SpacingM = 0.11; }),
+            W("slant", OpeningSpec.Window, 0.9, 0.55, 10.4, new[] { 1, 0.3, 0.1 }, o => { o.WidthM = 0.7; o.HeightM = 0.45; o.Corners = 0.25; o.Taper = 0.25; o.Lean = -0.35; }),
+            W("top", OpeningSpec.Hole, 0, 1.1, 2, new double[] { 0, 1, 0 }, o => { o.WidthM = 0.6; o.HeightM = 0.4; o.Corners = 0; o.DepthM = 0.2; }),
+            W("nowhere", OpeningSpec.Window, 6, 0, 0, new double[] { 1, 0, 0 }),
+        };
+        var meshes = DesignGenerator.Generate(Templates.Find("bomber")!.Create(), new List<MeshData>()).Meshes.Where(m => m.Role == null).ToList();
+        double[] Soup(MeshData m) => m.Triangles.SelectMany(i => new[] { (double)m.Vertices[i * 3], m.Vertices[i * 3 + 1], m.Vertices[i * 3 + 2] }).ToArray();
+        var dir = TestPaths.NewScratch("windows");
+        try
+        {
+            var module = Path.Combine(TestPaths.RepoRoot, "src", "OpenPlane.App", "wwwroot", "js", "builder", "openings.js");
+            var js = RunNode(dir, $$"""
+                const O = await import({{Js(new Uri(module).AbsoluteUri)}});
+                const jobs = openings.flatMap(O.jobsOf), cut = O.cutOpenings(skins.map(corners => ({ corners })), jobs);
+                console.log(JSON.stringify({
+                  jobs: jobs.map(j => ({ id: j.id, done: j.done, area: j.area, host: j.host?.[0] ?? -1, pane: O.fans(j.pane.map(p => p[2])), walls: O.fans(j.walls), ring: O.fans(j.ring) })),
+                  skins: skins.map((corners, i) => O.cutCorners([{ array: Float64Array.from(corners), size: 3 }], [], cut[i]).attrs[0].array.length / 9),
+                }));
+                """, ("openings", openings), ("skins", meshes.Select(Soup).ToList()));
+            if (js == null) return;
+            var jobs = openings.SelectMany(o => OpenPlane.Core.Skin.SkinOpenings.Places(o).Select(p => new OpenPlane.Core.Skin.SkinOpenings.Job { Id = o.Id, Kind = o.Kind, Where = p, Depth = o.DepthM, Frame = o.FrameM, Pane = 1005, Walls = 1006, Ring = 1007 })).ToList();
+            var made = meshes.ToList();
+            OpenPlane.Core.Skin.SkinOpenings.Cut(made, jobs, () => 1004);
+            var theirs = js["jobs"]!.ToList();
+            Assert.Equal(jobs.Count, theirs.Count);
+            for (int i = 0; i < jobs.Count; i++)
+            {
+                Assert.Equal(jobs[i].Id, (string?)theirs[i]["id"]);
+                Assert.True(jobs[i].Done == (bool)theirs[i]["done"]!, $"{jobs[i].Id} {i}: {jobs[i].Done} here");
+                Assert.True(Math.Abs(jobs[i].Area - (double)theirs[i]["area"]!) < 1e-5, $"{jobs[i].Id} {i}: {jobs[i].Area} and {theirs[i]["area"]} m²");
+            }
+            Assert.All(jobs, j => Assert.Equal(j.Id != "nowhere", j.Done));
+            for (int b = 0; b < meshes.Count; b++)
+            {
+                int Slots(int material) => made[b].Materials == null ? 0 : made[b].TriangleMaterials.Count(s => made[b].Materials![s] == material);
+                int Js(string what, bool host) => theirs.Sum(j => !host || (int)j["host"]! == b ? j[what]!.Count() / 9 : 0);
+                if (Js("walls", true) + Js("ring", true) == 0) { Assert.Same(meshes[b], made[b]); continue; }
+                Assert.Equal(Js("ring", true), Slots(1007));
+                // The same corners, to a tenth of a millimetre, in the walls and frames.
+                var here = new HashSet<(long, long, long)>();
+                for (int t = 0; t < made[b].Triangles.Length; t++)
+                {
+                    int m = made[b].Materials![made[b].TriangleMaterials[t / 3]], v = made[b].Triangles[t] * 3;
+                    if (m != 1006 && m != 1007) continue;
+                    for (int e = 0; e < 8; e++) here.Add(((long)Math.Floor(made[b].Vertices[v] * 2000.0) + (e & 1), (long)Math.Floor(made[b].Vertices[v + 1] * 2000.0) + ((e >> 1) & 1), (long)Math.Floor(made[b].Vertices[v + 2] * 2000.0) + (e >> 2)));
+                }
+                foreach (var j in theirs.Where(j => (int)j["host"]! == b))
+                    foreach (var what in new[] { "walls", "ring" })
+                    {
+                        var p = j[what]!.Select(x => (double)x).ToArray();
+                        for (int k = 0; k < p.Length; k += 3)
+                            Assert.True(here.Contains(((long)Math.Round(p[k] * 2000), (long)Math.Round(p[k + 1] * 2000), (long)Math.Round(p[k + 2] * 2000))), $"{j["id"]}, {what}: {p[k]:0.####} {p[k + 1]:0.####} {p[k + 2]:0.####} isn't in the game's mesh");
+                    }
+            }
+            Assert.Equal(theirs.Where((j, i) => jobs[i].Kind != OpeningSpec.Hole).Sum(j => j["pane"]!.Count() / 9), made.Sum(m => m.Materials == null ? 0 : m.TriangleMaterials.Count(s => m.Materials[s] == 1005)));
+            Assert.Equal(theirs.Sum(j => j["walls"]!.Count() / 9), made.Sum(m => m.Materials == null ? 0 : m.TriangleMaterials.Count(s => m.Materials[s] == 1006)));
+            for (int b = 0; b < meshes.Count; b++)
+                Assert.Equal((int)js["skins"]![b]!, made[b].Triangles.Length / 3 - (made[b].Materials == null ? 0 : made[b].TriangleMaterials.Count(s => made[b].Materials![s] >= 1005)));
+        }
+        finally { TestPaths.TryDelete(dir); }
+    }
+
+    /// <summary>What the brush paints in the builder (paintlayout.js) is where the game shows it (PaintUnwrap): bodies, shapes, fixed bodies, wings, and their mirrored copies.</summary>
+    [Fact]
+    public void PaintLandsInTheSamePlaceInTheGame()
+    {
+        var right = new[] { 0.1, 0.2, 0.4, 0.7 }; var left = new[] { 0.5, 0.25, 0.8, 0.75 };
+        PaintArea Area() => new PaintArea { Right = right, Left = left };
+        var spec = new PlaneSpec { Name = "Paint test" };
+        spec.PaintSheet = new string('a', 40) + ".png";
+        spec.Fuselages.Add(new FuselageSpec
+        {
+            Id = "a", Name = "Pod", Sides = 12, Mirror = true, Position = new[] { 1.5, 0.2, 0 }, PaintArea = Area(), OpenTail = 0.5,
+            Rings = { new FuselageRing { Z = 3, Width = 0, Height = 0 }, new FuselageRing { Z = 2, Width = 0.8, Height = 1 }, new FuselageRing { Z = -2, Width = 1.1, Height = 0.9 }, new FuselageRing { Z = -3, Width = 0.6, Height = 0.6 } },
+        });
+        var box = FuselageLoft.Build(spec.Fuselages[0]);
+        spec.Fuselages.Add(new FuselageSpec { Id = "b", Name = "Fixed", Kind = FuselageSpec.MeshKind, MeshIndex = 0, PaintArea = Area() });
+        spec.Shapes.Add(new ShapeSpec
+        {
+            Id = "c", Name = "Wedge", Mirror = true, Position = new[] { 3.0, 0, 1 }, Scale = new[] { 1.0, 0.5, 2 }, PaintArea = Area(),
+            Vertices = { new[] { 0.0, 0, 0 }, new[] { 1.0, 0, 0 }, new[] { 1.0, 0, 1 }, new[] { 0.0, 0, 1 }, new[] { 0.3, 1, 0.5 } },
+            Faces = { new[] { 0, 1, 2, 3 }, new[] { 1, 0, 4 }, new[] { 2, 1, 4 }, new[] { 3, 2, 4 }, new[] { 0, 3, 4 } },
+        });
+        spec.Wings.Add(new WingSpec
+        {
+            Id = "d", Name = "Wing", Mirror = true, Root = new[] { 1.0, 0, 0 }, Span = 5, RootChord = 3, TipChord = 1.2, SweepDeg = 25, PaintArea = Area(),
+            Surfaces = { new SurfaceSpec { Type = "aileron", FromPct = 50, ToPct = 90, ChordPct = 25 }, new SurfaceSpec { Type = "slat", FromPct = 10, ToPct = 80, ChordPct = 12 } },
+        });
+        var fixedMesh = new MeshData { Name = "Fixed", Vertices = box.Vertices.Select((v, i) => i % 3 == 0 ? v - 1.5f : v).ToArray(), Triangles = box.Triangles, TriangleMaterials = new int[box.Triangles.Length / 3] };
+        var cs = DesignGenerator.Generate(spec, new[] { fixedMesh });
+        var dir = TestPaths.NewScratch("paint");
+        try
+        {
+            var layout = Path.Combine(TestPaths.RepoRoot, "src", "OpenPlane.App", "wwwroot", "js", "builder", "paintlayout.js");
+            var js = RunNode(dir, $$"""
+                const P = await import({{Js(new Uri(layout).AbsoluteUri)}});
+                const soup = (p, t) => t.flatMap(i => [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]]);
+                const pod = spec.fuselages[0], one = spec.fuselages[1], shape = spec.shapes[0];
+                const l = G.loft(pod), s = G.shapeMesh(shape), t = [...l.indices], st = [...s.indices];
+                const uv = [...G.loftPaint(pod), ...Array((l.indices.length - l.duct) * 2).fill(-1)], suv = [...P.boxUv(s.positions, st, shape.scale, shape.paint_area.right)];
+                console.log(JSON.stringify({
+                  pod: { p: soup([...l.positions], t), uv, left: [...P.movedUv(uv, pod.paint_area.right, pod.paint_area.left)] },
+                  one: { p: soup(fixed.vertices, fixed.triangles), uv: [...P.boxUv(fixed.vertices, fixed.triangles, null, one.paint_area.right)] },
+                  shape: { p: soup([...s.positions], st), uv: suv, left: [...P.movedUv(suv, shape.paint_area.right, shape.paint_area.left)] },
+                  wings: G.buildWing(spec.wings[0]).map(w => ({ panel: w.paint, surfaces: w.surfaces.map(x => x.paint) })),
+                }));
+                """, ("spec", spec), ("fixed", fixedMesh));
+            if (js == null) return;
+            double[] N(Newtonsoft.Json.Linq.JToken t) => t.Select(x => (double)x).ToArray();
+
+            // Every painted corner the page has is in the game's mesh, at the same point with the same place on the sheet.
+            void Match(string what, MeshData m, double[] p, double[] uv, bool mirrored, OpenPlane.Core.Math.Vec3 at, double[]? scale = null)
+            {
+                Assert.NotNull(m.Uvs);
+                Assert.Equal(m.Vertices.Length / 3 * 2, m.Uvs!.Length);
+                Assert.Equal(p.Length / 3, m.Triangles.Length);
+                var there = new HashSet<(int, int, int, int, int)>();
+                foreach (int c in m.Triangles)
+                    for (int e = 0; e < 32; e++)   // both roundings of each number
+                    {
+                        int R(double v, int bit, double k) { double q = v * k; return (int)Math.Floor(q) + ((e >> bit) & 1); }
+                        there.Add((R(m.Vertices[c * 3], 0, 500), R(m.Vertices[c * 3 + 1], 1, 500), R(m.Vertices[c * 3 + 2], 2, 500), R(m.Uvs[c * 2], 3, 5000), R(m.Uvs[c * 2 + 1], 4, 5000)));
+                    }
+                for (int i = 0; i < p.Length / 3; i++)
+                {
+                    double x = p[i * 3] * (scale?[0] ?? 1) + at.X, y = p[i * 3 + 1] * (scale?[1] ?? 1) + at.Y, z = p[i * 3 + 2] * (scale?[2] ?? 1) + at.Z;
+                    var key = ((int)Math.Round((mirrored ? -x : x) * 500), (int)Math.Round(y * 500), (int)Math.Round(z * 500), (int)Math.Round(uv[i * 2] * 5000), (int)Math.Round(uv[i * 2 + 1] * 5000));
+                    Assert.True(there.Contains(key), $"{what}, corner {i}: {x:0.###} {y:0.###} {z:0.###} at {uv[i * 2]:0.####} {uv[i * 2 + 1]:0.####} isn't in the game's mesh");
+                }
+            }
+            MeshData Named(string part, bool leftCopy) => cs.Meshes.Single(m => m.Name.StartsWith(part, StringComparison.Ordinal) && m.Name.Contains("left", StringComparison.OrdinalIgnoreCase) == leftCopy);
+            var zero = new OpenPlane.Core.Math.Vec3(0, 0, 0);
+            Match("pod", Named("Pod", false), N(js["pod"]!["p"]!), N(js["pod"]!["uv"]!), false, zero);
+            Match("pod, left", Named("Pod", true), N(js["pod"]!["p"]!), N(js["pod"]!["left"]!), true, zero);
+            Match("fixed", Named("Fixed", false), N(js["one"]!["p"]!), N(js["one"]!["uv"]!), false, zero);
+            Match("shape", Named("Wedge", false), N(js["shape"]!["p"]!), N(js["shape"]!["uv"]!), false, new OpenPlane.Core.Math.Vec3(3, 0, 1), spec.Shapes[0].Scale);
+            Match("shape, left", Named("Wedge", true), N(js["shape"]!["p"]!), N(js["shape"]!["left"]!), true, new OpenPlane.Core.Math.Vec3(3, 0, 1), spec.Shapes[0].Scale);
+
+            void SamePatch(PaintPatch? mine, Newtonsoft.Json.Linq.JToken theirs)
+            {
+                Assert.NotNull(mine);
+                foreach (var (r, name) in new[] { (mine!.Top, "top"), (mine.Under, "under") })
+                {
+                    Assert.NotNull(r);
+                    var b = N(theirs[name]!);
+                    for (int i = 0; i < 4; i++) Assert.Equal(r![i], b[i], 5);
+                }
+            }
+            var wings = js["wings"]!.ToArray();
+            Assert.Equal(2, wings.Length); Assert.Equal(2, cs.Design.Wings.Count);
+            for (int i = 0; i < 2; i++)
+            {
+                SamePatch(cs.Design.Wings[i].Paint, wings[i]["panel"]!);
+                Assert.Equal(cs.Design.Wings[i].Surfaces.Count, wings[i]["surfaces"]!.Count());
+                for (int k = 0; k < cs.Design.Wings[i].Surfaces.Count; k++) SamePatch(cs.Design.Wings[i].Surfaces[k].Paint, wings[i]["surfaces"]![k]!);
+            }
+            Assert.True(cs.Design.Wings[1].Paint!.Top![0] >= left[0], "the left wing has its own place");
+        }
+        finally { TestPaths.TryDelete(dir); }
+    }
+
+    /// <summary>A moving shape goes the same way when it's tried in the builder (motion.js) as in the game (MotionDef), on both sides and on what it hangs on.</summary>
+    [Fact]
+    public void MovingShapesGoWhereTheGamePutsThem()
+    {
+        var spec = new PlaneSpec { Name = "Motion test" };
+        ShapeSpec Wedge(string id, MotionDef m) => new ShapeSpec
+        {
+            Id = id, Name = id, Mirror = true, Position = new[] { 1.4, -0.3, 0.5 }, Scale = new[] { 1.0, 0.5, 2 }, RotationDeg = new double[] { 10, 20, 5 }, Motion = m,
+            Vertices = { new[] { 0.0, 0, 0 }, new[] { 1.0, 0, 0 }, new[] { 1.0, 0, 1 }, new[] { 0.0, 0, 1 }, new[] { 0.3, 1, 0.5 } },
+            Faces = { new[] { 0, 1, 2, 3 }, new[] { 1, 0, 4 }, new[] { 2, 1, 4 }, new[] { 3, 2, 4 }, new[] { 0, 3, 4 } },
+        };
+        spec.Shapes.Add(Wedge("door", new MotionDef { Driver = "gear", Pivot = new[] { 1.5, 0.2, 0.7 }, Axis = new[] { 0.3, 0.1, 1.0 }, Amount = 75 }));
+        spec.Shapes.Add(Wedge("ramp", new MotionDef { Driver = "speed", Slide = true, Axis = new[] { 0.5, -1.0, 0.2 }, Amount = 0.4, From = 1, To = 2 }));
+        spec.Shapes.Add(Wedge("tab", new MotionDef { Driver = "roll", Pivot = new[] { 1.0, 0, 0 }, Axis = new[] { 1.0, 0, 0.1 }, Amount = 30 }));
+        spec.Shapes.Add(Wedge("flap", new MotionDef { Driver = "yaw", Pivot = new[] { 2.0, 0, 0 }, Axis = new[] { 0.0, 1, 0.1 }, Amount = -20, AttachedTo = "door" }));
+        var tries = new Dictionary<string, double> { ["gear"] = 0.6, ["speed"] = 1, ["roll"] = -0.7, ["yaw"] = 0.4 };
+        var cs = DesignGenerator.Generate(spec, new MeshData[0]);
+        var dir = TestPaths.NewScratch("motion");
+        try
+        {
+            var motion = Path.Combine(TestPaths.RepoRoot, "src", "OpenPlane.App", "wwwroot", "js", "builder", "motion.js");
+            var js = RunNode(dir, $$"""
+                const M = await import({{Js(new Uri(motion).AbsoluteUri)}});
+                console.log(JSON.stringify({ rows: spec.shapes.map(s => {
+                  const t = G.shapeTransform(s), at = s.vertices.map(v => t.toPlane(v));
+                  const r = M.movedBy(spec, s, tries), l = M.movedBy(spec, s, tries, true);
+                  // (The page draws the copy as the right one's mirror image.)
+                  const mat = M.matrixOf(r), viaMatrix = at.map(p => [0, 1, 2].map(i => mat[i] * p[0] + mat[4 + i] * p[1] + mat[8 + i] * p[2] + mat[12 + i]));
+                  return { right: at.map(r), viaMatrix, left: at.map(p => { const q = l(p); return [-q[0], q[1], q[2]]; }) };
+                }) }));
+                """, ("spec", spec), ("tries", tries));
+            if (js == null) return;
+            Vec3 Placed(MeshData m, Vec3 p)
+            {
+                for (var at = m; at?.Motion != null; at = at.Motion.ParentMesh is int i ? cs.Meshes[i] : null)
+                    if (tries.TryGetValue(at.Motion.Driver, out var share)) p = at.Motion.Place(p, share);
+                return p;
+            }
+            for (int s = 0; s < spec.Shapes.Count; s++)
+                foreach (var (side, k) in new[] { ("right", 0), ("left", 1) })
+                {
+                    var m = cs.Meshes[s * 2 + k];
+                    var game = new List<Vec3>();
+                    for (int i = 0; i < m.Vertices.Length; i += 3) game.Add(Placed(m, new Vec3(m.Vertices[i], m.Vertices[i + 1], m.Vertices[i + 2])));
+                    foreach (var what in k == 0 ? new[] { "right", "viaMatrix" } : new[] { "left" })
+                        foreach (var p in js["rows"]![s]![what]!)
+                        {
+                            var q = new Vec3((double)p[0]!, (double)p[1]!, (double)p[2]!);
+                            Assert.True(game.Min(g => (g - q).Length) < 1e-4, $"{m.Name} {what}: {q} is {game.Min(g => (g - q).Length):0.000} m from the game's");
+                        }
+                }
+        }
+        finally { TestPaths.TryDelete(dir); }
+    }
+
+    /// <summary>The camouflage schemes cover the plane with their own colours only, in fair shares, the belly included.</summary>
+    [Fact]
+    public void CamouflageUsesItsColours()
+    {
+        var dir = TestPaths.NewScratch("camo");
+        try
+        {
+            var camo = Path.Combine(TestPaths.RepoRoot, "src", "OpenPlane.App", "wwwroot", "js", "builder", "camo.js");
+            var js = RunNode(dir, $$"""
+                const C = await import({{Js(new Uri(camo).AbsoluteUri)}});
+                const rows = C.SCHEMES.map(s => {
+                  const hard = { ...s, soft: 0, seed: 3 }, f = C.pattern(hard, [-1, 1.5]), list = s.colors.map(C.rgbOf), out = [0, 0, 0];
+                  const share = list.map(() => 0); let other = 0, n = 0, worst = 0;
+                  for (let x = -6; x <= 6; x += 0.21) for (let z = -8; z <= 8; z += 0.17) for (const [y, up] of [[1, 1], [0.2, 0], [-0.8, -1]]) {
+                    f(x, y, z, up, out);
+                    if (!out.every(v => v >= 0 && v <= 255)) worst++;
+                    if (up < 0 && s.belly) { const b = C.rgbOf(s.belly); if (out.some((v, i) => Math.abs(v - b[i]) > 2)) worst++; continue; }
+                    n++;
+                    const i = list.findIndex(c => c.every((v, k) => Math.abs(v - out[k]) < 3));
+                    if (i < 0) other++; else share[i]++;
+                  }
+                  return { name: s.name, type: s.type, share: share.map(v => v / n), other: other / n, worst };
+                });
+                console.log(JSON.stringify({ rows }));
+                """);
+            if (js == null) return;
+            foreach (var r in js["rows"]!)
+            {
+                _out.WriteLine($"{r["name"]}: {string.Join(", ", r["share"]!.Select(x => $"{(double)x:P0}"))}, between colours {(double)r["other"]!:P0}");
+                Assert.Equal(0, (int)r["worst"]!);
+                if ((string)r["type"]! == "fade") continue;
+                Assert.True((double)r["other"]! < 0.12, $"{r["name"]}: {(double)r["other"]!:P0} is between its colours");
+                Assert.All(r["share"]!, x => Assert.True((double)x > 0.12, $"{r["name"]}: {string.Join(", ", r["share"]!)}"));
+            }
+        }
+        finally { TestPaths.TryDelete(dir); }
+    }
+
     /// <summary>Runs a node script that imports geometry.js as `G` and prints JSON; null when Node.js isn't installed.</summary>
     private Newtonsoft.Json.Linq.JObject? RunNode(string dir, string body, params (string name, object value)[] inputs)
     {
@@ -476,6 +841,142 @@ public class PreviewParityTests
             _out.WriteLine("Node.js isn't installed; the parity check was skipped.");
             return null;
         }
+    }
+
+    /// <summary>A part put on the skin stands on it: its underside touches where the cursor is and its own up points away from the surface.</summary>
+    [Fact]
+    public void PartsStandOnTheSkin()
+    {
+        var dir = TestPaths.NewScratch("skin");
+        try
+        {
+            var snap = Path.Combine(TestPaths.RepoRoot, "src", "OpenPlane.App", "wwwroot", "js", "builder", "snap.js");
+            var parts = Path.Combine(TestPaths.RepoRoot, "src", "OpenPlane.App", "wwwroot", "js", "builder", "parts.js");
+            var r = RunNode(dir, $$"""
+                const { Snapper, footOf, turnBetween } = await import({{Js(new Uri(snap).AbsoluteUri)}});
+                const { applyToPart, getItem } = await import({{Js(new Uri(parts).AbsoluteUri)}});
+                const box = [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
+                const spec = { fuselages: [], wings: [{ id: 'w', root: [1, 0, 0] }], shapes: [{ id: 'b', position: [1, 2, 3], rotation_deg: [20, 130, -50], scale: [0.5, 2, 1], vertices: box, faces: [] }],
+                  engines: [{ id: 'e', position: [0, 0, 0], diameter_m: 1.2 }], instruments: [{ id: 'i', kind: 'mfd', position: [0, 0, 0], rotation: [0, 0, 0, 1] }] };
+                const near = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+                let turn = 0, touch = 0, up = 0, nose = 0;
+                const ways = [[0,1,0],[0,-1,0],[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[0.6,0.8,0],[-0.48,-0.6,0.64]];
+                for (const n of ways) {
+                  for (const a of ways) turn = Math.max(turn, near(G.quatRotate(turnBetween(a, n), a), n));
+                  nose = Math.max(nose, Math.abs(Math.hypot(...turnBetween([0, 1, 0], n)) - 1));
+                  const s = JSON.parse(JSON.stringify(spec)), vp = { pickSurface: () => ({ point: [2, 1, -4], normal: n, key: 'wing:w' }), viewportAt: () => null };
+                  const m = new Snapper(vp, s, ['shape:b'], footOf(s, 'shape:b')).move('skin', 0, 0);
+                  const orig = JSON.parse(JSON.stringify(getItem(s, 'shape:b')));
+                  if (m.q) applyToPart(s, 'shape:b', orig, { type: 'rotate', q: m.q, pivot: m.pivot }, { multi: true });
+                  applyToPart(s, 'shape:b', JSON.parse(JSON.stringify(getItem(s, 'shape:b'))), { type: 'translate', d: m.d, pivot: m.pivot }, { multi: true });
+                  const f = footOf(s, 'shape:b');
+                  touch = Math.max(touch, near(f.at, [2, 1, -4])); up = Math.max(up, near(f.up, n));
+                }
+                const e = footOf(spec, 'engine:e'), i = footOf(spec, 'instrument:i'), w = footOf(spec, 'wing:w');
+                console.log(JSON.stringify({ turn, touch, up, nose, engine: e.gap([0, -1, 0]), engineTurns: !!e.up, instrument: i.gap([0, 1, 0]), wing: w.gap([1, 0, 0]) }));
+                """);
+            if (r == null) return;
+            _out.WriteLine(r.ToString(Newtonsoft.Json.Formatting.None));
+            Assert.True((double)r["turn"]! < 1e-6);
+            Assert.True((double)r["nose"]! < 1e-9);
+            Assert.True((double)r["touch"]! < 0.002);       // positions are kept to a tenth of a millimetre, turns to a thousandth of a degree
+            Assert.True((double)r["up"]! < 0.002);
+            Assert.Equal(0.6, (double)r["engine"]!, 6);
+            Assert.False((bool)r["engineTurns"]!);
+            Assert.Equal(0.004, (double)r["instrument"]!, 6);
+            Assert.True((double)r["wing"]! < 0);
+        }
+        finally { TestPaths.TryDelete(dir); }
+    }
+
+    /// <summary>The builder shows the same readings on an own page as the game, written the same way.</summary>
+    [Fact]
+    public void OwnPagesReadTheSameInTheBuilderAndTheGame()
+    {
+        var dir = TestPaths.NewScratch("readouts");
+        try
+        {
+            var readouts = Path.Combine(TestPaths.RepoRoot, "src", "OpenPlane.App", "wwwroot", "js", "builder", "readouts.js");
+            var values = new[] { 0, 0.004, -0.04, -0.3, 0.64, 0.805, 1, 2.5, 7, 41.6, -12.5, 359.7, 763.25, 5624 };
+            var asked = Readouts.All.SelectMany(r => values.SelectMany(v => new[] { false, true }.Select(b => new object[] { r, v, b }))).ToList();
+            var layout = new InstrumentDef { Kind = "hud", Readouts = new List<ReadoutDef> { new() { Reads = "fuel", X = 4, Y = -9, Size = 7, Bar = true }, new() { Reads = "nothing" }, new() { Reads = "heading", Bar = true }, new() { Reads = "path" } } };
+            var r = RunNode(dir, $$"""
+                const M = await import({{Js(new Uri(readouts).AbsoluteUri)}});
+                const all = Object.values(M.LAYOUTS).flat().map(l => l[2]);
+                const at = eye => M.sightOnGlass({ position: [0, 1.2, 3], rotation: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2], size: 0.14 }, eye);
+                // Two that lie over each other, or one that sticks out, on a ready layout.
+                const crossed = [];
+                for (const [kind, high] of [['hud', 0.8], ['screen', 0.75]]) for (const [name, , list] of M.LAYOUTS[kind]) {
+                  const boxes = list.filter(r => !M.isSymbol(r.reads)).map(r => { const [w, h] = M.spanOf(r, high); return [r.reads, r.x - w, r.x + w, r.y - h, r.y + h]; });
+                  if (list.some(r => r.reads === 'sight')) boxes.push(['the cross', -0.16, 0.16, 0, 0.9]);     // (where straight ahead lies on the ready cockpits' glass)
+                  boxes.forEach((a, i) => { if (a[1] < -1 || a[2] > 1 || a[3] < -1 || a[4] > 1) crossed.push(`${kind} ${name}: ${a} sticks out`);
+                    boxes.slice(i + 1).forEach(b => { if (a[1] < b[2] && b[1] < a[2] && a[3] < b[4] && b[3] < a[4]) crossed.push(`${kind} ${name}: ${a[0]} over ${b[0]}`); }); });
+                }
+                console.log(JSON.stringify({ crossed, says: asked.map(a => M.readoutText(...a)), hud: M.readingsFor('hud').map(x => x[0]), screen: M.readingsFor('screen').map(x => x[0]),
+                  kept: M.readoutsOf(layout), layouts: { hud: M.LAYOUTS.hud.map(l => l[2]), screen: M.LAYOUTS.screen.map(l => l[2]) },
+                  level: at([0, 1.2, 2.5]), higher: at([0.035, 1.228, 2.5]), behind: at([0, 1.2, 3.5]),
+                  low: (() => { const g = { position: [0.1, 1, 3], rotation: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2], size: 0.14 }; g.position = M.linedUp(g, M.sightOnGlass(g, [0, 1.2, 2.5])); return M.sightOnGlass(g, [0, 1.2, 2.5]); })() }));
+                """, ("asked", asked), ("layout", layout));
+            if (r == null) return;
+            Assert.Empty(r["crossed"]!.Select(x => (string)x!));
+            Assert.Equal(asked.Select(a => Readouts.Text((string)a[0], Convert.ToDouble(a[1]), (bool)a[2])), r["says"]!.Select(x => (string)x!));
+            Assert.Equal(Readouts.All.OrderBy(x => x, StringComparer.Ordinal), r["hud"]!.Select(x => (string)x!).OrderBy(x => x, StringComparer.Ordinal));
+            Assert.Equal(Readouts.All.Where(x => !Readouts.IsSymbol(x)).OrderBy(x => x, StringComparer.Ordinal), r["screen"]!.Select(x => (string)x!).OrderBy(x => x, StringComparer.Ordinal));
+            string Said(IEnumerable<ReadoutDef> l) => string.Join("; ", l.Select(x => FormattableString.Invariant($"{x.Reads} {x.X} {x.Y} {x.Size} {x.Bar} {x.Bare}")));
+            List<ReadoutDef> Read(Newtonsoft.Json.Linq.JToken t) => t.Select(x => OplanePackage.FromJson<ReadoutDef>(x.ToString())).ToList();
+            Assert.Equal(Said(Readouts.For(layout)), Said(Read(r["kept"]!)));
+            // The ready layouts hold only what fits, as it is.
+            foreach (var kind in new[] { "hud", "screen" })
+                foreach (var l in r["layouts"]![kind]!)
+                    Assert.Equal(Said(Read(l)), Said(Readouts.For(new InstrumentDef { Kind = kind, Readouts = Read(l) })));
+            // Straight ahead: the middle of a glass at the eye's height; up and to the right on a lower one.
+            Assert.Equal(new[] { 0.0, 0.0 }, r["level"]!.Select(x => System.Math.Round((double)x!, 6) + 0.0));
+            Assert.Equal(new[] { 0.5, 0.5 }, r["higher"]!.Select(x => System.Math.Round((double)x!, 6)));
+            Assert.Equal(Newtonsoft.Json.Linq.JTokenType.Null, r["behind"]!.Type);
+            Assert.Equal(new[] { 0.0, 0.4 }, r["low"]!.Select(x => System.Math.Round((double)x!, 2) + 0.0));
+        }
+        finally { TestPaths.TryDelete(dir); }
+    }
+
+    /// <summary>Every ready-made detail is a closed shape with its faces outwards that a plane can be saved with, and stands on the skin.</summary>
+    [Fact]
+    public void DetailsAreClosedShapes()
+    {
+        var dir = TestPaths.NewScratch("details");
+        try
+        {
+            var details = Path.Combine(TestPaths.RepoRoot, "src", "OpenPlane.App", "wwwroot", "js", "builder", "details.js");
+            var r = RunNode(dir, $$"""
+                const { DETAILS, detailShape } = await import({{Js(new Uri(details).AbsoluteUri)}});
+                const spec = { materials: [] };
+                const shapes = DETAILS.map(d => detailShape(spec, d, [0, 1, 0]));
+                console.log(JSON.stringify({ shapes, materials: spec.materials }));
+                """);
+            if (r == null) return;
+            var shapes = r["shapes"]!.Select(s => OplanePackage.FromJson<ShapeSpec>(s.ToString())).ToList();
+            Assert.True(shapes.Count >= 15);
+            Assert.Single(r["materials"]!);      // the dark ones share one
+            Assert.Equal(shapes.Count, shapes.Select(s => s.Name).Distinct().Count());
+            foreach (var s in shapes)
+            {
+                var edges = new HashSet<(int, int)>();
+                foreach (var f in s.Faces)
+                    for (var k = 0; k < f.Length; k++) Assert.True(edges.Add((f[k], f[(k + 1) % f.Length])), $"{s.Name}: two faces turn the same way along an edge");
+                Assert.All(edges, e => Assert.Contains((e.Item2, e.Item1), edges));
+                double six = 0;
+                foreach (var f in s.Faces)
+                    for (var k = 1; k + 1 < f.Length; k++)
+                    {
+                        double[] a = s.Vertices[f[0]], b = s.Vertices[f[k]], c = s.Vertices[f[k + 1]];
+                        six += a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+                    }
+                Assert.True(six > 0, $"{s.Name} is inside out");
+                Assert.InRange(s.Vertices.Min(v => v[1]), -0.06, 0.0);
+                Assert.InRange(s.Vertices.Max(v => v[1]), 0.005, 0.5);      // the flattest, a row of static wicks, stands 8 mm off the skin
+                Assert.InRange(Enumerable.Range(0, 3).Max(k => s.Vertices.Max(v => v[k]) - s.Vertices.Min(v => v[k])), 0.05, 2.0);
+            }
+        }
+        finally { TestPaths.TryDelete(dir); }
     }
 
     [Fact]

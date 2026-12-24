@@ -51,6 +51,9 @@ namespace OpenPlane.Core.Physics
     /// </summary>
     public static class Helicopter
     {
+        /// <summary>How far from the mast the balance point may sit before the stick can't level it well (m); the mod uses it too.</summary>
+        public const double MastReachM = 0.35;
+
         private const double G = FlightModel.Gravity;
 
         public static bool IsShaft(EngineDef e) => e.Type == "turboshaft";
@@ -201,7 +204,7 @@ namespace OpenPlane.Core.Physics
                         : C(CheckLevel.Problem, "Nothing cancels the main rotor's torque, so it would spin. Add a tail rotor, a ducted fan or a NOTAR tail, or a second main rotor turning the other way.");
                     break;
                 case "rotors":
-                    yield return C(CheckLevel.Note, $"Its {h.Layout} rotors cancel each other's torque. {(h.Layout == "tandem" ? "Tandem" : "Coaxial")} helicopters need OpenPlane's own rotor system, which comes after the first helicopter update.");
+                    yield return C(CheckLevel.Note, $"Its {h.Layout} rotors cancel each other's torque. In the game both turn where you placed them; one rotor system between them does the lifting.");
                     break;
                 default:
                     if (h.TailThrustN > 0 && h.TailThrustN < h.TailThrustNeededN)

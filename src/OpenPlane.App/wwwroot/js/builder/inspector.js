@@ -1,12 +1,19 @@
 // Properties: the settings of whatever is selected (or of the plane), plus Edit-mode tools for the part being edited.
 // Number boxes scrub like Blender's: drag sideways on one to change it, click to type.
+import { wingSection, camberLine } from './wingsection.js';
+import { halfThickness } from './wingshape.js';
 import { SKIN_STYLES, WEAR_LEVELS } from './skin.js';
-import { html, esc, fmt, fmtKg, donorLabel, DONORS, HELI_DONORS } from '../ui.js';
+import { html, esc, fmt, fmtKg, donorLabel, donorName, DONORS, HELI_DONORS, STOCK_COCKPITS } from '../ui.js';
 import { icon } from '../icons.js';
-import { buildWing, quadArea, propThrustN, hasTwin, engineThrust, shapeFaces, triangulate, eulerToQuat, quatToEuler } from './geometry.js';
+import { buildWing, quadArea, isPropEngine, propThrustN, hasTwin, engineThrust, shapeFaces, triangulate, eulerToQuat, quatToEuler, faceAlong } from './geometry.js';
 import { KIND_LABEL, parseKey, getItem, paletteOf, newMaterialId, eyeOf } from './parts.js';
-import { PRESETS, MODE_LABEL, countOf } from './editmode.js';
+import { MODE_LABEL, countOf } from './editmode.js';
+import { SECTIONS as RING_SECTIONS, ENDS, sectionPicture, endPicture } from './sections.js';
+import { DRIVERS, MOTION_PRESETS, driverOf, isStick, amountOf, suggestMotion } from './motion.js';
+import { MUNITION_KINDS, stationKind, isPowered, munitionOf } from './munitions.js';
 import { INSTRUMENT_KINDS, LIGHT_KINDS, LIGHT_COLORS } from './defaults.js';
+import { KINDS as OPENING_KINDS, READY as READY_OPENINGS, MAX_IN_ROW } from './openings.js';
+import { LAYOUTS, MAX_READOUTS, USUAL_SIZE, SMALLEST, BIGGEST, linedUp, spanOf, readoutsOf, readingsFor, readoutLabel, isSymbol, isNumber, canBar, drawReadouts, sightOnGlass } from './readouts.js';
 
 const WEAPONS = [
   ['missile-ir', 'IR (heat-seeking) missiles'], ['missile-radar', 'Radar missiles'], ['missile-ground', 'Ground-attack missiles'],
@@ -25,7 +32,6 @@ const ROLE_DEFAULTS = {
   ruddervator: { min: -20, max: 20, servo: 90, inputs: [['pitch', 20], ['yaw', 20]] }, airbrake: { min: 0, max: 60, servo: 45, inputs: [['brake', 60]] },
   slat: { min: 0, max: 25, servo: 20, inputs: [['flaps', 25]] }, 'split-rudder': { min: 0, max: 45, servo: 90, inputs: [['yaw', 45]] },
 };
-const NOT_IN_GAME = '<span class="tag-soon" title="Saved with the plane, but the OpenPlane mod does not use it in the game yet.">not in game yet</span>';
 const MATERIAL_KINDS = [['paint', 'Paint (solid)'], ['glass', 'Glass (see-through)'], ['light', 'Light colour (glows)']];
 const KIND_WORD = { paint: 'paint', glass: 'glass', light: 'light' };
 const READINGS = [
@@ -35,12 +41,15 @@ const READINGS = [
 ];
 // What a screen shows and what moves a lever in the game (the instrument's "reads").
 const SCREEN_PAGES = [['', 'Nothing (a plain green display)'], ['flight', 'Flight: attitude, speed, altitude, heading, g'], ['engine', 'Engine: engine speed, throttle and fuel bars'], ['nav', 'Navigation: heading, height above the ground, climb rate'],
-  ['tactical', "Radar and map: the game's own tactical screen (working)"], ['camera', "Targeting camera: the game's own camera picture (working)"], ['fuel', 'Fuel: what is left'],
-  ['weapons', 'Weapons: the selected weapon and its ammunition'], ['threat', 'Threats: missiles coming, the nearest one\'s bearing and distance']];
+  ['tactical', "Radar and map: the game's own tactical screen (working)"], ['camera', "Targeting and landing camera: the game's own picture (working)"], ['fuel', 'Fuel: what is left'],
+  ['weapons', 'Weapons: the selected weapon and its ammunition'], ['threat', 'Threats: missiles coming, the nearest one\'s bearing and distance'],
+  ['own', 'Your own page: you choose what is on it and where']];
 const WARNING_READS = [['master', 'Master caution: any warning'], ['missile', 'Missile coming (blinks)'], ['fuel-low', 'Low fuel (under 15 %)'], ['stall', 'Stall: slow at a high angle of attack (blinks)'], ['gear', 'Landing gear down (green)'], ['damage', 'Damage: a part has broken off']];
 const SCREEN_HELP = {
   flight: 'A small primary flight display: an attitude ball with airspeed (knots) on the left, altitude (feet) on the right, heading on top, g and angle of attack below.',
   engine: 'Three bars with numbers: engine speed, throttle and fuel left.',
+  camera: 'The target you have picked, close up. With the wheels down it looks out from under the belly for the landing; the "landing camera" choice in the game\'s own settings says on which planes.',
+  own: 'Drag what you want to see to where you want it.',
   nav: 'A heading needle with the heading, the height above the ground (feet) and the climb rate (feet a minute).',
 };
 const LEVER_MOTIONS = [['', 'Nothing (it stays still)'], ['throttle', 'The throttle (forward for more power)'], ['gear', 'The landing gear (down with the gear)'], ['stick', 'The stick (pitch and roll)']];
@@ -157,6 +166,17 @@ function group(title, ...children) {
   return el;
 }
 
+/**
+ * A piece of a panel that shows checked numbers. Each new check draws it again, and nothing else in the panel: the numbers
+ * come in a moment after a change, while the player may still be typing in a field.
+ */
+function live(ctx, draw) {
+  const el = html('<div class="live"></div>');
+  el.refresh = a => el.replaceChildren(...[draw(a)].flat().filter(Boolean));
+  el.refresh(ctx.analysis);
+  return el;
+}
+
 function row2(a, b) { const el = html(`<div class="row2"></div>`); el.append(a, ...(b ? [b] : [])); return el; }
 
 /** A colour picker; `set([r, g, b], final)` while picking and when the picker closes. */
@@ -231,6 +251,7 @@ export function renderInspector(host, ctx) {
     case 'gun': gunFields(host, ctx, item, set, nameField); break;
     case 'reference': referenceFields(host, ctx, item, set, nameField); break;
     case 'decal': decalFields(host, ctx, item, set, nameField); break;
+    case 'opening': openingFields(host, ctx, item, set, nameField); break;
     case 'instrument': instrumentFields(host, ctx, item, set, nameField); break;
     case 'light': lightFields(host, ctx, item, set, nameField); break;
     case 'cockpit': cockpitFields(host, ctx, item, set); break;
@@ -248,6 +269,9 @@ function multiFields(host, ctx) {
     button('Delete', 'trash', () => ctx.run('delete'), { keys: 'X' }));
   g.append(grid);
   host.append(g);
+  if (ctx.actions.instrumentsSelected?.() > 1) host.append(group('Instruments',
+    btnRow(button('Line up', '', () => ctx.actions.arrange?.('row'), { title: 'All at the height and depth of the active one' }), button('Space evenly', '', () => ctx.actions.arrange?.('space'), { title: 'Equal gaps between the outer two' }),
+      button('Same size', '', () => ctx.actions.arrange?.('size'), { title: 'The size of the active one' }), button('Face the pilot', 'cockpit', () => ctx.actions.arrange?.('face')))));
   host.append(note('Moving, rotating and scaling several parts turns and scales them around their middle (the median of their origins), like Blender.'));
 }
 
@@ -279,6 +303,7 @@ function editTools(host, ctx, item, set) {
     op('Subdivide', 'smooth', 'subdivideApply', '', 'Smooth the shape once and keep the new vertices');
     op('Outside out', 'refresh', 'recalc', 'Shift+N', 'Make every face point outwards');
     op('Flip faces', 'mirror', 'flip', '', 'Turn the selected faces inside out');
+    op('Hinge here', 'rotate', 'hingeHere', '', 'Make the shape turn about the selected edge in flight');
   } else if (kind === 'wing') {
     op('Sweep', 'wing', 'wingSweep', '', 'Drag to change the sweep');
     op('Dihedral', 'wing', 'wingDihedral', '', 'Drag to change the dihedral');
@@ -286,9 +311,7 @@ function editTools(host, ctx, item, set) {
   }
   g.append(grid);
   if (kind === 'fuselage' && (e.mode === 'ring' || count)) {
-    const pr = html(`<div class="insp-sub"><span class="label-caps">Cross-section of the selected rings</span><div class="preset-row"></div></div>`);
-    PRESETS.forEach(p => pr.querySelector('.preset-row').append(button(p.label, '', () => ctx.actions.preset(p.id))));
-    g.append(pr);
+    g.append(sectionPicker(ctx, count ? 'Cross-section of the selected rings' : 'Cross-section of every ring', true));
   }
   if (kind === 'wing' && e.mode === 'face' && count === 1) {
     const sid = [...e.sel][0];
@@ -315,21 +338,31 @@ function planeFields(host, ctx, set) {
     host.append(box);
   }
 
-  const autoName = a?.donor ? donorLabel(a.donor) : 'picked from the engines and size';
+  const autoName = x => `Automatic: ${x?.donor ? donorLabel(x.donor) : 'picked from the engines and size'}`;
   // A helicopter (it has a main rotor) is built on a stock helicopter; a plane on a stock plane.
   const heli = (s.rotors || []).some(r => (r.role || 'main') === 'main');
   const donors = heli ? HELI_DONORS : DONORS;
-  host.append(group('Built on', select(heli ? 'Stock helicopter it is built on' : 'Stock plane it is built on', s.donor in donors ? s.donor : 'auto',
-    [['auto', `Automatic: ${autoName}`], ...Object.keys(donors).map(k => [k, donorLabel(k)])], v => set(p => { p.donor = v; }, true)),
+  const donor = select(heli ? 'Stock helicopter it is built on' : 'Stock plane it is built on', s.donor in donors ? s.donor : 'auto',
+    [['auto', autoName(a)], ...Object.keys(donors).map(k => [k, donorLabel(k)])], v => set(p => { p.donor = v; }, true));
+  host.append(group('Built on', donor, live(ctx, x => { const auto = donor.querySelector('option[value="auto"]'); if (auto) auto.textContent = autoName(x); return null; }),
   html(`<span class="faint small">Your plane reuses this stock plane's systems, landing gear and weapon mounts (and its cockpit view, if you choose), and appears in hangars that offer it.</span>`)));
 
   host.append(paintSection(ctx, set));
 
-  const est = a?.flight;
+  const rankAuto = x => (x?.game ? `Automatic: ${x.game.rank}` : 'Automatic');
+  const rank = select('Rank needed', s.game?.rank ?? 'auto', [['auto', rankAuto(a)], ...[0, 1, 2, 3, 4, 5, 6].map(r => [r, String(r)])], v => set(p => { p.game = { ...(p.game || {}), rank: v === 'auto' ? undefined : +v }; }, true));
+  host.append(group('Price and rank',
+    row2(num('Price', s.game?.price_m || 0, (v, f) => set(p => { p.game = { ...(p.game || {}), price_m: v > 0 ? v : undefined }; }, f, { inspector: false }), { unit: 'M$', step: 5, min: 0, max: 5000, digits: 1 }),
+      rank),
+    live(ctx, x => {
+      const auto = rank.querySelector('option[value="auto"]'); if (auto) auto.textContent = rankAuto(x);
+      return html(`<span class="faint small">What it costs in missions. 0 works it out from weight, stealth and speed${x?.game ? ` (now ${x.game.price_m} million)` : ''}. Stock planes go from 11.5 to 390.</span>`);
+    })));
+
   host.append(group('Weight',
     row2(num('Empty weight', s.mass?.empty_kg || 0, (v, f) => set(p => { p.mass = { ...(p.mass || {}), empty_kg: v }; }, f, { inspector: false }), { unit: 'kg', step: 50, min: 0, digits: 0 }),
-      num('Fuel', s.mass?.fuel_kg || 0, (v, f) => set(p => { p.mass = { ...(p.mass || {}), fuel_kg: v }; }, f, { inspector: false }), { unit: 'kg', step: 50, min: 0, digits: 0 })),
-    html(`<span class="faint small">0 means "work it out from the shape"${est ? ` (now ${fmtKg(est.empty_mass_kg)} empty, ${fmtKg(est.fuel_mass_kg)} fuel)` : ''}.</span>`)));
+      num((s.engines || []).length && s.engines.every(e => e.variant === 'electric') ? 'Battery' : 'Fuel', s.mass?.fuel_kg || 0, (v, f) => set(p => { p.mass = { ...(p.mass || {}), fuel_kg: v }; }, f, { inspector: false }), { unit: 'kg', step: 50, min: 0, digits: 0 })),
+    live(ctx, x => html(`<span class="faint small">0 means "work it out from the shape"${x?.flight ? ` (now ${fmtKg(x.flight.empty_mass_kg)} empty, ${fmtKg(x.flight.fuel_mass_kg)} fuel)` : ''}.</span>`))));
 
   host.append(group('Fly-by-wire',
     row2(num('G limit', s.handling?.g_limit || 0, (v, f) => set(p => { p.handling = { ...(p.handling || {}), g_limit: v }; }, f, { inspector: false }), { unit: 'g', step: 0.5, min: 0, max: 20, digits: 1 }),
@@ -337,11 +370,45 @@ function planeFields(host, ctx, set) {
     html(`<span class="faint small">0 uses the stock plane's limits. The game's fly-by-wire keeps to both: the G limit (4 to 12 g) and the angle-of-attack limit (10 to 60°).</span>`)));
 
   const sensors = s.sensors || {};
-  const sensorBox = group(`Sensors and defences ${NOT_IN_GAME}`);
-  [['radar', 'Radar'], ['irst', 'Infrared search and track'], ['targeting_pod', 'Targeting pod'], ['radar_warning', 'Radar warning receiver'], ['countermeasures', 'Flares and chaff'], ['jammer', 'Jammer']]
-    .forEach(([k, label]) => sensorBox.append(check(label, sensors[k], v => set(p => { p.sensors = { ...(p.sensors || {}), [k]: v }; }, true))));
-  sensorBox.append(html(`<span class="faint small">In the game your plane has the stock plane's sensors for now.</span>`));
+  const setSensor = (k, v, f = true, o) => set(p => { p.sensors = { ...(p.sensors || {}), [k]: v }; }, f, o);
+  const sensorBox = group('Radar and sensors',
+    select('Sensors in the game', sensors.own ? 'own' : 'stock', [['stock', 'The stock plane\'s'], ['own', 'This plane\'s own']], v => setSensor('own', v === 'own' ? true : undefined)));
+  if (sensors.own) {
+    sensorBox.append(check('Radar', sensors.radar, v => setSensor('radar', v)));
+    if (sensors.radar) sensorBox.append(row2(
+      num('Radar range', sensors.radar_range_km || 50, (v, f) => setSensor('radar_range_km', v, f, { inspector: false }), { unit: 'km', step: 5, min: 10, max: 150, digits: 0 }),
+      num('Looks to each side', sensors.radar_angle_deg || 60, (v, f) => setSensor('radar_angle_deg', v, f, { inspector: false }), { unit: '°', step: 5, min: 15, max: 180, digits: 0 })));
+    sensorBox.append(check('Infrared search and track', sensors.irst, v => setSensor('irst', v), 'spots planes and vehicles by sight from further off'));
+    sensorBox.append(html(`<span class="faint small">Stock fighters have a 40 to 50 km radar that looks 30° to each side; bombers 50 km and 60°. More range and width draw more of the plane's power.</span>`));
+  }
   host.append(sensorBox);
+
+  if (sensors.own) {
+    const defenceBox = group('Defences',
+      check('Flares', sensors.countermeasures, v => setSensor('countermeasures', v), 'against heat seekers'));
+    if (sensors.countermeasures) defenceBox.append(num('How many flares', sensors.flares || 0, (v, f) => setSensor('flares', v > 0 ? Math.round(v) : undefined, f, { inspector: false }), { step: 8, min: 0, max: 600, digits: 0, hint: '0 = as the stock plane' }));
+    defenceBox.append(check('Radar jammer', sensors.jammer, v => setSensor('jammer', v), 'against radar-guided missiles; runs on the plane\'s power'),
+      check('Targeting laser', sensors.targeting_pod, v => setSensor('targeting_pod', v), 'laser-guided weapons need it'));
+    host.append(defenceBox);
+  }
+
+  const pr = s.protection || {};
+  const setPr = (k, v) => set(p => { p.protection = { ...(p.protection || {}), [k]: v || undefined }; }, true);
+  host.append(group('Protection',
+    select('Armour', pr.armor || 'stock', [['stock', 'As on the stock plane'], ['none', 'None: bare airframe'], ['light', 'Light: rifle rounds'], ['medium', 'Medium: heavy machine guns'], ['heavy', 'Heavy: a ground attack plane\'s']], v => setPr('armor', v === 'stock' ? null : v)),
+    check('Self-sealing tanks', pr.self_sealing, v => setPr('self_sealing', v), 'leak a fifth as fast, catch fire half as easily'),
+    html(`<span class="faint small">Plate goes round the cockpit, engines and body, half as thick on the wings. Its weight is in the weight list.</span>`)));
+
+  const st = s.stealth || {};
+  const setStealth = (k, v) => set(p => { p.stealth = { ...(p.stealth || {}), [k]: v || undefined }; }, true);
+  const size = m2 => (m2 >= 1 ? m2.toFixed(1) : m2 >= 0.01 ? m2.toFixed(2) : m2.toFixed(4)) + ' m²';
+  host.append(group('Stealth',
+    select('Radar-absorbing coating', st.coating || 'none', [['none', 'None'], ['partial', 'Partial: edges and joints'], ['full', 'Full: skin and canopy']], v => setStealth('coating', v === 'none' ? null : v)),
+    check('Curved intakes', st.hidden_intakes, v => setStealth('hidden_intakes', v), 'hide the engine faces from radar'),
+    check('Shielded exhaust', st.shielded_exhaust, v => setStealth('shielded_exhaust', v), 'less than half the heat, and a smaller return from behind'),
+    live(ctx, x => { const seen = x?.signature; return [seen ? html(`<table class="seen-table"><thead><tr><th></th><th>Radar size</th><th>Seen by a fighter's radar</th></tr></thead><tbody>
+      ${[['Front', seen.front_m2, seen.front_km], ['Side', seen.side_m2, seen.side_km], ['Behind', seen.rear_m2, seen.rear_km]].map(([k, m2, km]) => `<tr><td>${k}</td><td class="num">${size(m2)}</td><td class="num">${Math.round(km)} km</td></tr>`).join('')}</tbody></table>`) : null,
+    seen ? html(`<span class="faint small">${seen.front_causes?.length ? `From the front it's mostly ${esc(seen.front_causes[0])}. ` : ''}Shape counts most: sweep the edges, cant the fins and avoid flat sides. Weapons outside add to it. Stock planes go from 0.001 m² (stealth jets) to 0.6 m² (attack planes). By eye it's seen from ${(seen.visible_m / 1000).toFixed(1)} km.</span>`) : null]; })));
 
   const never = new Set(s.loadout?.never || []);
   const neverBox = group('Never carries');
@@ -402,6 +469,7 @@ function materialUse(spec, sourceMeshes, i) {
   const byId = o => { if (id && o?.material_id === id) parts++; };
   (spec.fuselages || []).forEach(byId);
   (spec.shapes || []).forEach(byId);
+  for (const o of spec.openings || []) { byId(o); byId({ material_id: o.frame_material_id }); }
   for (const w of spec.wings || []) {
     byId(w);
     (w.surfaces || []).forEach(byId);
@@ -426,6 +494,7 @@ function removeMaterial(spec, i) {
   const shift = v => (v === i ? null : v > i ? v - 1 : v);
   (spec.fuselages || []).forEach(byId);
   (spec.shapes || []).forEach(byId);
+  for (const o of spec.openings || []) { byId(o); if (id && o.frame_material_id === id) o.frame_material_id = null; }
   for (const w of spec.wings || []) {
     byId(w);
     (w.surfaces || []).forEach(byId);
@@ -553,6 +622,48 @@ function interiorField(item, set) {
   return check('Interior piece', item.interior, v => set(it => { if (v) it.interior = true; else delete it.interior; }, true, { outline: true }), '(seen from the cockpit, no drag)');
 }
 
+/** Buttons with little pictures: [key, label, svg]. */
+function pictures(list, run, now = null) {
+  const grid = html('<div class="pic-grid"></div>');
+  for (const [key, label, pic] of list) {
+    const b = html(`<button type="button" class="pic-btn" title="${esc(label)}" aria-pressed="${key === now}">${pic}<span>${esc(label)}</span></button>`);
+    b.onclick = () => run(key);
+    grid.append(b);
+  }
+  return grid;
+}
+
+/** The ready-made cross-sections and the player's own; in Edit mode for the selected rings, with copy, paste, blend and keep. */
+function sectionPicker(ctx, title, editing) {
+  const A = ctx.actions, el = html(`<div class="insp-sub"><span class="label-caps">${esc(title)}</span></div>`), mine = A.mySections();
+  el.append(pictures(RING_SECTIONS.map(s => [s.id, s.label, sectionPicture(s.id)]), id => A.section(id)));
+  if (mine.length) el.append(html('<span class="faint small">My cross-sections</span>'), pictures(mine.map(p => [p.id, p.name, sectionPicture(p.section)]), id => A.section(mine.find(p => p.id === id).section)));
+  if (!editing) return el;
+  const row = html('<div class="btn-row"></div>'), n = A.ringsPicked();
+  const add = (label, run, on, title) => { const b = button(label, '', run, { title }); b.classList.add('small'); b.disabled = !on; row.append(b); };
+  add('Copy', A.copySection, n === 1, 'Remember the selected ring\'s shape, also for other bodies and planes');
+  add('Paste', () => A.section(A.copiedSection()), !!A.copiedSection(), 'Give the rings the copied shape, in the size they have');
+  add('Blend', A.blendSections, n >= 2, 'The rings between the first and the last selected one go from the one\'s shape to the other\'s');
+  add('Keep…', A.keepSection, n === 1, 'Save the selected ring\'s shape for every plane');
+  el.append(row);
+  return el;
+}
+
+/** Nose and tail shapes: one click, then the length and how high the tip is. */
+function endsGroup(ctx, f) {
+  const A = ctx.actions, g = group('Nose and tail');
+  for (const nose of [true, false]) {
+    const now = A.endOf(nose), what = nose ? 'Nose' : 'Tail';
+    g.append(html(`<span class="faint small">${what}</span>`), pictures(ENDS.map(e => [e.id, (!nose && e.tail) || e.label, endPicture(e.id, nose)]), id => A.shapeEnd(nose, { id }, true), now?.id));
+    if (!now) continue;
+    g.append(row2(num(`${what} length`, now.length, (v, fin) => A.shapeEnd(nose, { length: v }, fin), { unit: 'm', step: 0.1, min: 0.05 }),
+      num('Tip up / down', now.rise, (v, fin) => A.shapeEnd(nose, { rise: v }, fin), { unit: 'm', step: 0.05 })));
+    if (now.starts.length > 1) g.append(select('Starts at', now.starts[0][0], now.starts, v => A.shapeEnd(nose, { shoulder: +v, length: null }, true)));
+  }
+  g.append(html('<span class="faint small">Puts new rings there, in the body\'s own cross-section. The rest stays as it is.</span>'));
+  return g;
+}
+
 function loftFields(host, ctx, f, set, nameField) {
   host.append(group('', nameField(), mirrorField(f, set, 'body (for twin booms or pods)')));
   host.append(group('Look', materialField(ctx, 'Material', materialValue(ctx.spec, f.material_id), v => set((it, spec) => { it.material_id = pickMaterial(spec, v); }, true)),
@@ -566,6 +677,15 @@ function loftFields(host, ctx, f, set, nameField) {
     row2(select('Sides around', sides, sideOptions, v => ctx.actions.setSides(parseInt(v, 10))),
       select('Smooth along the body', String(f.smooth || 0), [['0', 'Off'], ['1', 'Smooth (×2 rings)'], ['2', 'Smoother (×4)'], ['3', 'Smoothest (×8)']], v => set(it => { it.smooth = parseInt(v, 10); }, true))),
     html(`<span class="faint small">Smoothing curves the body through its rings (in the game too). Press <kbd>Tab</kbd> to edit the rings and their vertices.</span>`)));
+
+  if (!ctx.edit) host.append(group('', sectionPicker(ctx, 'Cross-section of the whole body', false)));
+  host.append(endsGroup(ctx, f));
+
+  if (f.tilts || tiltingEngines(ctx.spec)) host.append(group('Tilting', check('Tilts up with the propellers', f.tilts, v => set(it => { if (v) it.tilts = true; else delete it.tilts; }, true), '(a tilting engine\'s nacelle)'), ...(f.tilts ? [tiltSlider(ctx)] : [])));
+  host.append(group('Open ends',
+    row2(num('Open nose, depth', f.open_nose || 0, (v, fin) => set(it => { it.open_nose = Math.max(0, v); }, fin), { unit: 'm', step: 0.1, min: 0 }),
+      num('Open tail, depth', f.open_tail || 0, (v, fin) => set(it => { it.open_tail = Math.max(0, v); }, fin), { unit: 'm', step: 0.1, min: 0 })),
+    html(`<span class="faint small">Hollows the body out from its end: an air intake at the nose, a jet's nozzle at the tail. 0 keeps it closed.</span>`)));
 
   const list = html(`<div class="insp-group"><span class="label-caps">Rings (nose to tail)</span><div class="ring-list"></div>
       <div class="btn-row"><button type="button" class="btn small" data-add="nose">${icon('plus', 'sm')}Ring at nose</button><button type="button" class="btn small" data-add="tail">${icon('plus', 'sm')}Ring at tail</button></div></div>`);
@@ -633,7 +753,55 @@ function shapeFields(host, ctx, s, set, nameField) {
     select('Subdivision', String(level), [['0', 'Off'], ['1', 'Level 1'], ['2', 'Level 2'], ['3', 'Level 3']], v => set(it => { it.subdivision = parseInt(v, 10); }, true)),
     html(`<dl class="kv"><dt>Vertices</dt><dd>${(s.vertices || []).length}</dd><dt>Faces</dt><dd>${faces.length}</dd><dt>Triangles in game</dt><dd>${(tris * Math.pow(4, level)).toLocaleString()}</dd></dl>`),
     html(`<span class="faint small">Subdivision smooths the shape in the game too. Shapes count as body (weight, drag and balance) unless they are interior pieces.</span>`)));
+  host.append(motionGroup(ctx, s, set));
   host.append(group('', html(`<span class="faint small">Press <kbd>Tab</kbd> to edit vertices, edges and faces: extrude, inset, loop cut, merge.</span>`)));
+}
+
+/** How a shape moves in flight: ready-made movements, what drives it, its hinge, and a slider to try it. */
+function motionGroup(ctx, s, set) {
+  const m = s.motion;
+  const g = group('Moves in flight');
+  const put = p => set(it => { it.motion = { ...it.motion, ...p }; }, true, { outline: true });
+  const live = (p, f) => set(it => { it.motion = { ...it.motion, ...p }; }, f);
+  const row = html('<div class="preset-row"></div>');
+  for (const [id, label] of MOTION_PRESETS) row.append(button(label, '', () => {
+    if (id === 'canopy' && s.id === 'canopy' && ctx.actions.canopyOpens) return ctx.actions.canopyOpens(true);   // its frame goes with the glass
+    set(it => { it.motion = suggestMotion(s, id, ctx.actions.bodyMid?.() ?? 0); }, true, { outline: true });
+    ctx.actions.tryMotion?.(suggestMotion(s, id).driver, id === 'dish' ? 0 : 1);
+  }));
+  if (!m) {
+    g.append(html(`<span class="faint small">Gear doors, airbrakes, an opening canopy, a radar dish: pick what it is and it gets a hinge where such a piece has one. You can change everything afterwards.</span>`), row);
+    return g;
+  }
+  const spin = m.driver === 'spin', slide = !!m.slide && !spin, none = m.driver === 'none', tilt = m.driver === 'tilt';
+  g.append(select('Moved by', m.driver, DRIVERS.map(([id, label]) => [id, label]), v => put({ driver: v, ...(v === 'spin' ? { amount: 30, slide: undefined } : m.driver === 'spin' ? { amount: 90 } : {}), ...(v === 'speed' ? { from: 1, to: 2 } : m.driver === 'speed' ? { from: 0, to: 1 } : {}) })),
+    html(`<span class="faint small">${esc(driverOf(m.driver)[2])}</span>`));
+  if (!none) {
+    const stick = isStick(m.driver), t = +ctx.actions.motionTry?.(m.driver) || 0;
+    const id = fid(), el = html(`<label class="slider-field" for="${id}" title="Only looks: nothing is saved"><span>Try it</span><span class="mono">${Math.round(t * 100)}%</span><input type="range" id="${id}" min="${stick ? -100 : 0}" max="100" value="${Math.round(t * 100)}"></label>`);
+    el.querySelector('input').addEventListener('input', e => { el.querySelector('.mono').textContent = `${e.target.value}%`; ctx.actions.tryMotion?.(m.driver, e.target.value / 100); });
+    g.append(el);
+  }
+  if (!none && !tilt) {
+    if (!spin) g.append(select('It', slide ? 'slide' : 'turn', [['turn', 'Turns on a hinge'], ['slide', 'Slides']], v => put({ slide: v === 'slide' || undefined, amount: v === 'slide' ? 0.3 : 45 })));
+    g.append(row2(num(spin ? 'Turns' : slide ? 'Slides by' : 'Turns by', amountOf(m), (v, f) => live({ amount: v }, f), spin ? { unit: '/min', step: 1, min: -6000, max: 6000, digits: 1 } : slide ? { unit: 'm', step: 0.02, min: -20, max: 20, digits: 3 } : { unit: '°', step: 5, min: -360, max: 360, digits: 1 }),
+      spin ? html('') : num('Takes', m.seconds ?? 0.5, (v, f) => live({ seconds: v }, f), { unit: 's', step: 0.1, min: 0, max: 30, digits: 1 })));
+    if (!slide) g.append(vec3('Hinge at', m.pivot, (v, f) => live({ pivot: v }, f), { step: 0.02 }));
+    g.append(vec3(slide ? 'Slides towards' : 'Hinge along', m.axis, (v, f) => live({ axis: v }, f), { unit: '', step: 0.1, digits: 3 }));
+    if (m.driver === 'speed') g.append(row2(num('Starts at', m.from ?? 1, (v, f) => live({ from: v }, f), { unit: 'Mach', step: 0.05, min: 0, max: 5, digits: 2 }), num('All the way at', m.to ?? 2, (v, f) => live({ to: v }, f), { unit: 'Mach', step: 0.05, min: 0.01, max: 6, digits: 2 })));
+    if (!slide) g.append(html(`<span class="faint small">The blue line is the hinge. To put it on an edge: <kbd>Tab</kbd>, select that edge, then Hinge here.</span>`));
+  }
+  const others = (ctx.spec.shapes || []).filter(x => x.id !== s.id && x.motion && !hangsOn(ctx.spec, x, s.id));
+  if (others.length || m.attached_to) g.append(select('Hangs on', m.attached_to || '', [['', 'The plane'], ...others.map(x => [x.id, x.name || 'Shape'])], v => put({ attached_to: v || undefined })));
+  g.append(html(`<span class="faint small">It moves in the game too. Drag and lift don't change with it, and decals don't stick to it (paint does).</span>`),
+    btnRow(button('Stop it moving', 'trash', () => set(it => { delete it.motion; }, true, { outline: true }))), group('Ready-made', row));
+  return g;
+}
+
+/** Whether a shape already hangs (also through others) on the one with this id. */
+function hangsOn(spec, x, id) {
+  for (let i = 0; i < 50 && x; i++) { if (x.motion?.attached_to === id) return true; x = (spec.shapes || []).find(y => y.id === x.motion?.attached_to); }
+  return false;
 }
 
 // ---------------------------------------------------------------- wings
@@ -669,9 +837,92 @@ function wingFields(host, ctx, w, set, nameField) {
     row2(num('Tip twist', w.twist_deg || 0, (v, f) => set(it => { it.twist_deg = v; }, f), { unit: '°', step: 0.25, min: -30, max: 30, digits: 2, title: 'Washout: a negative twist turns the tip nose-down so it stalls last' }),
       num('Thickness', (w.thickness_ratio ?? 0.12) * 100, (v, f) => set(it => { it.thickness_ratio = v / 100; }, f), { unit: '%', step: 1, min: 2, max: 30, digits: 0 })),
     html(`<span class="faint small">Press <kbd>Tab</kbd> to drag the four corners in the view.</span>`)));
+  host.append(sectionGroup(w, set));
+  if (!w.vertical && w.kind !== 'panels' && !w.swing && !w.fold && !(w.moving && w.moving.type) && (w.tilt_from != null || tiltingEngines(ctx.spec))) host.append(tiltGroup(ctx, w, set));
   if (!w.vertical && w.kind !== 'panels') host.append(swingGroup(w, set));
+  if (!w.vertical && w.kind !== 'panels' && !w.swing && !(w.moving && w.moving.type)) host.append(foldGroup(w, set));
   host.append(movingGroup(w, set));
   host.append(surfaceList(ctx, w, set));
+}
+
+/** Wing sections to start from: [name, thickness, section]. */
+const SECTIONS = {
+  light: ['Light plane (NACA 2412)', 0.12, { camber: 0.02, camber_at: 0.4 }],
+  lift: ['High lift, slow flight (NACA 4415)', 0.15, { camber: 0.04, camber_at: 0.4 }],
+  stol: ['Very high lift, short runways (NACA 6412)', 0.12, { camber: 0.06, camber_at: 0.4 }],
+  cruise: ['Fast cruise, late camber', 0.11, { camber: 0.018, camber_at: 0.7 }],
+  flying: ['Flying wing, tail turned up (reflex)', 0.10, { camber: 0.02, camber_at: 0.3, reflex: 0.01 }],
+  fighter: ['Jet fighter (thin, a little camber)', 0.05, { camber: 0.01, camber_at: 0.4 }],
+  sharp: ['Supersonic (thin, sharp nose)', 0.035, { sharp: true }],
+};
+const sameSection = (a, b) => JSON.stringify(wingSection(a)) === JSON.stringify(wingSection(b));
+
+/** The wing's section drawn from its tip, nose to the left. */
+function sectionDrawing(sec, tc) {
+  const s = wingSection(sec), W = 220, X = x => 8 + x * (W - 16), Y = y => 30 - y * (W - 16);
+  const xs = Array.from({ length: 41 }, (_, i) => (1 - Math.cos(Math.PI * i / 40)) / 2);
+  const at = (x, side) => (s ? camberLine(s, x) : 0) + side * halfThickness(x, s?.sharp) * tc;
+  const p = pts => pts.map(([x, y], i) => `${i ? 'L' : 'M'}${X(x).toFixed(1)} ${Y(y).toFixed(1)}`).join('');
+  return html(`<svg class="wing-section" viewBox="0 0 ${W} 48" role="img" aria-label="The wing's section">
+    <path d="M${X(0)} ${Y(0)}H${X(1)}" fill="none" stroke="currentColor" stroke-opacity=".25" stroke-dasharray="3 3"/>
+    <path d="${p([...xs.map(x => [x, at(x, 1)]), ...[...xs].reverse().map(x => [x, at(x, -1)])])}Z" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>`);
+}
+
+function sectionGroup(w, set) {
+  const panels = w.kind === 'panels', tc = panels ? (w.panels?.[0]?.thickness_ratio || 0.1) : (w.thickness_ratio ?? 0.12);
+  const s = w.section || (panels ? w.panels?.[0]?.section : null) || null, plain = !wingSection(s);
+  const pick = plain ? 'plain' : Object.keys(SECTIONS).find(k => sameSection(SECTIONS[k][2], s) && (panels || Math.abs(SECTIONS[k][1] - tc) < 1e-6)) || 'own';
+  const change = (more, f) => set(it => { it.section = { camber: 0, camber_at: 0.4, ...(s || {}), ...more }; }, f);
+  const g = group('Wing section', sectionDrawing(s, tc),
+    select('Shape', pick, [['plain', 'Symmetric (plain)'], ...Object.entries(SECTIONS).map(([k, v]) => [k, v[0]]), ['own', 'Your own']], v => set(it => {
+      if (v === 'plain') { it.section = panels ? {} : undefined; return; }
+      if (v === 'own') { it.section = { camber: 0.02, camber_at: 0.4, ...(s || {}) }; return; }
+      it.section = { ...SECTIONS[v][2] }; if (!panels) it.thickness_ratio = SECTIONS[v][1];
+    }, true)));
+  if (!plain || pick === 'own') g.append(
+    row2(num('Camber', (s?.camber || 0) * 100, (v, f) => change({ camber: v / 100 }, f), { unit: '%', step: 0.5, min: -9, max: 9, digits: 1, title: 'How far the middle of the section is curved up: more lift at the same angle, and slower landings' }),
+      num('Highest at', (s?.camber_at ?? 0.4) * 100, (v, f) => change({ camber_at: v / 100 }, f), { unit: '%', step: 5, min: 15, max: 80, digits: 0, title: 'Where along the chord, from the nose' })),
+    row2(num('Tail turned up', (s?.reflex || 0) * 100, (v, f) => change({ reflex: v / 100 }, f), { unit: '%', step: 0.25, min: 0, max: 3, digits: 2, title: 'Reflex: planes without a tail balance themselves with it' }),
+      num('Tip thickness', (s?.tip_thickness ?? tc) * 100, (v, f) => change({ tip_thickness: Math.abs(v / 100 - tc) < 1e-6 ? undefined : v / 100 }, f), { unit: '%', step: 1, min: 2, max: 30, digits: 1 })),
+    check('Sharp nose', !!s?.sharp, v => change({ sharp: v || undefined }, true), '(less drag past the speed of sound, stalls earlier)'));
+  g.append(html(`<span class="faint small">${w.vertical ? 'On a fin the camber is only looks.' : 'The wing takes this shape in the game, and camber lifts there too. Its later or earlier stall counts when the plane flies on its own airframe (Settings, Experimental).'}</span>`));
+  return g;
+}
+
+/** Whether the plane has propellers that tilt up to hover. */
+const tiltingEngines = spec => (spec.engines || []).some(e => e.hover && isPropEngine(e));
+
+/** Shows everything that tilts part of the way up; only looks. */
+const tiltSlider = ctx => trySlider(ctx, 'tilt', 'Tilt it up');
+
+/** Moves what a movement drives part of the way; only looks. */
+function trySlider(ctx, driver, label) {
+  const id = fid(), t = +ctx.actions.motionTry?.(driver) || 0;
+  const el = html(`<label class="slider-field" for="${id}" title="Only looks: nothing is saved"><span>${label}</span><span class="mono">${Math.round(t * 100)}%</span><input type="range" id="${id}" min="0" max="100" step="1" value="${t * 100}"></label>`);
+  el.querySelector('input').addEventListener('input', e => { el.querySelector('.mono').textContent = `${e.target.value}%`; ctx.actions.tryMotion?.(driver, e.target.value / 100); });
+  return el;
+}
+
+/** A wing that tilts up with the propellers, whole or from a share of its span outwards. */
+function tiltGroup(ctx, w, set) {
+  const g = group('Tilts with the propellers', check('Tilts up to hover', w.tilt_from != null, v => set(it => { it.tilt_from = v ? 0 : undefined; }, true)));
+  if (w.tilt_from == null) { g.append(html('<span class="faint small">A tilt-wing turns its wings up with the propellers, so they blow along them and not down on them. A tilt-rotor leaves this off and turns only its nacelles.</span>')); return g; }
+  g.append(num('From', w.tilt_from * 100, (v, f) => set(it => { it.tilt_from = v / 100; }, f), { unit: '% of span', step: 5, min: 0, max: 90, digits: 0, hint: '0 = the whole wing' }), tiltSlider(ctx),
+    ...(tiltingEngines(ctx.spec) ? [] : [note('Nothing tilts yet: tick "Tilts up to hover" on a propeller engine.', 'warn')]));
+  return g;
+}
+
+/** Folding wing: where the hinge is and how far the outer part turns up. */
+function foldGroup(w, set) {
+  const f = w.fold;
+  const g = group('Folding wing', check('Folds up when parked', !!f, v => set(it => { it.fold = v ? { at: 0.6, angle_deg: 120 } : undefined; }, true)));
+  if (!f) { g.append(html('<span class="faint small">Like a carrier plane: the outer wing turns up on a hinge to take less room on deck.</span>')); return g; }
+  const change = (more, final) => set(it => { it.fold = { ...it.fold, ...more }; }, final);
+  g.append(row2(num('Hinge at', (f.at ?? 0.6) * 100, (v, fin) => change({ at: v / 100 }, fin), { unit: '% of span', step: 1, min: 20, max: 90, digits: 0 }),
+      num('Turns up by', f.angle_deg ?? 120, (v, fin) => change({ angle_deg: v }, fin), { unit: '°', step: 5, min: 10, max: 170, digits: 0 })),
+    slider('Show it folded', f.preview ?? 0, (v, fin) => change({ preview: v || undefined }, fin), 'Only in the builder: the saved plane keeps its wings spread'),
+    html('<span class="faint small">In the game the wings fold when the plane is parked with its engines off, and spread and lock when they start. It needs the plane\'s own airframe (Settings, Experimental); otherwise they stay spread.</span>'));
+  return g;
 }
 
 /** Swing wing (variable sweep): how far back it sweeps, about which pivot, and when. */
@@ -687,7 +938,7 @@ function swingGroup(w, set) {
       num('Fully swept above', sw.swept_mach ?? 0.9, (v, f) => set(it => { it.swing = { ...it.swing, swept_mach: v }; }, f), { unit: 'Mach', step: 0.05, min: 0.2, max: 3, digits: 2 })),
     vec3('Pivot', sw.pivot && sw.pivot.some(v => +v !== 0) ? sw.pivot : [w.root[0], w.root[1], w.root[2] - (+w.root_chord || 0) / 3], (v, f) => set(it => { it.swing = { ...it.swing, pivot: v }; }, f)),
     num('Show it swept', (sw.preview ?? 0) * 100, (v, f) => set(it => { it.swing = { ...it.swing, preview: v / 100 }; }, f), { unit: '%', step: 10, min: 0, max: 100, digits: 0, title: 'Only in the builder: the saved plane keeps the wing forward' }),
-    html(`<span class="faint small">The pivot is on the right wing; the left one mirrors it. Control surfaces sweep with the wing. In the game the wings stay forward for now; they sweep from the next update (first on planes built on the game's swing-wing bomber).</span>`));
+    html(`<span class="faint small">The pivot is on the right wing; the left one mirrors it. Control surfaces sweep with the wing. In the game they sweep when the plane flies on its own airframe (Settings, Experimental); otherwise they stay forward.</span>`));
   return g;
 }
 
@@ -784,6 +1035,7 @@ function panelFields(host, ctx, w, set, nameField) {
     { none: 'Kept from the converted plane', hint: 'A material paints every panel of this wing; control surfaces with a colour of their own keep it.' })));
   host.append(group('Transform', vec3('Move by', w.offset, (v, f) => set(it => { it.offset = v; }, f)),
     num('Scale', w.scale ?? 1, (v, f) => set(it => { it.scale = v; }, f), { unit: '×', step: 0.05, min: 0.1, max: 10 })));
+  host.append(sectionGroup(w, set));
   const st = wingStats(w);
   const roles = (w.panels || []).flatMap(p => (p.surfaces || []).filter(s => s.role !== 'fixed').map(s => `${s.role} (${(s.inputs || []).map(i => `${i.axis} ${i.gain > 0 ? '+' : ''}${fmt(i.gain, 0)}°`).join(', ') || 'no input'})`));
   host.append(group('Details', html(`<dl class="kv"><dt>Area</dt><dd>${fmt(st.area, 2)} m²</dd><dt>Panels</dt><dd>${st.panels}</dd></dl>`),
@@ -796,7 +1048,7 @@ function engineFields(host, ctx, e, set, nameField) {
   host.append(group('', nameField(), mirrorField(e, set, 'engine')));
   const variant = e.variant || (e.type === 'prop' ? 'piston' : e.type === 'shaft' ? 'turboshaft' : 'turbojet');
   const prop = variant === 'piston' || variant === 'turboprop' || variant === 'electric';
-  const kind = select('Kind', variant, [['turbojet', 'Turbojet'], ['turbofan', 'Turbofan'], ['ramjet', 'Ramjet (flies as a jet)'], ['piston', 'Piston + propeller'], ['turboprop', 'Turboprop + propeller'], ['turboshaft', 'Turboshaft (drives helicopter rotors)'], ['electric', 'Electric motor + propeller']],
+  const kind = select('Kind', variant, [['turbojet', 'Turbojet'], ['turbofan', 'Turbofan'], ['ramjet', 'Ramjet (fast planes only)'], ['piston', 'Piston + propeller'], ['turboprop', 'Turboprop + propeller'], ['turboshaft', 'Turboshaft (drives helicopter rotors)'], ['electric', 'Electric motor + propeller']],
     v => set(it => { it.variant = v; it.type = v === 'piston' || v === 'turboprop' || v === 'electric' ? 'prop' : v === 'turboshaft' ? 'shaft' : 'jet'; it.source_type = null; if (v === 'turboshaft') it.power_kw ||= 1000; }, true, { outline: true }));
   const g = group('Engine', kind);
   if (variant === 'turboshaft') {
@@ -804,25 +1056,40 @@ function engineFields(host, ctx, e, set, nameField) {
     g.append(html(`<span class="faint small">Drives the rotors through the gearbox; it gives no thrust of its own. A light helicopter has about 300 kW, a utility one two engines of 1,000 to 1,500 kW.</span>`));
   } else if (prop) {
     g.append(row2(num(variant === 'electric' ? 'Motor power' : 'Engine power', e.power_kw, (v, f) => set(it => { it.power_kw = v; it.estimated = false; }, f), { unit: 'kW', step: 10, min: 1, digits: 0 }),
-      num('Propeller diameter', e.prop_diameter_m, (v, f) => set(it => { it.prop_diameter_m = v; }, f), { unit: 'm', step: 0.05, min: 0.3, max: 8 })));
+      num('Propeller diameter', e.prop_diameter_m, (v, f) => set(it => { it.prop_diameter_m = v; }, f), { unit: 'm', step: 0.05, min: 0.3, max: 12 })));
     g.append(html(`<dl class="kv"><dt>Static thrust</dt><dd>${fmt(propThrustN(e.power_kw, e.prop_diameter_m) / 1000, 1)} kN</dd></dl>`));
-    g.append(html(`<span class="faint small">From power and propeller size (momentum theory, 75 % efficient). Gearbox, blade count and rotors are ${NOT_IN_GAME}.</span>`));
+    g.append(html(`<span class="faint small">From power and propeller size (momentum theory, 75 % efficient). The game's propeller gives this thrust too. Blade count and gearbox are only looks.</span>`),
+      check('Tilts up to hover', e.hover, v => set((it, spec) => { it.hover = v || undefined; if (v) spec.donor = 'auto'; }, true, { outline: true }),
+        '(vertical takeoff: the plane is then built on the game\'s tilt-wing, with its hover controls)'));
+    if (e.hover) g.append(tiltSlider(ctx), html('<span class="faint small">It turns on the wing it sits on. Its nacelle turns with it when you tick "Tilts up with the propellers" on that body; a wing can tilt too.</span>'));
+    if (variant === 'electric') g.append(live(ctx, x => html(`<span class="faint small">Thin air doesn't weaken a motor and it is nearly cold to heat seekers. The plane's fuel weight is its battery (0.25 kWh a kilogram), so it doesn't last long: ${fmt((x?.flight?.fuel_mass_kg || 0) * 0.225 * 60 / Math.max(1, (ctx.spec.engines || []).reduce((t, o) => t + (+o.power_kw || 0) * (o.mirror ? 2 : 1), 0)), 0)} minutes at full power now.</span>`)));
   } else {
     const sizing = e.sizing === 'designed' ? 'designed' : 'thrust';
     g.append(select('Thrust', sizing, [['thrust', 'I know the thrust'], ['designed', 'Work it out from size and turbine temperature']], v => set(it => { it.sizing = v; if (v === 'designed') { it.turbine_temp_k ||= 1400; it.afterburner = (+it.afterburner_kn || 0) > (+it.thrust_kn || 0); } }, true)));
     if (sizing === 'designed') {
       g.append(row2(num('Diameter', e.diameter_m, (v, f) => set(it => { it.diameter_m = v; }, f), { unit: 'm', step: 0.02, min: 0.2, max: 4 }),
         num('Turbine temperature', e.turbine_temp_k || 1400, (v, f) => set(it => { it.turbine_temp_k = v; it.estimated = false; }, f), { unit: 'K', step: 10, min: 600, max: 2200, digits: 0 })));
-      g.append(check('Afterburner', e.afterburner, v => set(it => { it.afterburner = v; }, true), '(about +55 % thrust)'));
+      if (variant !== 'ramjet') g.append(check('Afterburner', e.afterburner, v => set(it => { it.afterburner = v; }, true), '(about +55 % thrust)'));
       const t = engineThrust(e);
       g.append(html(`<dl class="kv"><dt>Dry thrust</dt><dd>${fmt(t.dry / 1000, 1)} kN</dd>${t.afterburner ? `<dt>Afterburner</dt><dd>${fmt(t.afterburner / 1000, 1)} kN</dd>` : ''}</dl>`));
       g.append(html(`<span class="faint small">Fitted to real engines: a Jumo 004 (0.74 m, 1,050 K) gives 8.8 kN and an AL-31F (1.28 m, 1,665 K) 76 kN. Hotter and bigger means more thrust.</span>`));
     } else {
       g.append(row2(num('Thrust', e.thrust_kn, (v, f) => set(it => { it.thrust_kn = v; it.estimated = false; }, f), { unit: 'kN', step: 0.5, min: 0.5, digits: 1 }),
-        num('With afterburner', e.afterburner_kn || 0, (v, f) => set(it => { it.afterburner_kn = v; it.estimated = false; }, f), { unit: 'kN', step: 0.5, min: 0, digits: 1, hint: '0 = none' })));
+        variant === 'ramjet' ? null : num('With afterburner', e.afterburner_kn || 0, (v, f) => set(it => { it.afterburner_kn = v; it.estimated = false; }, f), { unit: 'kN', step: 0.5, min: 0, digits: 1, hint: '0 = none' })));
       g.append(num('Diameter', e.diameter_m, (v, f) => set(it => { it.diameter_m = v; }, f), { unit: 'm', step: 0.02, min: 0.2, max: 4 }));
     }
-    if (variant === 'ramjet') g.append(note('A ramjet gives no thrust standing still. The game has no ramjet, so it flies as a jet with this thrust.'));
+    if (variant !== 'ramjet') {
+    const turn = e.vectoring_deg == null ? 'stock' : e.vectoring_deg > 0 ? (e.vectoring_yaw ? '3d' : '2d') : 'none';
+    g.append(select('Thrust vectoring', turn, [['stock', 'As on the stock plane'], ['none', 'None: fixed nozzle'], ['2d', 'Up and down'], ['3d', 'Up, down and sideways']], v => set(it => {
+      it.vectoring_deg = v === 'stock' ? undefined : v === 'none' ? 0 : it.vectoring_deg > 0 ? it.vectoring_deg : 15;
+      it.vectoring_yaw = v === '3d' ? true : undefined;
+    }, true)));
+    if (e.vectoring_deg > 0) g.append(num('Nozzle turns', e.vectoring_deg, (v, f) => set(it => { it.vectoring_deg = v; }, f), { unit: '°', step: 1, min: 1, max: 20, digits: 0 }));
+    // Not offered (2026-12-23): in the game a jump jet of ours doesn't hold a hover and dives once its nozzles swing back. A plane that already has it can switch it off.
+    if (e.hover) g.append(check('Hovers: nozzles swing down', e.hover, v => set((it, spec) => { it.hover = v || undefined; if (v) { it.vectoring_deg = undefined; spec.donor = 'auto'; } }, true),
+      '(not ready yet: in the game it doesn\'t hold a hover, and it dives after take-off. Switch it off to fly this plane)'));
+    }
+    if (variant === 'ramjet') g.append(note('The thrust is what it gives near Mach 2.5. Standing still it gives nothing, at Mach 1 about a sixth, at Mach 1.5 half. Put a turbojet or turbofan beside it to take off and speed up; a plane with nothing but ramjets gets a booster until then.'));
   }
   if (e.estimated) g.append(html(`<span class="faint small">Thrust was estimated from the Flyout engine. Change it if you know better.</span>`));
   host.append(g);
@@ -866,27 +1133,87 @@ function gearFields(host, ctx, g, set, nameField) {
   host.append(group('', nameField(), select('Kind', g.kind, [['nose', 'Nose wheel'], ['main', 'Main wheels'], ['tail', 'Tail wheel'], ['skid', 'Skids (helicopter)'], ['other', 'Other']], v => set(it => { it.kind = v; if (v === 'nose') it.steerable = true; if (v === 'skid') { it.skid_length_m ||= 2.6; it.wheel_radius = 0.05; it.retractable = false; it.brakes = false; it.mirror = true; } }, true, { outline: true })),
     mirrorField(g, set, 'wheel')));
   host.append(group('Placement and size', vec3('Mount point (top of the strut)', g.position, (v, f) => set(it => { it.position = v; }, f)),
-    row2(num('Strut length', g.strut_length, (v, f) => set(it => { it.strut_length = v; }, f), { unit: 'm', step: 0.02, min: 0.05, hint: NOT_IN_GAME }),
-      num('Wheel radius', g.wheel_radius, (v, f) => set(it => { it.wheel_radius = v; }, f), { unit: 'm', step: 0.01, min: 0.05, hint: NOT_IN_GAME })),
-    num('Suspension travel', g.travel ?? 0.2, (v, f) => set(it => { it.travel = v; }, f), { unit: 'm', step: 0.01, min: 0, hint: NOT_IN_GAME })));
+    row2(num('Strut length', g.strut_length, (v, f) => set(it => { it.strut_length = v; }, f), { unit: 'm', step: 0.02, min: 0.05 }),
+      num('Wheel radius', g.wheel_radius, (v, f) => set(it => { it.wheel_radius = v; }, f), { unit: 'm', step: 0.01, min: 0.05 })),
+    num('Suspension travel', g.travel ?? 0.2, (v, f) => set(it => { it.travel = v; }, f), { unit: 'm', step: 0.01, min: 0, hint: 'the game keeps the stock leg\'s' })));
   if (g.kind === 'skid') host.append(group('Skid', num('Skid length', g.skid_length_m ?? 2.6, (v, f) => set(it => { it.skid_length_m = v; }, f), { unit: 'm', step: 0.05, min: 0.5, max: 8 }),
     html(`<span class="faint small">The tube's radius is the wheel radius above; its legs are the strut length.</span>`)));
   host.append(group('Behaviour', check('Steers', g.steerable, v => set(it => { it.steerable = v; }, true)), check('Brakes', g.brakes, v => set(it => { it.brakes = v; }, true)),
-    check('Folds up in flight', g.retractable, v => set(it => { it.retractable = v; }, true), NOT_IN_GAME),
-    html(`<span class="faint small">In the game the stock plane's legs move to these wheels: the nose leg across and along the plane (at least 1 m ahead of the balance point), the main legs across only, so the plane rests and rotates on takeoff like the stock plane. Each leg steers and brakes as set here (a plane with no steering or no brakes at all keeps the stock plane's). Leg length and retraction stay the stock ones.</span>`)));
+    check('Folds up in flight', g.retractable, v => set(it => { it.retractable = v; }, true), 'off: it stays down, with its drag'),
+    html(`<span class="faint small">In the game the stock plane's legs move under these wheels, with this height and wheel size, and springs for your plane's weight. Each leg steers and brakes as set here (a plane with no steering or no brakes at all keeps the stock plane's). How the legs look and fold is the stock plane's.</span>`)));
   host.append(group('', button('Auto-place all gear', 'magic', () => ctx.actions.autoGear()),
     html(`<span class="faint small">A nose wheel and two main wheels where they balance the plane, with struts long enough to clear the ground.</span>`)));
 }
 
+/** The bays' doors: a try-out, or why there are none. (The builder's stations and the bays' numbers differ by mirrored copies, so this is for the plane.) */
+function bayDoors(ctx) {
+  const bays = ctx.analysis?.weapon_bays || [], none = bays.filter(b => !b.doors).length;
+  const el = html('<div></div>');
+  if (none < bays.length) el.append(trySlider(ctx, 'bay', 'Open the doors'));
+  if (none) el.append(html(`<span class="faint small">${none < bays.length ? 'One of the bays has' : 'There is'} too little body skin under it to cut doors from, so it opens without any. Move the station over the body's belly for doors.</span>`));
+  return el;
+}
+
 function hardpointFields(host, ctx, h, set, nameField) {
-  host.append(group('', nameField(), mirrorField(h, set, 'station'), check('Inside a weapons bay', h.internal, v => set(it => { it.internal = v; }, true), '(keeps the stock plane\'s internal bay open)')));
+  host.append(group('', nameField(), mirrorField(h, set, 'station'), check('Inside a weapons bay', h.internal, v => set(it => { it.internal = v; }, true), 'the store is carried inside, behind doors; the stock plane needs a bay for it'),
+    h.internal ? bayDoors(ctx) : html('')));
   host.append(group('Placement', vec3('Position', h.position, (v, f) => set(it => { it.position = v; }, f))));
+  munitionFields(host, ctx, h);
   const box = group('Weapons it can carry');
   const allowed = new Set(h.allows || []);
   WEAPONS.filter(([k]) => (k !== 'tank' && k !== 'gun-pod') || allowed.has(k)).forEach(([k, label]) =>
     box.append(check(label, allowed.has(k), v => set(it => { const s = new Set(it.allows || []); v ? s.add(k) : s.delete(k); it.allows = [...s]; }, true))));
   box.append(html(`<span class="faint small">In the game the stock plane's weapon stations move onto your hardpoints (left and right in pairs, inner ones first) and offer only the kinds ticked here (a pair offers what both sides allow). Stations that find no hardpoint aren't offered, and stores too heavy for your plane's weight aren't either. Drop tanks and gun pods stay offered where the stock plane has them unless a list names them. You pick the weapons in the loadout screen.</span>`));
   host.append(box);
+}
+
+const NOSES = [['ogive', 'Pointed, curved'], ['cone', 'Pointed, straight'], ['dome', 'Glass dome'], ['flat', 'Flat window']];
+
+/** The plane's own weapon on a hardpoint: which one, and the weapon itself, shared by every hardpoint that carries it. */
+function munitionFields(host, ctx, h) {
+  const own = ctx.spec.munitions || [], m = munitionOf(ctx.spec, h);
+  const pick = select('Loaded with', m ? m.id : '', [['', "The game's weapons"], ...own.map(x => [x.id, x.name])], v => ctx.actions.carry(h.id, v));
+  const start = html(`<label class="field"><span class="label">Make a new one</span><select aria-label="Make a new weapon"><option value="">Pick a kind…</option>${MUNITION_KINDS.map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join('')}</select></label>`);
+  start.querySelector('select').addEventListener('change', e => { if (e.target.value) ctx.actions.newMunition(h.id, e.target.value); });
+  const box = group('Your own weapon', pick, own.length < 8 ? start : html('<span class="faint small">A plane can have up to 8 weapons of its own.</span>'));
+  host.append(box);
+  if (!m) { box.append(html('<span class="faint small">Shape your own missile or bomb. It shows here as it will in the game, and flies with the seeker of the game\'s weapon nearest to it.</span>')); return; }
+
+  const set = (fn, final, opts) => ctx.change(s => { const x = (s.munitions || []).find(y => y.id === m.id); if (x) fn(x); }, final, opts);
+  const n = (label, key, unit, step, min, max, digits = 2, title = '') => num(label, m[key], (v, f) => set(x => { x[key] = v; }, f), { unit, step, min, max, digits, title });
+  const kg = v => `${v >= 100 ? Math.round(v) : Math.round(v * 10) / 10} kg`;
+  const facts = live(ctx, a => {
+    const r = (a?.munitions || []).find(x => x.id === m.id);
+    return !r ? null : [html(`<dl class="kv">
+      <dt>Weight</dt><dd>${kg(r.mass_kg)}</dd>
+      <dt>Reach</dt><dd>${r.range_km >= 20 ? Math.round(r.range_km) : r.range_km.toFixed(1)} km</dd>
+      ${r.top_speed ? `<dt>Top speed</dt><dd>${Math.round(r.top_speed * 3.6)} km/h (Mach ${(r.top_speed / 320).toFixed(1)})</dd>` : ''}
+      <dt>Warhead</dt><dd>${kg(r.warhead_kg)}${m.piercing ? ', armour-piercing' : ''}</dd>
+      <dt>Price each</dt><dd>$${r.price_m >= 1 ? `${r.price_m.toFixed(2)} million` : `${Math.max(1, Math.round(r.price_m * 1000))},000`}</dd>
+      <dt>Seeker from</dt><dd>${esc(r.based_on)}</dd></dl>`), ...(r.tips || []).map(t => note(esc(t), 'warn'))];
+  });
+  host.append(group(esc(m.name), text('Name', m.name, (v, f) => set(x => { x.name = v; }, f, { inspector: false })),
+    select('Kind', m.kind, MUNITION_KINDS, v => ctx.change(s => {
+      const x = (s.munitions || []).find(y => y.id === m.id); if (!x) return;
+      x.kind = v;
+      if (isPowered(x) && !(x.fuel_kg > 0)) x.fuel_kg = Math.round((x.warhead_kg || 20) * 0.6);
+      for (const p of s.hardpoints || []) if (p.carries === m.id && !(p.allows || []).includes(stationKind(x))) p.allows = [...(p.allows || []), stationKind(x)];
+    }, true)), facts));
+  host.append(group('Body', row2(n('Length', 'length_m', 'm', 0.05, 0.8, 9), n('Diameter', 'diameter_m', 'm', 0.01, 0.06, 1.2, 3)),
+    row2(select('Nose', m.nose || 'ogive', NOSES, v => set(x => { x.nose = v; }, true)), n('Nose length', 'nose_length', '× dia.', 0.1, 0.3, 6)),
+    row2(colorField('Colour', m.color, (c, f) => set(x => { x.color = c.slice(0, 3); }, f)), check('Marking rings', m.bands !== false, v => set(x => { x.bands = v; }, true)))));
+  host.append(group('Fins and wings', row2(n('Tail fins, tip to tip', 'fin_span_m', 'm', 0.02, 0, 4), n('Fin length', 'fin_chord_m', 'm', 0.02, 0.03, 3)),
+    row2(n('Fin sweep', 'fin_sweep_deg', '°', 1, 0, 75, 0), n('Wings, tip to tip', 'wing_span_m', 'm', 0.05, 0, 6)),
+    row2(n('Front fins, tip to tip', 'canard_span_m', 'm', 0.02, 0, 3), n('Front fin length', 'canard_chord_m', 'm', 0.01, 0.02, 2)),
+    m.wing_span_m > 0 ? n('Wing width', 'wing_chord_m', 'm', 0.02, 0.03, 2) : null,
+    html('<span class="faint small">0 leaves front fins or wings off. Wings lie folded along the body until it is let go.</span>')));
+  const later = (+m.sustain_share || 0) > 0;
+  host.append(group(isPowered(m) ? 'Warhead and motor' : 'Warhead', n('Warhead', 'warhead_kg', 'kg', 1, 0.5, 6000, 1), check('Goes through armour', m.piercing, v => set(x => { x.piercing = v; }, true), '(and concrete), with a smaller blast'),
+    isPowered(m) ? row2(n('Fuel', 'fuel_kg', 'kg', 1, 0.5, 4000, 1), n('Burns for', 'burn_s', 's', 0.5, 0.5, 1200, 1)) : null,
+    isPowered(m) && m.kind !== 'cruise' ? check('Second, longer burn', later, v => set(x => { x.sustain_share = v ? 0.5 : 0; if (v && !(x.sustain_s > 0.5)) x.sustain_s = 8; }, true), 'a weaker push that carries it further') : null,
+    isPowered(m) && m.kind !== 'cruise' && later ? row2(slider('Fuel for it', m.sustain_share, (v, f) => set(x => { x.sustain_share = Math.min(0.95, v); }, f)), n('Burns for', 'sustain_s', 's', 1, 0.5, 1200, 1)) : null,
+    n('Hardest turn', 'g_limit', 'g', 1, 2, 100, 0, 'A stronger body weighs more')));
+  host.append(group('', button('Delete this weapon', 'trash', () => ctx.actions.dropMunition(m.id))));
 }
 
 function decalFields(host, ctx, d, set, nameField) {
@@ -908,13 +1235,64 @@ function decalFields(host, ctx, d, set, nameField) {
     html(`<span class="faint small">In the game the picture is wrapped onto the skin it faces (body and wings) within its reach; here it shows flat. PNG pictures keep their see-through parts.</span>`)));
 }
 
+/** A window or a hole in the skin, or a row of them. */
+function openingFields(host, ctx, o, set, nameField) {
+  const kind = OPENING_KINDS.some(k => k[0] === o.kind) ? o.kind : 'window', count = Math.max(1, Math.round(+o.count || 1));
+  const n = (label, k, usual, unit, opts) => num(label, o[k] ?? usual, (v, f) => set(it => { it[k] = v; }, f), { unit, step: 0.01, min: 0, max: 10, digits: 3, ...opts });
+  host.append(group('', nameField(),
+    select('Start from', '', [['', 'A ready-made shape…'], ...READY_OPENINGS.map(([id, label]) => [id, label])], v => {
+      const r = READY_OPENINGS.find(x => x[0] === v);
+      if (r) set(it => { const { mirror, ...rest } = r[2]; for (const k of ['depth_m', 'spacing_m']) delete it[k]; Object.assign(it, rest); }, true, { outline: true });
+    }),
+    select('Kind', kind, OPENING_KINDS, v => set(it => {
+      it.kind = v;
+      // Glass gets a dark wall behind it (without one you look right through a hollow body), a hole gets a floor.
+      if (v !== 'window' && !(+it.depth_m > 0)) it.depth_m = v === 'glass' ? 0.4 : 0.1;
+      if (v === 'window') delete it.depth_m;
+    }, true, { outline: true })),
+    mirrorField(o, set, 'one')));
+  host.append(group('Shape',
+    row2(n('Width', 'width_m', 0.26, 'm', { min: 0.02 }), n('Height', 'height_m', 0.36, 'm', { min: 0.02 })),
+    slider('Round corners', o.corners ?? 0.7, (v, f) => set(it => { it.corners = v; }, f), 'As wide as high and all the way round: a circle'),
+    row2(num('Narrower at the top', (o.taper || 0) * 100, (v, f) => set(it => { it.taper = v / 100; }, f), { unit: '%', step: 5, min: -70, max: 70, digits: 0, title: 'Below 0: narrower at the bottom' }),
+      num('Leans', (o.lean || 0) * 100, (v, f) => set(it => { it.lean = v / 100; }, f), { unit: '%', step: 5, min: -100, max: 100, digits: 0, title: 'Its top towards one side; below 0 towards the other' })),
+    row2(num('Turned', o.rotation_deg || 0, (v, f) => set(it => { it.rotation_deg = v; }, f), { unit: '°', step: 5, min: -180, max: 180, digits: 0 }),
+      n('Frame', 'frame_m', 0.025, 'm', { step: 0.005, max: 0.5, title: 'The raised rim round it; 0 has none' })),
+    kind === 'window' ? null : n(kind === 'hole' ? 'Depth' : 'Dark wall behind the glass at', 'depth_m', kind === 'hole' ? 0.1 : 0, 'm', { step: 0.05, min: kind === 'hole' ? 0.01 : 0, title: kind === 'hole' ? 'How deep it goes' : '0: no wall, you look right into the body' })));
+  host.append(group('Row', row2(num('How many', count, (v, f) => set(it => { it.count = Math.round(v); if (v > 1 && !(+it.spacing_m > 0)) it.spacing_m = Math.round((+it.width_m || 0.26) * 200) / 100; }, f, { outline: f }), { step: 1, min: 1, max: MAX_IN_ROW, digits: 0 }),
+    count > 1 ? n('Middle to middle', 'spacing_m', 0.5, 'm', { min: 0.02, max: 20 }) : null),
+    count > 1 ? html('<span class="faint small">The row runs back from the first one, along the skin.</span>') : null));
+  host.append(group('Look',
+    materialField(ctx, kind === 'hole' ? 'Inside' : kind === 'glass' ? 'Glass' : 'Pane', materialValue(ctx.spec, o.material_id), v => set((it, spec) => { it.material_id = pickMaterial(spec, v); }, true), { none: kind === 'hole' ? 'Dark' : kind === 'glass' ? 'The canopy\'s glass' : 'Dark glass', quiet: true }),
+    +(o.frame_m ?? 0.025) > 0.001 ? materialField(ctx, 'Frame', materialValue(ctx.spec, o.frame_material_id), v => set((it, spec) => { it.frame_material_id = pickMaterial(spec, v); }, true), { none: 'As the skin round it', quiet: true }) : null));
+  host.append(group('Placement', button('Slide it over the skin', 'move', () => ctx.actions.putOnSkin?.(), { keys: 'G' }),
+    vec3(count > 1 ? 'Middle of the first' : 'Middle', o.position, (v, f) => set(it => { it.position = v; }, f)),
+    vec3('Faces', o.normal || [1, 0, 0], (v, f) => set(it => { it.normal = v; }, f), { unit: '', step: 0.05 }),
+    html('<span class="faint small">It cuts the bodies and shapes it lies on, not wings. A red patch in the view means there is no body under it.</span>')));
+}
+
 function gunFields(host, ctx, g, set, nameField) {
   host.append(group('', nameField(), mirrorField(g, set, 'gun')));
   const cal = num('Calibre', g.caliber_mm, (v, f) => set(it => { it.caliber_mm = v; }, f, { outline: f }), { unit: 'mm', step: 0.1, min: 5, max: 40, digits: 1 });
+  const kinds = [['', 'Fixed gun'], ['12.7mmRotaryTurret', 'Turret: 12.7 mm rotary'], ['turret_20mm_rotary', 'Turret: 20 mm rotary'], ['Gunpod_25mm_flex', 'Turret: 25 mm flexible pod'],
+    ['turret_30mm_chaingun', 'Turret: 30 mm chaingun'], ['turret_30mm_rotary', 'Turret: 30 mm rotary'], ['Turret_12.7mm_door', 'Door gun: 12.7 mm'], ['Turret_40mm_grenade', 'Door gun: 40 mm grenades'],
+    ['57mmSideMount', 'Gunship cannon: 57 mm'], ['76mmSideMount', 'Gunship cannon: 76 mm'], ['laser_CargoJet1', 'Laser turret: 1.1 MW']];
+  const sideGun = k => /door|SideMount|40mm/.test(k);
+  // Door guns and gunship cannons fire out of the side they are on; the others start facing ahead.
+  const kind = select('Kind', g.turret || '', kinds, v => set(it => {
+    const was = it.turret || ''; it.turret = v || undefined;
+    if (sideGun(v) !== sideGun(was)) it.direction = sideGun(v) ? [(+it.position?.[0] || 0) < 0 ? -1 : 1, 0, 0] : [0, 0, 1];
+  }, true));
+  if (g.turret) {
+    host.append(group('Gun', kind, html(`<span class="faint small">One of the game's own turrets, with its model, rounds and aiming, on a row of its own in the loadout screen. It follows the target you lock, hangs under the body or stands on its back, and ${sideGun(g.turret) ? 'fires out of the side it is on' : 'turns within the arc it has in the game'}. The builder shows only a stand-in.</span>`)));
+    host.append(group('Placement', vec3('Position', g.position, (v, f) => set(it => { it.position = v; }, f)),
+      vec3('Points towards', g.direction || [0, 0, 1], (v, f) => set(it => { it.direction = v; }, f), { unit: '', step: 0.05 })));
+    return;
+  }
   const listId = fid();
   cal.querySelector('input').setAttribute('list', listId);
   cal.append(html(`<datalist id="${listId}">${[7.62, 12.7, 20, 23, 25, 27, 30].map(c => `<option value="${c}">`).join('')}</datalist>`));
-  host.append(group('Gun', row2(cal, num('Rate of fire', g.rounds_per_minute, (v, f) => set(it => { it.rounds_per_minute = v; }, f), { unit: 'rpm', step: 100, min: 100, digits: 0 })),
+  host.append(group('Gun', kind, row2(cal, num('Rate of fire', g.rounds_per_minute, (v, f) => set(it => { it.rounds_per_minute = v; }, f), { unit: 'rpm', step: 100, min: 100, digits: 0 })),
     check('Hide the barrel from the cockpit', g.hide_barrel, v => set(it => { it.hide_barrel = v || undefined; }, true), '(a nose gun then doesn\'t block the view; it still shows from outside and fires)'),
     html(`<span class="faint small">In the game the stock plane's gun fires from here, as the game's gun nearest this calibre (its rounds and sound, with the same weight of ammunition), at this rate of fire (within a quarter and four times that gun's).</span>`)));
   host.append(group('Placement', vec3('Position', g.position, (v, f) => set(it => { it.position = v; }, f)),
@@ -946,15 +1324,154 @@ function cockpitFields(host, ctx, c, set) {
     vec3('Eye', eye, (v, f) => set(it => { it.eye = v; }, f), { hint: Array.isArray(c.eye) ? '' : 'Now 0.7 m above the seat (the default); it follows the seat until you move it.' }),
     btnRow(button('Reset eye', 'refresh', () => set(it => { it.eye = null; }, true), { title: 'Put the eye back 0.7 m above the seat' }),
       button('Cockpit view', 'cockpit', () => ctx.run('viewCockpit'), { title: 'Look forward from the eye', keys: 'Numpad 0' })),
-    check('Fly from this cockpit in the game', c.own_view !== false, v => set(it => { it.own_view = v; }, true), '(untick to keep the stock plane\'s cockpit view)')));
+    check('Show the picture from the eye while working on the cockpit', ctx.actions.eyePicture?.() !== false, v => ctx.actions.eyePicture?.(v)),
+    check('Fly from this cockpit in the game', c.own_view !== false, v => set(it => { it.own_view = v; }, true), '(untick to keep the stock plane\'s cockpit view)'),
+    check('Open the body under the canopy', c.open === true, v => set(it => { it.open = v || undefined; }, true), '(cuts the skin away round the seat and builds a cockpit tub with frames and a sill in the hole)')));
+  host.append(live(ctx, a => {
+    const s = a?.flight?.sight;
+    if (!s) return null;
+    const no = s.instruments.filter(x => !x.seen), all = s.instruments.length;
+    const line = (ok, text) => html(`<div class="sight ${ok ? '' : 'bad'}">${icon(ok ? 'check' : 'warn')}<span>${text}</span></div>`);
+    const g = group('What the pilot sees');
+    if (all) g.append(line(!no.length, no.length ? `${no.length} of ${all} instruments can't be seen: ${no.slice(0, 5).map(x => `${esc(x.name)} (${esc(x.why)})`).join(', ')}${no.length > 5 ? ' and more' : ''}` : `All ${all} instruments`));
+    if (ctx.spec.cockpit?.hud !== 'none') g.append(line(s.hud_clear >= 0.6, s.hud_clear >= 0.6 ? 'The head-up display is clear' : `${esc(s.hud_behind || 'Something')} stands in front of the head-up display`));
+    if (s.over_nose_deg !== null && s.over_nose_deg !== undefined) g.append(line(s.over_nose_deg >= 8, `${fmt(s.over_nose_deg, 0)}° down over the nose${s.over_nose_deg >= 8 ? '' : ' (little: you won\'t see the runway when you land)'}`));
+    if (s.headroom_m !== null && s.headroom_m !== undefined) g.append(line(s.headroom_m >= 0.12, `${fmt(s.headroom_m * 100, 0)} cm from the eye to the canopy${s.headroom_m >= 0.12 ? '' : ' (a helmet needs about 12)'}`));
+    return g;
+  }));
+  host.append(group('Cockpit kits',
+    btnRow(button('Analog jet', 'cockpit', () => ctx.actions.cockpitKit?.('analog-jet')), button('Glass cockpit', 'cockpit', () => ctx.actions.cockpitKit?.('glass')), button('Helicopter', 'cockpit', () => ctx.actions.cockpitKit?.('helicopter'))),
+    html(`<span class="faint small">Puts a complete panel around the pilot's eye: consoles, dials or screens with pages (radar, targeting camera, flight, engine, fuel, weapons, threats), warning lights, stick, throttle and gear lever. It replaces the kit put in before; your own parts stay.</span>`)));
+  const st = c.stock, stock = (fn, final = true) => set(it => { it.stock = { ...it.stock }; fn(it.stock); }, final);
+  host.append(group('A stock plane\'s cockpit',
+    select('Bring over the cockpit of', st?.plane || '', [['', 'None'], ...Object.entries(STOCK_COCKPITS), ...(st?.plane && !STOCK_COCKPITS[st.plane] ? [[st.plane, donorLabel(st.plane)]] : [])], v => ctx.actions.stockCockpit?.(v)),
+    st?.plane ? check('Its panel, screen, seat, stick and lights', st.interior !== false, v => stock(s => { s.interior = v ? undefined : false; })) : null,
+    st?.plane ? check('Its head-up display\'s dials', st.dials !== false, v => stock(s => { s.dials = v ? undefined : false; })) : null,
+    st?.plane && st.interior !== false ? num('Size', st.scale ?? 1, (v, f) => stock(s => { s.scale = v === 1 ? undefined : v; }, f), { unit: '×', step: 0.05, min: 0.5, max: 1.6, digits: 2, title: 'It grows and shrinks about the pilot\'s eye, so from the seat it looks the same' }) : null,
+    st?.plane && st.interior !== false ? vec3('Moved by', st.shift || [0, 0, 0], (v, f) => stock(s => { s.shift = v.some(x => x) ? v.map(x => Math.max(-1, Math.min(1, x))) : undefined; }, f), { step: 0.01, names: ['Right', 'Up', 'Ahead'] }) : null,
+    st?.plane && st.interior !== false ? live(ctx, a => {
+      const o = a?.flight?.stock_cockpit;
+      if (!o) return null;
+      const good = o.out_m <= 0.03 && !o.panel_in_the_open;
+      const box = html(`<div><div class="sight ${good ? '' : 'bad'}">${icon(good ? 'check' : 'warn')}<span>${good ? 'It fits inside the body' : o.out_m > 0.03 ? `Its sides come ${fmt(o.out_m * 100, 0)} cm out of the body` : 'Its panel stands in the open, with no glass over it'}</span></div></div>`);
+      if (o.fit_scale) box.append(btnRow(button(`Make it fit (${fmt(o.fit_scale, 2)}×)`, 'cockpit', () => ctx.actions.stockCockpitToFit?.(o.fit_scale, false), { title: 'Smaller about the pilot\'s eye: from the seat it looks the same' })));
+      return box;
+    }) : null,
+    html(`<span class="faint small">${st?.plane ? `In the game you sit in the ${esc(donorName(st.plane))}'s cockpit inside your own plane, with its screen, stick and lights working. The mod takes it from your own game, so here you only see its outline: sills, panel, screens and stick.`
+      : 'Puts a stock plane\'s whole working cockpit into this one: panel, screen, stick, throttle, warning lights and its head-up display\'s dials.'}</span>`)));
+  host.append(group('Canopy',
+    btnRow(button('Fit a canopy', 'cockpit', () => ctx.actions.fitCanopy?.(), { title: 'Glass with a frame, made to fit the body under the pilot' })),
+    (ctx.spec.shapes || []).some(x => x.id === 'canopy') ? check('It opens on the ground', ctx.spec.shapes.some(x => x.id === 'canopy' && x.motion), v => ctx.actions.canopyOpens?.(v), '(open when you spawn, then it shuts, as on the game\'s own planes)') : null,
+    html(`<span class="faint small">Puts a teardrop of glass on the body over the pilot, its edge following the skin, with a frame and bows. Press it again after changing the body or moving the seat.</span>`)));
   host.append(group('Head-up and helmet displays',
     select('Head-up display', c.hud === 'none' ? 'none' : 'game', [['game', "The game's HUD (default)"], ['none', 'None (older planes, helicopters)']], v => set(it => { it.hud = v === 'none' ? 'none' : undefined; }, true)),
     check('Helmet display (HMD)', c.hmd !== false, v => set(it => { it.hmd = v ? undefined : false; }, true), "(the game's helmet symbols when you look around)"),
     html(`<span class="faint small">The game draws its HUD and helmet symbols over the view; these choose whether this plane shows them. A head-up display instrument (Add, Instrument) puts the combiner glass where you want it.</span>`)));
-  host.append(group('Cockpit kits',
-    btnRow(button('Analog jet', 'cockpit', () => ctx.actions.cockpitKit?.('analog-jet')), button('Glass cockpit', 'cockpit', () => ctx.actions.cockpitKit?.('glass')), button('Helicopter', 'cockpit', () => ctx.actions.cockpitKit?.('helicopter'))),
-    html(`<span class="faint small">Puts a complete panel around the pilot's eye: consoles, dials or screens with pages (radar, targeting camera, flight, engine, fuel, weapons, threats), warning lights, stick, throttle and gear lever. It replaces the kit put in before; your own parts stay.</span>`)));
   host.append(html(`<p class="muted small">In the game the view sits at the eye and you see this plane's own interior, instruments and canopy. Tick <strong>Interior piece</strong> on seats, panels and sticks so they show from the cockpit without adding drag. Add instruments and lights with <kbd>Shift</kbd>+<kbd>A</kbd>; a glass shape makes a canopy.</p>`));
+}
+
+// The readout picked in the layout editor, kept while the panel redraws.
+let openReadout = { id: null, at: -1 };
+const copyOf = list => list.map(r => ({ ...r }));
+/** An empty page of the player's own starts from the first layout, so there is something to change. */
+function firstLayout(it) { if (!it.readouts?.length) it.readouts = copyOf(LAYOUTS[it.kind][0][2]); }
+
+/** The editor for a screen's own page or a head-up display's glass: a picture of it to drag things about on, and what is picked. */
+function layoutFields(ctx, n, set) {
+  const hud = n.kind === 'hud', list = readoutsOf(n), sight = hud ? sightOnGlass(n, eyeOf(ctx.spec.cockpit)) : null;
+  if (openReadout.id !== n.id) openReadout = { id: n.id, at: -1 };
+  if (openReadout.at >= list.length) openReadout.at = -1;
+  const save = (final = true, opts) => set(it => { it.readouts = list.length ? copyOf(list) : undefined; }, final, opts);
+  const box = html('<div class="insp-sub layout-edit"></div>');
+  const board = html(`<div class="board ${hud ? 'glass' : ''}" role="group" aria-label="${hud ? 'The glass, as the pilot sees it' : 'The screen, as the pilot sees it'}"></div>`);
+  const canvas = document.createElement('canvas'), high = hud ? 0.8 : 0.75;
+  canvas.width = 640; canvas.height = Math.round(640 * high);
+  board.style.aspectRatio = `1 / ${high}`;
+  const draw = () => { const g = canvas.getContext('2d'); g.clearRect(0, 0, canvas.width, canvas.height); drawReadouts(g, canvas.width, canvas.height, list, sight); };
+  const grips = list.map((r, i) => {
+    if (isSymbol(r.reads)) return null;
+    const grip = html(`<button type="button" class="grip ${i === openReadout.at ? 'on' : ''}" title="${esc(readoutLabel(r.reads))}: drag it, or use the arrow keys" aria-label="${esc(readoutLabel(r.reads))}"></button>`);
+    grip.place = () => {
+      const [wide, tall] = spanOf(r, high);
+      Object.assign(grip.style, { left: `${(r.x + 1) * 50}%`, top: `${(1 - r.y) * 50}%`, width: `${wide * 100 + 3}%`, height: `${tall * 110}%` });
+    };
+    grip.place();
+    const to = (x, y, fine) => {
+      const step = fine ? 0.01 : 0.05, snap = v => Math.round(Math.max(-1, Math.min(1, v)) / step) * step;
+      r.x = Math.round(snap(x) * 100) / 100; r.y = Math.round(snap(y) * 100) / 100;
+      grip.place(); draw();
+    };
+    grip.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault(); grip.focus(); grip.setPointerCapture(e.pointerId);
+      const b = board.getBoundingClientRect(), from = [e.clientX, e.clientY, r.x, r.y];
+      let moved = false;
+      const mv = ev => {
+        if (!moved && Math.hypot(ev.clientX - from[0], ev.clientY - from[1]) < 3) return;
+        moved = true;
+        to(from[2] + (ev.clientX - from[0]) / b.width * 2, from[3] - (ev.clientY - from[1]) / b.height * 2, ev.shiftKey);
+      };
+      const up = () => {
+        grip.removeEventListener('pointermove', mv); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up);
+        openReadout.at = i;
+        if (moved) save(); else pick(i);
+      };
+      grip.addEventListener('pointermove', mv); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
+    });
+    grip.addEventListener('keydown', e => {
+      const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+      const step = e.shiftKey ? 0.01 : 0.05;
+      if (d) { to(r.x + d[0] * step, r.y + d[1] * step, e.shiftKey); openReadout.at = i; save(true, { inspector: false }); }
+      else if (e.key === 'Enter' || e.key === ' ') pick(i);
+      else if (e.key === 'Delete' || e.key === 'Backspace' || e.key === 'x') { list.splice(i, 1); openReadout.at = -1; save(); }
+      else return;
+      e.preventDefault(); e.stopPropagation();
+    });
+    board.append(grip);
+    return grip;
+  });
+  const picked = html('<div class="insp-sub"></div>');
+  function pick(i) {
+    openReadout.at = i;
+    grips.forEach((x, k) => x?.classList.toggle('on', k === i));
+    picked.replaceChildren();
+    const r = list[i];
+    if (!r) return;
+    picked.append(select('Shows', r.reads, readingsFor(n.kind), v => { r.reads = v; if (!canBar(v)) r.bar = false; save(); }));
+    picked.append(slider(isSymbol(r.reads) ? 'Its size' : 'Letter size', (r.size - SMALLEST) / (BIGGEST - SMALLEST), (v, f) => {
+      r.size = Math.round((SMALLEST + v * (BIGGEST - SMALLEST)) * 1000) / 1000;
+      grips[i]?.place(); draw(); save(f, { inspector: false });
+    }));
+    if (canBar(r.reads)) picked.append(check('As a bar', r.bar, v => { r.bar = v; save(); }));
+    if (isNumber(r.reads)) picked.append(check('Without its name', r.bare, v => { r.bare = v; save(); }));
+    if (isSymbol(r.reads)) picked.append(html('<span class="faint small">It places itself: in the game it lies over the world outside, where the pilot looks through the glass.</span>'));
+    picked.append(btnRow(button('Take it off', 'trash', () => { list.splice(i, 1); openReadout.at = -1; save(); })));
+  }
+  // Drawn before it joins the board: a canvas inside a template's elements takes no font until they are on the page.
+  draw(); board.prepend(canvas); pick(openReadout.at);
+  const left = readingsFor(n.kind).filter(([k]) => !isSymbol(k) || !list.some(r => r.reads === k));
+  const add = select('Add', '', [['', list.length >= MAX_READOUTS ? 'Full' : 'Choose what to add…'], ...left], v => {
+    if (!v || list.length >= MAX_READOUTS) return;
+    // The first free place, from the top down.
+    const free = [0.85, 0.6, 0.35, 0.1, -0.15, -0.4, -0.65, -0.9].flatMap(y => [0, -0.6, 0.6].map(x => [x, y]))
+      .find(([x, y]) => !list.some(r => !isSymbol(r.reads) && Math.abs(r.x - x) < 0.45 && Math.abs(r.y - y) < 0.2)) || [0, 0];
+    list.push({ reads: v, x: free[0], y: free[1], size: USUAL_SIZE, bar: false, bare: false });
+    openReadout.at = list.length - 1; save();
+  });
+  const symbols = html('<div class="btn-row"></div>');
+  list.forEach((r, i) => { if (isSymbol(r.reads)) symbols.append(button(readoutLabel(r.reads).split(':')[0], '', () => pick(i))); });
+  box.append(board);
+  if (symbols.children.length) box.append(symbols);
+  box.append(picked, add, select('Start from', '', [['', 'A ready layout…'], ...LAYOUTS[n.kind].map(([k, label]) => [k, label])], v => {
+    const l = LAYOUTS[n.kind].find(x => x[0] === v);
+    if (l) { list.splice(0, list.length, ...copyOf(l[2])); openReadout.at = -1; save(); }
+  }));
+  // Straight ahead has to be on the glass, or the cross never shows.
+  if (hud && list.some(r => isSymbol(r.reads)) && (!sight || Math.abs(sight[0]) > 0.95 || Math.abs(sight[1]) > 0.95)) {
+    box.append(html(`<div class="notice warn">${icon('warn')}<div>${ctx.spec.cockpit ? 'The pilot looks past this glass: straight ahead is not on it, so the gun cross will not show.' : 'Add a cockpit first: the symbols are placed from the pilot\'s eye.'}</div></div>`));
+    if (sight) box.append(btnRow(button('Line it up with the eye', 'cockpit', () => set(it => { it.position = linedUp(it, sight); }, true), { title: 'Moves the glass so that straight ahead is a little above its middle' })));
+  }
+  return box;
 }
 
 function instrumentFields(host, ctx, n, set, nameField) {
@@ -979,7 +1496,7 @@ function instrumentFields(host, ctx, n, set, nameField) {
       num('Needle at the end', n.max_deg ?? 330, (v, f) => set(it => { it.max_deg = v; }, f), { unit: '°', step: 5, min: -360, max: 720, digits: 0 })));
     g.append(html(`<span class="faint small">Needle angles go clockwise from 12 o'clock. Leave the dial at 0 to 1 to use the usual range of what it shows (for airspeed, 0 to 1,000 km/h).</span>`));
   } else if (kind === 'screen') {
-    g.append(select('Shows', n.reads || '', SCREEN_PAGES, v => set(it => { if (v) it.reads = v; else delete it.reads; it.pages = it.pages?.length > 1 ? [v || it.pages[0], ...it.pages.filter(p => p !== v)].filter(Boolean) : undefined; }, true, { outline: true })));
+    g.append(select('Shows', n.reads || '', SCREEN_PAGES, v => set(it => { if (v) it.reads = v; else delete it.reads; it.pages = it.pages?.length > 1 ? [v || it.pages[0], ...it.pages.filter(p => p !== v)].filter(Boolean) : undefined; if (v === 'own') firstLayout(it); }, true, { outline: true })));
     g.append(html(`<span class="faint small">${esc(SCREEN_HELP[n.reads || ''] || INSTRUMENT_HELP.screen)}</span>`));
     if (n.reads) {
       const pages = new Set(n.pages?.length ? n.pages : [n.reads]);
@@ -988,9 +1505,15 @@ function instrumentFields(host, ctx, n, set, nameField) {
         const p = new Set(it.pages?.length ? it.pages : [it.reads]); v ? p.add(k) : p.delete(k);
         const list = [it.reads, ...[...p].filter(x => x !== it.reads)];
         it.pages = list.length > 1 ? list : undefined;
+        if (v && k === 'own') firstLayout(it);
       }, true))));
       g.append(more);
+      if (pages.has('own')) g.append(layoutFields(ctx, n, set));
     }
+  } else if (kind === 'hud') {
+    g.append(html(`<span class="faint small">${esc(INSTRUMENT_HELP.hud)} Put on it what you like.</span>`), layoutFields(ctx, n, set));
+    if (ctx.spec.cockpit && readoutsOf(n).length) g.append(check("Show the game's own head-up display as well", ctx.spec.cockpit.hud !== 'none',
+      v => ctx.change(spec => { spec.cockpit.hud = v ? undefined : 'none'; }, true), '(off: only what is on this glass)'));
   } else if (kind === 'warning') {
     g.append(select('Lights for', n.reads || 'master', WARNING_READS, v => set(it => { it.reads = v; }, true, { outline: true })));
     g.append(html(`<span class="faint small">A lamp that lights in the game when this happens. "Missile coming" follows the game's own missile warning.</span>`));
@@ -1003,19 +1526,21 @@ function instrumentFields(host, ctx, n, set, nameField) {
 
   const eye = eyeOf(ctx.spec.cockpit);
   const face = kind !== 'lever' ? button('Face the pilot', 'cockpit', () => set(it => {
-    // Tilt, then turn (no roll), so the face's +y points at the eye; straight ahead of the eye this is -90, 0, 0.
+    // Straight ahead of the eye this is -90, 0, 0.
     const p = (it.position || [0, 0, 0]).map(Number);
-    const d = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
-    const L = Math.hypot(...d);
-    if (L < 1e-6) return;
-    const u = d.map(v => v / L);
-    const DEG = 180 / Math.PI;
-    const tilt = -Math.acos(Math.max(-1, Math.min(1, u[1]))) * DEG;
-    const turn = Math.hypot(u[0], u[2]) > 1e-9 ? Math.atan2(-u[0], -u[2]) * DEG : 0;
-    it.rotation = eulerToQuat([tilt, turn, 0]).map(x => Math.round(x * 1e6) / 1e6);
+    const q = faceAlong([eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]]);
+    if (q) it.rotation = q;
   }, true), { title: ctx.spec.cockpit ? 'Turn the face towards the pilot\'s eye' : 'Add a cockpit first' }) : null;
   if (face && !ctx.spec.cockpit) face.disabled = true;
-  host.append(group('Placement', vec3('Position', n.position, (v, f) => set(it => { it.position = v; }, f)),
+  const size = k => set(it => { it.size = Math.round(Math.max(0.01, Math.min(2, (+it.size || 0.08) * k)) * 1e4) / 1e4; }, true);
+  host.append(live(ctx, a => {
+    const s = a?.flight?.sight?.instruments?.find(x => x.id === n.id);
+    return s && !s.seen ? html(`<div class="notice warn">${icon('warn')}<div>The pilot can't see it: ${esc(s.why)}.</div></div>`) : null;
+  }));
+  host.append(group('Placement',
+    btnRow(button('Put it on the panel', 'cockpit', () => ctx.actions.placeInstrument?.(), { title: 'It follows the mouse over the panel, turned the way the panel faces; click to leave it there' }),
+      button('Smaller', '', () => size(1 / 1.15)), button('Bigger', '', () => size(1.15))),
+    vec3('Position', n.position, (v, f) => set(it => { it.position = v; }, f)),
     facingField(n, set, kind === 'lever' ? '0, 0, 0 points straight up. R turns it in the view.' : '−90, 0, 0 faces back along the plane, at the pilot. R turns it in the view.'),
     num(dial ? 'Face size' : kind === 'lever' ? 'Length' : 'Width', n.size ?? 0.08, (v, f) => set(it => { it.size = v; }, f), { unit: 'm', step: 0.005, min: 0.01, max: 2, digits: 3, title: dial ? 'Diameter of the face' : '' }),
     btnRow(face, button('Cockpit view', 'cockpit', () => ctx.run('viewCockpit'), { title: 'Look at it from the pilot\'s eye', keys: 'Numpad 0' }))));

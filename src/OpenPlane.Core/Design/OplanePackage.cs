@@ -103,7 +103,7 @@ namespace OpenPlane.Core.Design
                         using (var s = e.Open()) s.Write(thumbnailPng, 0, thumbnailPng.Length);
                     }
                     // The pictures the decals use (each once); a decal whose picture isn't given is written without it.
-                    foreach (var name in (design.Decals ?? new List<DecalDef>()).Select(x => x.Image).Distinct())
+                    foreach (var name in Pictures(design))
                     {
                         if (decalImages == null || !decalImages.TryGetValue(name, out var bytes) || bytes == null || Decals.Kind(bytes) == null || bytes.LongLength > Decals.MaxImageBytes) continue;
                         var e = zip.CreateEntry(Decals.Folder + name, CompressionLevel.NoCompression);
@@ -117,6 +117,10 @@ namespace OpenPlane.Core.Design
                 try { if (File.Exists(temp)) File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
         }
+
+        /// <summary>The pictures a design uses: its decals' and its paint sheet.</summary>
+        public static IEnumerable<string> Pictures(AircraftDesign design)
+            => (design.Decals ?? new List<DecalDef>()).Select(x => x.Image).Concat(design.PaintSheet == null ? new string[0] : new[] { design.PaintSheet }).Distinct();
 
         /// <summary>Puts <paramref name="source"/> in place of <paramref name="target"/> in one step (File.Replace when the target exists).</summary>
         public static void ReplaceFile(string source, string target)
@@ -206,7 +210,7 @@ namespace OpenPlane.Core.Design
                     catch (InvalidDataException) { thumb = null; }
                 }
                 var contents = new Contents(design, meshes, report, thumb, HashContent(designBytes, meshesBytes));
-                foreach (var name in (design.Decals ?? new List<DecalDef>()).Select(x => x.Image).Distinct())
+                foreach (var name in Pictures(design))
                 {
                     var de = zip.GetEntry(Decals.Folder + name);
                     if (de == null) continue;

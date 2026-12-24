@@ -8,17 +8,28 @@ import { TransformControls } from 'three/addons/TransformControls.js';
 import { CameraRig, VIEWS } from './camera.js';
 import { icon } from '../icons.js';
 import {
-  buildWing, loft, meshCenter, isSelfMirrored, fuselageTransform, shapeMesh, shapeTransform, quatMul, CENTRE_TOL, decalFrames, vec,
+  buildWing, loft, meshCenter, isSelfMirrored, fuselageTransform, shapeMesh, shapeTransform, quatMul, CENTRE_TOL, decalFrames, vec, loftPaint, wingRide,
 } from './geometry.js';
-import { wingShapes } from './wingshape.js';
-import { skinOf, wearOf, skinMaterial, skinGeometry, sizeOf, skyEnvironment, isSkinTexture, PLAIN_BELOW_M } from './skin.js';
+import { wingShapes, END } from './wingshape.js';
+import { movedBy, matrixOf, hingeLine, moveBy, tiltAt } from './motion.js';
+import { isArea, boxUv, movedUv } from './paintlayout.js';
+import { skinOf, wearOf, skinMaterial, skinGeometry, PaintMaterial, sizeOf, skyEnvironment, isSkinTexture, cutBoxes, cutOut, MAX_CUTS, PLAIN_BELOW_M } from './skin.js';
+import { buildInstrument } from './instruments.js';
+import { munitionOf, munitionLook, solidMaterials } from './munitions.js';
+import { engineLook } from './engines.js';
+import { jobsOf, cutOpenings, cutCorners, fans, MAX_OPENINGS, MAX_IN_ALL } from './openings.js';
 import { materialById, materialAt, glassOf, paintOf, shapeMaterial, eyeOf } from './parts.js';
 
 export const u2w = p => new THREE.Vector3(-p[0], p[1], p[2]);
 export const w2u = v => [-v.x, v.y, v.z];
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
+const PAINT_LIFT = 0.003;
 const PART_COLORS = { engine: 0x3b3f46, prop: 0x2a2d32, gear: 0x34373c, wheel: 0x141416, hardpoint: 0x7ccf7a, gun: 0xe6b45b, glass: 0x5B9BE6 };
+const DUCT = { id: 'duct', kind: 'paint', color: [0.07, 0.07, 0.075, 1], metallic: 0.2, smoothness: 0.25, skin: 'smooth' };   // as DesignGenerator.DuctIndex
+const WINDOW_PANE = { id: 'window-pane', kind: 'paint', color: [0.035, 0.045, 0.055, 1], metallic: 0.35, smoothness: 0.92, skin: 'smooth' };   // as DesignGenerator.DarkGlassIndex
+/** The shape of the small picture from the pilot's eye. */
+const EYE_ASPECT = 1.6;
 const QUAD_VIEWS = ['top', 'front', 'right'];
 const clamp01 = v => Math.max(0, Math.min(1, Number.isFinite(+v) ? +v : 0));
 // Instruments are built facing local +z with 12 o'clock at +y, then turned so the face looks along the rotation's +y and
@@ -42,6 +53,8 @@ export class Viewport {
     this.cb = cb;
     this.items = new Map();        // key "kind:id" -> { object, sig, kind }
     this.meshGeoCache = new Map(); // source mesh index -> BufferGeometry
+    this.pictures = new Map();
+    this.meshIndexCache = new Map(); // source mesh index -> { index, slot }: its triangles as drawn (sorted by material slot)
     this.selfMirrored = new Map();
     this.sourceMeshes = [];
     this.selected = new Set();
@@ -66,6 +79,7 @@ export class Viewport {
 
     this.scene = new THREE.Scene();
     this.rig = new CameraRig();
+    this.eyeRig = new CameraRig();
     this.quadRigs = QUAD_VIEWS.map(v => { const q = new CameraRig(); q.setView(v); return q; });
     // Daylight: a sky the paint and glass reflect, a sun, and a weak fill from below and behind.
     this.scene.environment = skyEnvironment(r);
@@ -77,6 +91,9 @@ export class Viewport {
     this.planeRoot.scale.set(-1, 1, 1);
     this.scene.add(this.planeRoot);
     this.markers = new THREE.Group(); this.planeRoot.add(this.markers);
+    this.tub = new THREE.Group(); this.planeRoot.add(this.tub);                  // the open cockpit's floor, walls and sill
+    this.bays = new THREE.Group(); this.planeRoot.add(this.bays);                // the weapon bays' seams, doors and insides
+    this.cuts = cutBoxes();
     this.overlay = new THREE.Group(); this.planeRoot.add(this.overlay);          // edit-mode cage, loop-cut preview, measure box
     this.refGroup = new THREE.Group(); this.scene.add(this.refGroup);            // reference images (world space)
     this.ground = new THREE.Group(); this.scene.add(this.ground);
@@ -190,6 +207,7 @@ export class Viewport {
 
   updateAspects() {
     const { w, h } = this.size || { w: 1, h: 1 };
+    this.eyeRig.setAspect(EYE_ASPECT);
     if (this.quad) { for (const q of [...this.quadRigs, this.rig]) q.setAspect((w / 2) / (h / 2)); }
     else this.rig.setAspect(w / h);
   }
@@ -205,6 +223,22 @@ export class Viewport {
       { x: 0, y: hh, w: hw, h: h - hh, rig: this.quadRigs[2] },
       { x: hw, y: hh, w: w - hw, h: h - hh, rig: this.rig, main: true },
     ];
+  }
+
+  /** The small picture from the pilot's eye (plane space) in the corner, while the cockpit is worked on; null takes it away. */
+  setEyePicture(eye) {
+    if (!eye) { if (this.eyePicture) { this.eyePicture = false; this.requestRender(); } return; }
+    this.eyeRig.enterCockpit(u2w(eye));
+    this.eyePicture = true;
+    this.requestRender();
+  }
+
+  /** Where that picture lies (CSS pixels from the top left), or null: it isn't drawn when the view is small or is that view already. */
+  eyePictureRect() {
+    const { w, h } = this.size || { w: 1, h: 1 };
+    if (!this.eyePicture || this.quad || this.rig.cockpit || w < 560 || h < 380) return null;
+    const pw = Math.round(Math.max(220, Math.min(380, w * 0.3))), ph = Math.round(pw / EYE_ASPECT);
+    return { x: 8, y: h - ph - 40, w: pw, h: ph, rig: this.eyeRig };
   }
 
   viewportAt(clientX, clientY) {
@@ -235,7 +269,8 @@ export class Viewport {
     // From the pilot's eye the seat marker and the balance markers would be in the way.
     const seat = this.items.get('cockpit:cockpit')?.object;
     const seatShown = seat?.visible, markersShown = this.markers.visible;
-    for (const v of this.viewports()) {
+    const eye = this.eyePictureRect();
+    for (const v of eye ? [...this.viewports(), eye] : this.viewports()) {
       const cam = v.rig.camera;
       r.setViewport(v.x, H - v.y - v.h, v.w, v.h);
       r.setScissor(v.x, H - v.y - v.h, v.w, v.h);
@@ -243,7 +278,7 @@ export class Viewport {
       if (seat) seat.visible = seatShown && !v.rig.cockpit;
       this.markers.visible = markersShown && !v.rig.cockpit;
       this.gizmo.camera = this.gizmoRig ? this.gizmoRig.camera : this.activeRig.camera;
-      this.gizmo.visible = this.gizmo.enabled;
+      this.gizmo.visible = this.gizmo.enabled && v !== eye;
       r.render(this.scene, cam);
     }
     if (seat) seat.visible = seatShown;
@@ -274,6 +309,7 @@ export class Viewport {
     this.sourceMeshes = meshes || [];
     for (const g of this.meshGeoCache.values()) g.dispose();
     this.meshGeoCache.clear();
+    this.meshIndexCache.clear();
     this.selfMirrored.clear();
     for (const [, it] of this.items) { this.planeRoot.remove(it.object); this.disposeObject(it.object); }
     this.items.clear();
@@ -285,21 +321,34 @@ export class Viewport {
     const paint = spec.paint?.base_color || [0.6, 0.62, 0.64, 1];
     // Every part's colour depends on the plane paint and the palette, so a change to either redraws them.
     const looks = (spec.materials || []).map(m => [m?.id, m?.kind, m?.color, m?.metallic, m?.smoothness, m?.skin, m?.finish]);   // not the names
-    const paintKey = paint.join(',') + '|' + (spec.paint?.smoothness ?? 0.3) + '|' + (spec.paint?.metallic ?? 0) + '|' + (spec.paint?.skin || '') + wearOf(spec) + '|' + JSON.stringify(looks) + '|' + this.shading.wire + this.shading.xray;
+    const paintKey = paint.join(',') + '|' + (spec.paint?.smoothness ?? 0.3) + '|' + (spec.paint?.metallic ?? 0) + '|' + (spec.paint?.skin || '') + wearOf(spec) + '|' + JSON.stringify(looks) + '|' + (this.livePaint ? 'painting' : spec.paint_sheet || '') + '|' + this.shading.wire + this.shading.xray;
     const wanted = new Map();
-    const add = (kind, item) => wanted.set(`${kind}:${item.id}`, { kind, item, sig: paintKey + signature(item) });
+    // While a wing is shown folded or swept, what may hang on it is placed again whenever that wing changes.
+    const posed = (spec.wings || []).filter(w => +w.fold?.preview > 0 || +w.swing?.preview > 0), pose = posed.length ? JSON.stringify(posed) : '';
+    const add = (kind, item, more = '') => {
+      const rides = !!pose && ['hardpoint', 'gun', 'light', 'decal'].includes(kind);
+      wanted.set(`${kind}:${item.id}`, { kind, item, rides, sig: paintKey + signature(item) + more + (rides ? pose : '') });
+    };
     (spec.fuselages || []).forEach(f => add('fuselage', f));
     (spec.shapes || []).forEach(s => add('shape', s));
     (spec.wings || []).forEach(w => add('wing', w));
-    (spec.engines || []).forEach(e => add('engine', e));
+    const again = () => { if (this.spec) this.setPlane(this.spec); };
+    (spec.engines || []).forEach(e => add('engine', e, engineLook(e, again) ? '+' : ''));
     (spec.rotors || []).forEach(r => add('rotor', r));
     (spec.gear || []).forEach(g => add('gear', g));
-    (spec.hardpoints || []).forEach(h => add('hardpoint', h));
+    (spec.hardpoints || []).forEach(h => {
+      // Drawn again when its weapon changes shape, and once more when the new shape arrives.
+      const m = munitionOf(spec, h);
+      add('hardpoint', h, m ? JSON.stringify(m) + (munitionLook(m, again) ? '+' : '') : '');
+    });
     (spec.guns || []).forEach(g => add('gun', g));
     (spec.instruments || []).forEach(n => add('instrument', n));
     (spec.lights || []).forEach(l => add('light', l));
     (spec.decals || []).forEach(d => add('decal', d));
-    if (spec.cockpit) add('cockpit', { id: 'cockpit', ...spec.cockpit });
+    (spec.openings || []).forEach(o => add('opening', o));
+    // A plane with glass of its own doesn't get the seat marker's glass bubble: it looked like a second canopy.
+    const domed = (spec.shapes || []).some(s => !s.interior && (s.material === 'glass' || materialById(spec, s.material_id)?.kind === 'glass'));
+    if (spec.cockpit) add('cockpit', { id: 'cockpit', ...spec.cockpit, domed });
 
     for (const [key, it] of this.items) {
       if (!wanted.has(key)) { this.planeRoot.remove(it.object); this.disposeObject(it.object); this.items.delete(key); }
@@ -309,11 +358,15 @@ export class Viewport {
       if (cur && cur.sig === w.sig) continue;
       if (cur) { this.planeRoot.remove(cur.object); this.disposeObject(cur.object); }
       const obj = this.buildItem(w.kind, w.item, spec);
+      if (w.rides) this.rideAlong(obj, spec);
       obj.userData = { kind: w.kind, id: w.item.id, key };
       this.planeRoot.add(obj);
       this.items.set(key, { object: obj, sig: w.sig, kind: w.kind });
     }
     this.applyVisibility();
+    this.cutWindows();
+    this.applyMotion();
+    this.cutOpening();
     this.refreshHighlights();
     this.updateExtent();
     this.setReferences(spec.references || []);
@@ -322,6 +375,7 @@ export class Viewport {
 
   disposeObject(obj) {
     obj.traverse(o => {
+      this.uncut(o);
       if (o.geometry && !o.userData.sharedGeometry) o.geometry.dispose();
       if (o.material) [].concat(o.material).forEach(m => m.dispose());
     });
@@ -352,6 +406,7 @@ export class Viewport {
     m.roughness = Math.max(0.06, 1 - clamp01(def?.smoothness ?? 0.3)); m.metalness = clamp01(def?.metallic ?? 0);
     if (def?.kind === 'glass') { m.transparent = true; m.opacity = Math.max(0.2, Math.min(1, c[3] ?? 0.25)); m.depthWrite = false; }
     if (def?.kind === 'light') { m.emissive.copy(color); m.emissiveIntensity = 1; }
+    m.userData.glass = def?.kind === 'glass';
     m.polygonOffset = true; m.polygonOffsetFactor = 1; m.polygonOffsetUnits = 1;
     return this.shade(m);
   }
@@ -389,6 +444,18 @@ export class Viewport {
       }
       return null;
     };
+    // A twin with a place of its own on the paint sheet shows its own paint.
+    const ownPaint = (copy, part) => {
+      const a = part?.paint_area;
+      copy?.traverse(o => {
+        if (!o.userData.paintLayer) return;
+        o.raycast = () => {};
+        if (!isArea(a?.left) || !isArea(a.right)) return;
+        o.geometry = o.geometry.clone();
+        o.userData.sharedGeometry = false;
+        o.geometry.setAttribute('uv', new THREE.BufferAttribute(Float32Array.from(movedUv(o.geometry.attributes.uv.array, a.right, a.left)), 2));
+      });
+    };
     switch (kind) {
       case 'fuselage': {
         if (item.kind === 'mesh') {
@@ -418,6 +485,9 @@ export class Viewport {
               geo.addGroup(0, nt * 3, 0);
             }
             geo.setIndex(new THREE.BufferAttribute(index, 1));
+            const slot = new Uint16Array(nt);
+            for (const { start, count, materialIndex } of geo.groups) slot.fill(materialIndex, start / 3, (start + count) / 3);
+            this.meshIndexCache.set(item.mesh_index, { index, slot });
             geo.userData.slots = slots;
             geo.userData.hasSlots = !!tm;
             geo = skinGeometry(geo, { plain: src.role === 'interior' || sizeOf(src.vertices) < PLAIN_BELOW_M });
@@ -429,21 +499,43 @@ export class Viewport {
           const list = Array.from({ length: geo.userData.slots }, (_, s) => look(chosen && !geo.userData.hasSlots ? chosen : slotMaterial(spec, src, s, chosen)));
           const mesh = new THREE.Mesh(geo, list);
           mesh.userData.sharedGeometry = true;
+          mesh.userData.skins = list.map((_, s) => (chosen && !geo.userData.hasSlots ? chosen : slotMaterial(spec, src, s, chosen)));
           mesh.matrixAutoUpdate = false;
           mesh.matrix.fromArray(fuselageTransform(item, src).matrix);
+          const solid = this.meshIndexCache.get(item.mesh_index), own = Array.isArray(src.uvs) && src.uvs.length === src.vertices.length / 3 * 2 ? src.uvs : null;
+          const bare = t => { const s = Array.isArray(src.triangle_materials) ? solid.slot[t] : 0; const k = slotMaterial(spec, src, s, chosen)?.kind; return !!k && k !== 'paint'; };
+          const uv = !this.painted(spec) ? null : own ? Float32Array.from({ length: solid.index.length * 2 }, (_, i) => own[solid.index[i >> 1] * 2 + (i & 1)])
+            : isArea(item.paint_area?.right) ? boxUv(src.vertices, solid.index, null, item.paint_area.right, bare) : null;
+          const painted = this.paintLayer(geo, uv, spec, slotMaterial(spec, src, 0, chosen));
+          if (painted) mesh.add(painted);
           if (!this.selfMirrored.has(item.mesh_index)) this.selfMirrored.set(item.mesh_index, isSelfMirrored(src.vertices));
           const sym = this.selfMirrored.get(item.mesh_index);
+          if (item.tilts) { mesh.userData.tilts = [(item.position || [0, 0, 0])[0], (item.position || [0, 0, 0])[2]]; mesh.userData.still = mesh.matrix.toArray(); }
+          else if (item.motion) mesh.userData.rest = mesh.matrix.toArray();
           const moved = Math.abs((item.position || [0])[0]) > 1e-3 || (item.rotation_deg || []).some(v => Math.abs(+v || 0) > 1e-6);
-          twin(mesh, sym ? [moved ? 1 : 0, 0, 0] : [1, 0, 0], item.mirror, sym ? 1e-3 : 0);
+          ownPaint(twin(mesh, sym ? [moved ? 1 : 0, 0, 0] : [1, 0, 0], item.mirror, sym ? 1e-3 : 0), own ? null : item);
         } else {
-          const { positions, indices } = loft(item);
+          const { positions, indices, duct } = loft(item);
           if (!indices.length) return g;
           let geo = new THREE.BufferGeometry();
           geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-          geo.setIndex(new THREE.BufferAttribute(indices, 1));
+          geo.setIndex(new THREE.BufferAttribute(indices.slice(0, duct), 1));
           geo = skinGeometry(geo, { plain: !!item.interior || sizeOf(positions) < PLAIN_BELOW_M });
-          const pos = item.position || [0, 0, 0];
-          twin(new THREE.Mesh(geo, look(materialById(spec, item.material_id) || paint)), pos, item.mirror);
+          const pos = item.position || [0, 0, 0], def = materialById(spec, item.material_id) || paint;
+          const mesh = new THREE.Mesh(geo, look(def));
+          mesh.userData.skins = [def];
+          const painted = this.painted(spec) ? this.paintLayer(geo, loftPaint(item), spec, def) : null;
+          if (painted) mesh.add(painted);
+          if (duct < indices.length) {
+            const inner = new THREE.BufferGeometry();
+            inner.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            inner.setIndex(new THREE.BufferAttribute(indices.slice(duct), 1));
+            const lining = new THREE.Mesh(skinGeometry(inner, { plain: true }), look(DUCT));
+            lining.userData.skins = [DUCT];
+            mesh.add(lining);
+          }
+          if (item.tilts) { const zs = (item.rings || []).map(r => +r.z || 0); mesh.userData.tilts = [pos[0], (+pos[2] || 0) + (Math.min(...zs) + Math.max(...zs)) / 2]; }
+          ownPaint(twin(mesh, pos, item.mirror), item);
         }
         break;
       }
@@ -456,12 +548,16 @@ export class Viewport {
         geo.setAttribute('position', new THREE.BufferAttribute(m.positions, 3));
         geo.setIndex(new THREE.BufferAttribute(m.indices, 1));
         geo = skinGeometry(geo, { toPlane: t.toPlane, plain: !!item.interior || sizeOf(placed) < PLAIN_BELOW_M });
-        const mesh = new THREE.Mesh(geo, look(shapeMaterial(spec, item)));
+        const def = shapeMaterial(spec, item), mesh = new THREE.Mesh(geo, look(def));
+        mesh.userData.skins = [def];
+        const painted = this.painted(spec) && isArea(item.paint_area?.right) ? this.paintLayer(geo, boxUv(m.positions, m.indices, item.scale, item.paint_area.right), spec, def) : null;
+        if (painted) mesh.add(painted);
         mesh.matrixAutoUpdate = false;
         mesh.matrix.fromArray(t.matrix);
+        mesh.userData.rest = t.matrix;
         let twinNeeded = !!item.mirror;
         if (twinNeeded) twinNeeded = !isSelfMirrored(placed);
-        twin(mesh, [twinNeeded ? 1 : 0, 0, 0], twinNeeded, 0.5);
+        ownPaint(twin(mesh, [twinNeeded ? 1 : 0, 0, 0], twinNeeded, 0.5), item);
         break;
       }
       case 'wing': {
@@ -471,26 +567,45 @@ export class Viewport {
         const wingDef = materialById(spec, item.material_id);
         const fixed = item.kind === 'panels';
         const parts = new Map();   // material json -> { def, meshes }
+        let tilting = null;   // the panel at hand tilts up with the propellers: [out, forward]
         const into = (def, m) => {
-          const k = JSON.stringify(def);
-          if (!parts.has(k)) parts.set(k, { def, meshes: [] });
+          const k = JSON.stringify(def) + (tilting ? 'tilts' : '');
+          if (!parts.has(k)) parts.set(k, { def, meshes: [], tilting });
           parts.get(k).meshes.push(m);
         };
+        const painting = [], turning = [];   // [mesh, its places on the paint sheet]
         panels.forEach((p, i) => {
           const pDef = wingDef || (fixed ? materialAt(spec, p.material) : null) || paint;
-          into(pDef, shapes[i].panel());
+          tilting = p.tilts ? [(p.root_leading[0] + p.tip_leading[0]) / 2, (p.root_leading[2] + p.root_trailing[2]) / 2] : null;
+          const painted = tilting ? turning : painting;
+          const skin = shapes[i].panel();
+          into(pDef, skin);
+          if (p.paint) painted.push([skin, p.paint]);
           const whole = (p.inputs || []).length > 0;
           for (const s of p.surfaces || []) {
             const sDef = (fixed ? materialAt(spec, s.material) : materialById(spec, s.material_id)) || pDef;
-            into(sDef, shapes[i].surface(s, !whole && s.role !== 'fixed' && (s.inputs || []).length > 0));
+            const strip = shapes[i].surface(s, !whole && s.role !== 'fixed' && (s.inputs || []).length > 0);
+            into(sDef, strip);
+            if (s.paint) painted.push([strip, s.paint]);
           }
         });
-        for (const { def, meshes } of parts.values()) g.add(new THREE.Mesh(joined(meshes), look(def)));
+        let where = null;
+        for (const { def, meshes, tilting: at } of parts.values()) {
+          const m = new THREE.Mesh(joined(meshes), look(def));
+          if (at) m.userData.tilts = where = at;
+          g.add(m);
+        }
+        for (const list of [painting, turning]) {
+          const painted = this.wingPaint(list, spec, wingDef || (fixed ? materialAt(spec, panels[0]?.material) : null) || paint);
+          if (!painted) continue;
+          if (list === turning) painted.userData.tilts = where;
+          g.add(painted);
+        }
         break;
       }
       case 'engine': {
         const pos = item.position || [0, 0, 0];
-        const e = new THREE.Group();
+        const e = new THREE.Group(), look = engineLook(item);   // plain stand-ins until its shape is here
         const prop = item.variant ? item.variant === 'piston' || item.variant === 'turboprop' || item.variant === 'electric' : item.type === 'prop';
         if (prop) {
           const d = Math.max(0.3, +item.prop_diameter_m || 2);
@@ -500,7 +615,8 @@ export class Viewport {
           spinner.rotation.x = Math.PI / 2;
           spinner.position.z = d * 0.1;
           const blades = new THREE.Mesh(new THREE.BoxGeometry(d * 0.96, d * 0.07, 0.03), std({ color: PART_COLORS.prop, roughness: 0.6 }));
-          e.add(disc, spinner, blades);
+          disc.material.opacity = look ? 0.12 : 0.35;
+          e.add(disc, ...(look ? [] : [spinner, blades]));
         } else {
           const d = Math.max(0.2, +item.diameter_m || 0.9);
           const L = Math.max(1.2, d * 3);
@@ -512,9 +628,14 @@ export class Viewport {
           const nozzle = new THREE.Mesh(new THREE.CircleGeometry(d * 0.42, 32), std({ color: ab ? 0xc0582a : 0x2a2d31, roughness: 0.6 }));
           nozzle.position.z = -L / 2;
           nozzle.rotation.y = Math.PI;
-          e.add(can, face, nozzle);
+          if (!look) e.add(can, face, nozzle);
+        }
+        if (look) {
+          const mats = solidMaterials(look.materials).map(m => this.shade(m));
+          for (const part of look.parts) { const m = new THREE.Mesh(part, mats); m.userData.sharedGeometry = true; e.add(m); }
         }
         e.position.set(pos[0], pos[1], pos[2]);
+        if (prop && item.hover) e.userData.tilts = [pos[0], pos[2]];
         twin(e, pos, item.mirror);
         break;
       }
@@ -549,9 +670,9 @@ export class Viewport {
             ro.add(ring);
           }
           if (role === 'main') {
-            const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.6, 12), std({ color: PART_COLORS.gear, roughness: 0.4, metalness: 0.6 }));
-            mast.position.y = -0.3;
-            ro.add(mast);
+            const mast = new THREE.Group(); mast.name = 'mast';
+            this.fitMast(mast, item);
+            g.add(mast);
           }
         }
         // The disc lies in the rotor's plane: up for a main rotor (tilted forward by its mast tilt), sideways for the tail.
@@ -563,7 +684,7 @@ export class Viewport {
         break;
       }
       case 'gear': if (item.kind === 'skid') {
-        // A skid: a tube along the plane on two legs.
+        // A skid: a tube along the plane on two legs, which lean in to the belly once the plane has been worked out.
         const pos = item.position || [0, 0, 0];
         const legs = Math.max(0.05, +item.strut_length || 0.4), r = Math.max(0.02, +item.wheel_radius || 0.05), L = Math.max(0.5, +item.skid_length_m || 2.5);
         const sk = new THREE.Group();
@@ -571,11 +692,9 @@ export class Viewport {
         tube.rotation.x = Math.PI / 2;
         tube.position.y = -legs;
         sk.add(tube);
-        for (const dz of [-0.3 * L, 0.3 * L]) {
-          const leg = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.8, r * 0.8, legs, 10), std({ color: PART_COLORS.gear, roughness: 0.45, metalness: 0.6 }));
-          leg.position.set(0, -legs / 2, dz);
-          sk.add(leg);
-        }
+        const held = new THREE.Group(); held.name = 'skid-legs';
+        this.fitSkidLegs(held, item);
+        sk.add(held);
         sk.position.set(pos[0], pos[1], pos[2]);
         twin(sk, pos, item.mirror);
         break;
@@ -588,7 +707,9 @@ export class Viewport {
         const wheel = new THREE.Mesh(new THREE.CylinderGeometry(r, r, r * 0.7, 28), std({ color: PART_COLORS.wheel, roughness: 0.9 }));
         wheel.rotation.z = Math.PI / 2;
         wheel.position.y = -strut;
-        gg.add(s, wheel);
+        const held = new THREE.Group(); held.name = 'leg-strut';
+        this.fitStrut(held, item);
+        gg.add(s, wheel, held);
         gg.position.set(pos[0], pos[1], pos[2]);
         twin(gg, pos, item.mirror);
         break;
@@ -596,11 +717,19 @@ export class Viewport {
       case 'hardpoint': {
         const pos = item.position || [0, 0, 0];
         const h = new THREE.Group();
-        const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 0.7), std({ color: PART_COLORS.hardpoint, roughness: 0.6 }));
+        const pylon = new THREE.Group(); pylon.name = 'pylon';
+        this.fitPylon(pylon, item);
+        const own = munitionOf(spec, item), look = own && munitionLook(own);
+        if (look) {
+          const body = new THREE.Mesh(look.geometry, solidMaterials(look.materials, { transparent: !!item.internal, opacity: item.internal ? 0.55 : 1 }).map(m => this.shade(m)));
+          body.userData.sharedGeometry = true;
+          body.position.y = -0.09 - (+own.diameter_m || 0.15) / 2;
+          h.add(pylon, body);
+        }
         const store = new THREE.Mesh(new THREE.CapsuleGeometry(0.1, 1.5, 4, 12), std({ color: PART_COLORS.hardpoint, transparent: true, opacity: item.internal ? 0.25 : 0.45, roughness: 0.6 }));
         store.rotation.x = Math.PI / 2;
         store.position.y = -0.2;
-        h.add(pylon, store);
+        if (!look) h.add(pylon, store);
         const q = item.rotation || [0, 0, 0, 1];
         h.quaternion.set(q[0], q[1], q[2], q[3]);
         h.position.set(pos[0], pos[1], pos[2]);
@@ -610,11 +739,20 @@ export class Viewport {
       case 'gun': {
         const pos = item.position || [0, 0, 0];
         const dir = new THREE.Vector3(...(item.direction || [0, 0, 1])).normalize();
-        const cal = Math.max(5, +item.caliber_mm || 20) / 1000;
+        const cal = (item.turret ? (parseFloat(/(\d+(\.\d+)?)mm/.exec(item.turret)?.[1]) || 60) : Math.max(5, +item.caliber_mm || 20)) / 1000;
         const len = 1.2 + cal * 20;
+        const lift = item.turret ? this.turretLift(item) : 0;
+        if (item.turret) {
+          // A stand-in for the game's turret: a ball the barrel turns in.
+          const ball = new THREE.Mesh(new THREE.SphereGeometry(0.22 + cal * 3, 24, 16), std({ color: PART_COLORS.gun, roughness: 0.5, metalness: 0.5 }));
+          ball.position.set(pos[0], pos[1] + lift, pos[2]);
+          ball.name = 'turret'; ball.userData.lift = lift;
+          twin(ball, pos, item.mirror);
+        }
         const barrel = new THREE.Mesh(new THREE.CylinderGeometry(cal * 1.6, cal * 1.6, len, 12), std({ color: PART_COLORS.gun, roughness: 0.4, metalness: 0.6 }));
         barrel.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
         barrel.position.set(pos[0], pos[1], pos[2]).add(dir.clone().multiplyScalar(len / 2));
+        if (item.turret) { barrel.name = 'turret'; barrel.position.y += lift; barrel.userData.lift = lift; }
         twin(barrel, pos, item.mirror);
         break;
       }
@@ -624,7 +762,7 @@ export class Viewport {
           std({ color: PART_COLORS.glass, transparent: true, opacity: 0.55, roughness: 0.1, metalness: 0.3 }));
         c.scale.set(0.42, 0.42, 1.0);
         c.position.set(pos[0], pos[1], pos[2]);
-        g.add(c);
+        if (!item.domed) g.add(c);
         // The pilot's eye: a small ball with a cone showing the way it looks (forward), joined to the seat by a line.
         const eye = eyeOf(item);
         const ball = new THREE.Mesh(new THREE.SphereGeometry(0.06, 16, 12), std({ color: 0xf2f2ee, roughness: 0.4 }));
@@ -637,7 +775,8 @@ export class Viewport {
         g.add(ball, aim, stalk);
         break;
       }
-      case 'instrument': twin(this.buildInstrument(item, std), item.position, item.mirror); break;
+      case 'opening': break;         // drawn by cutWindows, with the skin it is cut out of
+      case 'instrument': twin(this.buildInstrument(item, std, spec), item.position, item.mirror); break;
       case 'decal': {
         // A flat picture just off the skin (the game wraps it onto the skin's curves); see-through where the PNG is.
         const tex = this.decalTexture(item.image);
@@ -674,98 +813,252 @@ export class Viewport {
     return g;
   }
 
+  /** Every painted layer drawn now. */
+  paintLayers() { const out = []; this.planeRoot.traverse(o => { if (o.userData.paintLayer) out.push(o); }); return out; }
+
+  /** Whether the plane is painted (or being painted: `livePaint` is then the sheet the brush works on). */
+  painted(spec) { return !!(this.livePaint || spec.paint_sheet); }
+
+  /**
+   * What is painted on a part, a hair outside its skin. `geo` is the part's skin (skinGeometry's corners, in the order of its
+   * triangles) and `uv` the place of each corner on the paint sheet; corners at -1 are bare.
+   */
+  paintLayer(geo, uv, spec, def) {
+    if (!uv || !this.painted(spec)) return null;
+    const p = geo.attributes.position, n = geo.attributes.normal, skin = geo.attributes.uv, tris = [];
+    for (let t = 0; t < p.count / 3; t++) if (uv[t * 6] >= 0 && uv[t * 6 + 2] >= 0 && uv[t * 6 + 4] >= 0) tris.push(t);
+    if (!tris.length) return null;
+    const pos = new Float32Array(tris.length * 9), nor = new Float32Array(tris.length * 9), at = new Float32Array(tris.length * 6), lines = new Float32Array(tris.length * 6);
+    tris.forEach((t, o) => {
+      for (let c = 0; c < 3; c++) {
+        const i = t * 3 + c, j = o * 3 + c;
+        for (let q = 0; q < 3; q++) { nor[j * 3 + q] = n.array[i * 3 + q]; pos[j * 3 + q] = p.array[i * 3 + q] + n.array[i * 3 + q] * PAINT_LIFT; }
+        for (let q = 0; q < 2; q++) { at[j * 2 + q] = uv[i * 2 + q]; lines[j * 2 + q] = skin.array[i * 2 + q]; }
+      }
+    });
+    return this.paintMesh(pos, nor, at, lines, spec, def);
+  }
+
+  /** What is painted on wing pieces: [skin, its places on the sheet] each (their ends take the colour of the edge they touch). */
+  wingPaint(pieces, spec, def) {
+    if (!this.painted(spec) || !pieces.length) return null;
+    const pos = [], normals = [], uvs = [], lines = [];
+    for (const [m, paint] of pieces)
+      for (let i = 0; i + 2 < m.indices.length; i += 3) {
+        const side = m.places[m.indices[i] * 3 + 2], r = side === END ? paint.top || paint.under : side > 0 ? paint.top : side < 0 ? paint.under : null;
+        if (!r) continue;
+        for (let k = 0; k < 3; k++) {
+          const c = m.indices[i + k];
+          for (let q = 0; q < 3; q++) { pos.push(m.positions[c * 3 + q] + m.normals[c * 3 + q] * PAINT_LIFT); normals.push(m.normals[c * 3 + q]); }
+          uvs.push(r[0] + (r[2] - r[0]) * m.places[c * 3], r[1] + (r[3] - r[1]) * m.places[c * 3 + 1]);
+          lines.push(m.uvs[c * 2], m.uvs[c * 2 + 1]);
+        }
+      }
+    return pos.length ? this.paintMesh(new Float32Array(pos), new Float32Array(normals), new Float32Array(uvs), new Float32Array(lines), spec, def) : null;
+  }
+
+  paintMesh(pos, normals, uvs, lines, spec, def) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setAttribute('uv1', new THREE.BufferAttribute(lines, 2));
+    const sheet = this.livePaint || this.decalTexture(spec.paint_sheet), base = paintOf(spec);
+    if (!this.livePaint) sheet.anisotropy = this.anisotropy;
+    const m = new THREE.Mesh(geo, this.shade(new PaintMaterial({
+      sheet, style: skinOf(spec, def || base), wear: wearOf(spec), anisotropy: this.anisotropy, done: () => this.requestRender(),
+      alphaTest: this.shading.xray ? 0.15 : 0.5, roughness: 1 - clamp01(base.smoothness ?? 0.3), polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
+    })));
+    m.raycast = () => {};        // clicks go to the part under it
+    m.userData.paintLayer = true;
+    m.userData.under = (def || base).color;
+    return m;
+  }
+
   /** A decal picture's texture (cached by name; the view redraws when it arrives). */
   decalTexture(image) {
     this.decalTextures ??= new Map();
     if (!image) return null;
     let t = this.decalTextures.get(image);
     if (!t) {
-      t = new THREE.TextureLoader().load(`/api/references/${encodeURIComponent(image)}`, () => this.requestRender());
+      let done;
+      const ready = new Promise(r => { done = r; });
+      const kept = this.pictures.get(image)?.file, url = kept ? URL.createObjectURL(kept) : `/api/references/${encodeURIComponent(image)}`;
+      const end = () => { if (kept) URL.revokeObjectURL(url); done(); };
+      t = new THREE.TextureLoader().load(url, () => { this.requestRender(); end(); }, undefined, end);
+      t.userData.ready = ready;
       t.colorSpace = THREE.SRGBColorSpace;
       this.decalTextures.set(image, t);
     }
     return t;
   }
 
-  /** The skin under the cursor (decals and reference pictures skipped): its point and the way it faces (plane space, towards the camera). */
-  pickSurface(clientX, clientY) {
+  /** Pictures made here (the painted sheet after each stroke), kept in the page: name -> { file, stored }. The newest 60. */
+  keepPicture(name, file) {
+    const old = this.pictures.get(name);
+    this.pictures.delete(name);
+    this.pictures.set(name, old || { file, stored: false });
+    for (const k of this.pictures.keys()) { if (this.pictures.size <= 60) break; this.pictures.delete(k); }
+  }
+
+  /** A point of the plane on the screen: { x, y } as a mouse event gives them. */
+  clientOf(p) { const r = this.canvas.getBoundingClientRect(), v = this.viewports().find(q => q.main), s = this.project(p, v); return s && { x: r.left + s.x, y: r.top + s.y }; }
+
+  /** Resolves when a decal picture has arrived. */
+  async loadDecal(image) { await this.decalTexture(image)?.userData.ready; }
+
+  /** The ray under the cursor in plane space: { o, d }. */
+  rayAt(clientX, clientY, vp) { const r = this.raycaster(clientX, clientY, vp).ray; return { o: w2u(r.origin), d: w2u(r.direction) }; }
+
+  // ---------------------------------------------------------------- windows and holes
+
+  /** Puts a cut skin back as it was. */
+  uncut(m) {
+    if (!m.wholeSkin) return;
+    if (m.geometry !== m.wholeSkin) m.geometry.dispose();
+    m.geometry = m.wholeSkin; m.userData.sharedGeometry = m.wholeShared;
+    m.wholeSkin = null;
+  }
+
+  /** A drawn piece's place in the plane: at rest, or as it is shown now. */
+  placeOf(m, root, rest) {
+    const at = new THREE.Matrix4();
+    for (let o = m; o && o !== root; o = o.parent) {
+      const kept = rest && (o.userData.rest || o.userData.still);
+      if (!kept && o.matrixAutoUpdate) o.updateMatrix();
+      at.premultiply(kept ? new THREE.Matrix4().fromArray(kept) : o.matrix);
+    }
+    return at;
+  }
+
+  /**
+   * Cuts the windows and holes out of the bodies as they are drawn (the file has them cut by SkinOpenings.cs) and draws the panes,
+   * walls and frames as parts of the opening. Only when an opening, a body or what is hidden changed; true when it did something.
+   */
+  cutWindows() {
+    if (!this.spec) return false;
+    const list = (this.spec.openings || []).slice(0, MAX_OPENINGS).filter(o => this.items.has(`opening:${o.id}`) && !this.hidden.has(`opening:${o.id}`));
+    const bodies = [...this.items].filter(([k, it]) => (it.kind === 'fuselage' || it.kind === 'shape') && !this.hidden.has(k));
+    const sig = list.length ? JSON.stringify(list) : '', objects = [...bodies.map(([, it]) => it.object), ...list.map(o => this.items.get(`opening:${o.id}`).object)];
+    if (!sig && !this.windowSig) return false;
+    if (sig === this.windowSig && objects.length === this.windowOn.length && objects.every((o, i) => o === this.windowOn[i])) return false;
+    this.windowSig = sig; this.windowOn = objects; this.windowParts = [];
+    const jobs = list.flatMap(o => jobsOf(o).map(j => ({ ...j, of: o }))).slice(0, MAX_IN_ALL), skins = [], v = new THREE.Vector3();
+    for (const [key, it] of this.items) {
+      if (it.kind === 'opening') { for (const m of [...it.object.children]) { it.object.remove(m); m.geometry.dispose(); m.material.dispose(); } continue; }
+      if (it.kind !== 'fuselage' && it.kind !== 'shape') continue;
+      it.object.traverse(m => this.uncut(m));
+      const item = (it.kind === 'shape' ? this.spec.shapes : this.spec.fuselages)?.find(x => x.id === it.object.userData.id);
+      if (!jobs.length || this.hidden.has(key) || !item || item.interior || (item.kind === 'mesh' && this.sourceMeshes[item.mesh_index]?.role)) continue;
+      it.object.traverse(m => {
+        if (!m.isMesh) return;
+        const at = this.placeOf(m, it.object, true), p = m.geometry.attributes.position;
+        if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+        const box = m.geometry.boundingBox.clone().applyMatrix4(at);
+        if (!jobs.some(({ where: w }) => box.distanceToPoint(v.set(...w.at)) <= w.radius + 0.8 + 0.4 * w.along)) return;
+        const corners = new Float32Array(p.count * 3), e = at.elements, a = p.array;
+        for (let i = 0; i < corners.length; i += 3) for (let q = 0; q < 3; q++) corners[i + q] = e[q] * a[i] + e[4 + q] * a[i + 1] + e[8 + q] * a[i + 2] + e[12 + q];
+        skins.push({ mesh: m, root: it.object, back: at.clone().invert(), corners, turned: at.determinant() < 0, layer: !!m.userData.paintLayer });
+      });
+    }
+    cutOpenings(skins, jobs).forEach((touched, i) => {
+      if (!touched.size) return;
+      const m = skins[i].mesh, from = m.geometry, names = Object.keys(from.attributes), geo = new THREE.BufferGeometry();
+      const made = cutCorners(names.map(n => ({ array: from.attributes[n].array, size: from.attributes[n].itemSize })), from.groups, touched);
+      names.forEach((n, k) => geo.setAttribute(n, new THREE.BufferAttribute(made.attrs[k].array, made.attrs[k].size)));
+      for (const g of made.groups) geo.addGroup(g.start, g.count, g.materialIndex);
+      geo.userData = from.userData;
+      m.wholeSkin = from; m.wholeShared = !!m.userData.sharedGeometry;
+      m.geometry = geo; m.userData.sharedGeometry = false;
+    });
+    // The pieces of each opening by what they look like and by the skin they go along with.
+    for (const o of list) {
+      const root = this.items.get(`opening:${o.id}`).object, looks = new Map(), own = materialById(this.spec, o.material_id), ring = materialById(this.spec, o.frame_material_id);
+      const into = (def, skin, polys) => {
+        if (!polys.length) return;
+        const k = `${JSON.stringify(def)}|${skin}`;
+        if (!looks.has(k)) looks.set(k, { def, skin, polys: [] });
+        looks.get(k).polys.push(...polys);
+      };
+      for (const j of jobs) {
+        if (j.of !== o) continue;
+        if (!j.done) { root.add(this.lostWindow(j.where)); continue; }
+        const [skin, t] = j.host, m = skins[skin].mesh, g = m.wholeSkin.groups.find(q => t * 3 >= q.start && t * 3 < q.start + q.count);
+        if (j.kind !== 'hole') for (const [i, , p] of j.pane) into(own || (j.kind === 'glass' ? glassOf(this.spec) : WINDOW_PANE), i, [p]);
+        into(j.kind === 'hole' ? own || DUCT : DUCT, skin, j.walls);
+        into(ring || m.userData.skins?.[g?.materialIndex || 0] || paintOf(this.spec), skin, j.ring);
+      }
+      for (const { def, skin, polys } of looks.values()) {
+        const flat = new THREE.BufferGeometry();
+        flat.setAttribute('position', new THREE.Float32BufferAttribute(fans(polys), 3));
+        const m = new THREE.Mesh(skinGeometry(flat, { plain: true }), this.surfaceMaterial(def));
+        m.matrixAutoUpdate = false;
+        root.add(m);
+        this.windowParts.push({ m, ...skins[skin] });
+      }
+    }
+    return true;
+  }
+
+  /** Where a window would be, when it isn't on a body. */
+  lostWindow(w) {
+    const at = q => vec.add(vec.add(w.at, vec.mul(w.right, q[0])), vec.add(vec.mul(w.up, q[1]), vec.mul(w.out, 0.01)));
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(fans([w.line.map(at)]), 3));
+    return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: this.colors?.red || 0xd64545, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false }));
+  }
+
+  /** Panes and frames go along with a body that moves (a door with a window in it). */
+  followWindows() {
+    for (const { m, mesh, root, back } of this.windowParts || []) { m.matrix.multiplyMatrices(this.placeOf(mesh, root, false), back); m.matrixWorldNeedsUpdate = true; }
+  }
+
+  /** The skin under the cursor (decals and reference pictures skipped): its point, the way it faces (plane space, towards the camera) and whose it is. */
+  pickSurface(clientX, clientY, skip = k => k.startsWith('decal:')) {
     const ray = this.raycaster(clientX, clientY);
-    const objs = [...this.items.entries()].filter(([k]) => !k.startsWith('decal:') && !this.hidden.has(k)).map(([, it]) => it.object);
-    for (const h of ray.intersectObjects(objs, true)) {
+    const objs = [...this.items.entries()].filter(([k]) => !skip(k) && !k.startsWith('opening:') && !this.hidden.has(k)).map(([, it]) => it.object);
+    // The skin as it is without its windows, so one can be moved over the place it was cut out of.
+    const cut = [];
+    for (const o of objs) o.traverse(m => { if (m.wholeSkin) { cut.push([m, m.geometry]); m.geometry = m.wholeSkin; } });
+    const hits = ray.intersectObjects(objs, true);
+    for (const [m, g] of cut) m.geometry = g;
+    for (const h of hits) {
       if (!h.face || !h.object.isMesh) continue;
       const n = h.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(h.object.matrixWorld)).normalize();
       if (n.dot(ray.ray.direction) > 0) n.negate();
-      return { point: w2u(h.point), normal: w2u(n) };
+      let o = h.object;
+      while (o && !o.userData?.key) o = o.parent;
+      return { point: w2u(h.point), normal: w2u(n), key: o?.userData.key };
     }
     return null;
   }
 
   /** An instrument as the game builds it: in a frame facing local +z (12 o'clock up), turned into place. */
-  buildInstrument(item, std) {
+  buildInstrument(item, std, spec) {
     const root = new THREE.Group();
     const p = item.position || [0, 0, 0];
     root.position.set(+p[0] || 0, +p[1] || 0, +p[2] || 0);
     const q = quatMul(item.rotation && item.rotation.length >= 4 ? item.rotation.map(Number) : [0, 0, 0, 1], FACE_UP);
     root.quaternion.set(q[0], q[1], q[2], q[3]).normalize();
-    const size = Math.max(0.01, +item.size || 0.08), r = size / 2;
-    const dark = () => std({ color: 0x141518, roughness: 0.6, metalness: 0.2 });
-    const glow = (color, k = 0.6) => { const m = std({ color, roughness: 0.5 }); m.emissive.set(color).multiplyScalar(k); return this.shade(m); };
-    const disc = (radius, z, mat) => {
-      const d = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 0.004, 32), mat);
-      d.rotation.x = Math.PI / 2;      // the cylinder's axis along z
-      d.position.z = z;
-      return d;
-    };
-    const box = (w, h, d, mat, z = 0) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); b.position.z = z; return b; };
-    switch (item.kind) {
-      case 'attitude': {
-        root.add(disc(r * 1.12, -0.004, std({ color: 0xc9ccd1, roughness: 0.35, metalness: 0.6 })));
-        const half = (start, color) => { const h = new THREE.Mesh(new THREE.CircleGeometry(r, 32, start, Math.PI), glow(color, 0.35)); h.material.side = THREE.DoubleSide; h.position.z = 0.0005; return h; };
-        root.add(half(0, 0x2f6fd0), half(Math.PI, 0x7a4b22));
-        root.add(box(r * 0.9, r * 0.06, 0.002, glow(0xf2f2d9, 0.8), 0.002));
-        break;
-      }
-      case 'screen':
-        root.add(box(size * 1.1, size * 0.85, 0.01, dark(), -0.006), box(size, size * 0.75, 0.002, glow(0x0d3a17, 0.5)));
-        break;
-      case 'hud': {
-        const m = glow(0x33ff59, 0.5);
-        m.transparent = true; m.opacity = Math.min(m.opacity, 0.3); m.depthWrite = false; m.side = THREE.DoubleSide;
-        root.add(box(size, size * 0.8, 0.002, m));
-        break;
-      }
-      case 'mirror':
-        root.add(box(size, size * 0.4, 0.006, std({ color: 0xd9e0e6, roughness: 0.08, metalness: 1 })));
-        break;
-      case 'lever': {
-        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, size, 10), dark());
-        stem.rotation.x = Math.PI / 2;
-        stem.position.z = size / 2;
-        const knob = new THREE.Mesh(new THREE.SphereGeometry(0.016, 14, 10), std({ color: 0xe8e8dc, roughness: 0.5 }));
-        knob.position.z = size;
-        root.add(stem, knob);
-        break;
-      }
-      case 'warning': {
-        // A lamp in a dark housing, in its colour (lit in the view so it can be found).
-        const col = item.reads === 'gear' ? 0x33ff4d : item.reads === 'master' || item.reads === 'fuel-low' ? 0xffb31a : 0xff2a1a;
-        root.add(disc(r * 1.2, -0.002, dark()), disc(r, 0.0005, glow(col, 0.9)));
-        break;
-      }
-      default: {
-        // Gauge or compass: a dark face in a light rim, the needle at its starting angle (clockwise from 12 o'clock).
-        root.add(disc(r * 1.12, -0.004, std({ color: 0xc9ccd1, roughness: 0.35, metalness: 0.6 })), disc(r, -0.0015, dark()));
-        const pivot = new THREE.Group();
-        pivot.position.z = 0.001;
-        // The game turns needles by +angle about the face normal (clockwise as the pilot sees it).
-        pivot.rotation.z = (item.kind === 'compass' ? 0 : +item.min_deg || 0) * Math.PI / 180;
-        const needle = box(r * 0.08, r * 0.85, 0.002, glow(0xf4f4ea, 0.8));
-        needle.position.y = r * 0.4;
-        pivot.add(needle);
-        root.add(pivot);
-      }
-    }
+    root.add(buildInstrument(item, std, m => this.shade(m), eyeOf(spec?.cockpit)));
     return root;
+  }
+
+  /** Puts each side of a light, store, gun or decal where the wing it is on carries it (shown folded or swept). */
+  rideAlong(obj, spec) {
+    obj.updateMatrixWorld(true);
+    for (const o of obj.children) {
+      const mid = new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3()), side = mid.x < 0 ? -1 : 1;
+      const turn = wingRide(spec.wings, [Math.abs(mid.x), mid.y, mid.z], side);
+      if (!turn) continue;
+      const at = new THREE.Vector3(...turn.at), flip = new THREE.Matrix4().makeScale(side, 1, 1);
+      const m = new THREE.Matrix4().makeTranslation(at.x, at.y, at.z)
+        .multiply(new THREE.Matrix4().makeRotationAxis(new THREE.Vector3(...turn.axis), turn.deg * Math.PI / 180))
+        .multiply(new THREE.Matrix4().makeTranslation(-at.x, -at.y, -at.z));
+      o.updateMatrix();
+      o.matrix.premultiply(flip.clone().multiply(m).multiply(flip));
+      o.matrixAutoUpdate = false;
+    }
   }
 
   /** A lamp: a glowing ball `size` across with a soft halo (a strip is a thin glowing bar `size` long). */
@@ -792,6 +1085,7 @@ export class Viewport {
   setSelection(keys, active) {
     this.selected = new Set(keys || []);
     this.active = active || null;
+    this.showHinge();
     this.refreshHighlights();
     this.requestRender();
   }
@@ -800,10 +1094,71 @@ export class Viewport {
     this.hidden = new Set(hidden || []);
     this.locked = new Set(locked || []);
     this.applyVisibility();
+    if (this.cutWindows()) { this.followWindows(); this.cutOpening(); this.refreshHighlights(); }
     this.requestRender();
   }
 
-  setEditKey(key) { this.editKey = key; this.refreshHighlights(); this.requestRender(); }
+  setEditKey(key) { this.editKey = key; this.applyMotion(); this.refreshHighlights(); this.requestRender(); }
+
+  // ---------------------------------------------------------------- moving shapes
+
+  /** Tries a movement out: every shape with this driver goes `share` (-1 to 1) of its way. Only looks; nothing is saved. */
+  tryMotion(driver, share) {
+    this.tries = { ...this.tries, [driver]: share };
+    this.applyMotion();
+    if (driver === 'bay') this.turnBayDoors();
+    this.requestRender();
+  }
+
+  applyMotion() {
+    for (const [key, it] of this.items) {
+      if (it.kind !== 'shape' && it.kind !== 'fuselage') continue;
+      const item = this.spec?.[it.kind === 'shape' ? 'shapes' : 'fuselages']?.find(s => s.id === it.object.userData.id);
+      if (!item?.motion && !it.moved) continue;
+      // The shape being edited stays where it rests, so its corners stay under the cursor. (The mirrored copy is the second one.)
+      let copy = 0;
+      it.object.traverse(o => {
+        if (!o.userData.rest) return;
+        const f = item?.motion && key !== this.editKey ? movedBy(this.spec, item, this.tries, copy++ > 0, this.tiltPivots) : null;
+        o.matrix.fromArray(o.userData.rest);
+        if (f) o.matrix.premultiply(new THREE.Matrix4().fromArray(matrixOf(f)));
+        o.matrixWorldNeedsUpdate = true;
+      });
+      it.moved = !!item?.motion;
+    }
+    // Propellers, nacelles and wings that tilt up to hover. (Turning about a line across the plane, the mirrored copy turns the same way.)
+    for (const [key, it] of this.items) {
+      if (it.kind !== 'engine' && it.kind !== 'fuselage' && it.kind !== 'wing') continue;
+      it.object.traverse(o => {
+        const at = o.userData.tilts;
+        if (!at) return;
+        if (!o.userData.still) { o.updateMatrix(); o.userData.still = o.matrix.toArray(); o.matrixAutoUpdate = false; }
+        const share = key === this.editKey ? 0 : +this.tries?.tilt || 0, t = share ? tiltAt(this.tiltPivots, at) : null;
+        o.matrix.fromArray(o.userData.still);
+        if (t) o.matrix.premultiply(new THREE.Matrix4().fromArray(matrixOf(moveBy(t, share))));
+        o.matrixWorldNeedsUpdate = true;
+      });
+    }
+    this.followWindows();
+    this.showHinge();
+  }
+
+  /** The hinge line of the selected moving shape (or the way it slides). */
+  showHinge() {
+    this.clearGroup(this.overlay, 'hinge');
+    const item = this.active?.startsWith('shape:') ? this.spec?.shapes?.find(s => `shape:${s.id}` === this.active) : null;
+    const h = item && hingeLine(item);
+    if (!h || !this.colors) return;
+    const g = new THREE.Group(); g.name = 'hinge';
+    const V = p => new THREE.Vector3(...p);
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(h.a), V(h.b)]), new THREE.LineBasicMaterial({ color: this.colors.blue, depthTest: false, transparent: true }));
+    line.renderOrder = 28;
+    g.add(line);
+    const ends = new THREE.Points(new THREE.BufferGeometry().setFromPoints(h.slide ? [V(h.b)] : [V(h.a), V(h.b)]), new THREE.PointsMaterial({ color: this.colors.blue, size: 7, sizeAttenuation: false, depthTest: false, transparent: true }));
+    ends.renderOrder = 29;
+    g.add(ends);
+    this.overlay.add(g);
+  }
 
   applyVisibility() { for (const [key, it] of this.items) it.object.visible = !this.hidden.has(key); }
 
@@ -838,6 +1193,13 @@ export class Viewport {
 
   setAnalysis(a) {
     clearAndDispose(this.markers, new Set([checker]));
+    this.setOpening(a?.flight?.cockpit_opening, a?.flight?.stock_cockpit);
+    this.setBays(a?.weapon_bays);
+    this.setPylons(a?.pylons);
+    this.setSkidLegs(a?.skid_legs);
+    this.setOnSkin(a?.on_skin);
+    this.tiltPivots = a?.flight?.tilt_pivots || null;
+    if (this.tries?.tilt) this.applyMotion();
     if (!a?.flight) { this.requestRender(); return; }
     const size = Math.max(0.2, this.extent * 0.022);
     const cg = a.flight.center_of_mass;
@@ -852,9 +1214,277 @@ export class Viewport {
       np.renderOrder = 10;
       this.markers.add(np);
     }
+    // A jump jet's nozzles as the plane gets them (worked out from its balance point, so they come with the analysis).
+    for (const n of a.flight.hover_nozzles || []) this.markers.add(this.hoverNozzle(n));
     const ground = a.ground_y ?? (this.bounds ? this.bounds.min.y - 0.3 : 0);
     if (Math.abs(ground - this.groundY) > 1e-3) this.rebuildGround(this.extent * 3, ground);
     this.requestRender();
+  }
+
+  /** The pylons as the game makes them: from the skin above each station down to it. */
+  setPylons(list) {
+    this.pylons = list || null;
+    for (const [, it] of this.items) {
+      if (it.kind !== 'hardpoint') continue;
+      const item = (this.spec?.hardpoints || []).find(h => h.id === it.object.userData.id);
+      if (item) it.object.traverse(o => { if (o.name === 'pylon') this.fitPylon(o, item); });
+    }
+  }
+
+  /** Where the game has each skid's legs meet the belly. */
+  setSkidLegs(list) {
+    this.skidLegs = list || null;
+    for (const [, it] of this.items) {
+      if (it.kind !== 'gear') continue;
+      const item = (this.spec?.gear || []).find(g => g.id === it.object.userData.id);
+      if (item?.kind === 'skid') it.object.traverse(o => { if (o.name === 'skid-legs') this.fitSkidLegs(o, item); });
+    }
+  }
+
+  /** Where rotor masts, turrets and a helicopter's wheel legs meet the skin in the game. */
+  setOnSkin(list) {
+    this.onSkin = list || null;
+    for (const [, it] of this.items) {
+      const id = it.object.userData.id;
+      if (it.kind === 'rotor') {
+        const item = (this.spec?.rotors || []).find(r => r.id === id);
+        if (item) it.object.traverse(o => { if (o.name === 'mast') this.fitMast(o, item); });
+      } else if (it.kind === 'gear') {
+        const item = (this.spec?.gear || []).find(w => w.id === id);
+        if (item) it.object.traverse(o => { if (o.name === 'leg-strut') this.fitStrut(o, item); });
+      } else if (it.kind === 'gun') {
+        const item = (this.spec?.guns || []).find(g => g.id === id);
+        if (!item?.turret) continue;
+        const lift = this.turretLift(item);
+        it.object.traverse(o => { if (o.name === 'turret') { o.position.y += lift - (o.userData.lift || 0); o.userData.lift = lift; } });
+      }
+    }
+  }
+
+  /** The strut from the top of a helicopter's wheel leg to the body, where the leg ends short of it. */
+  fitStrut(into, item) {
+    for (const o of [...into.children]) { into.remove(o); this.disposeObject(o); }
+    const at = item.position || [0, 0, 0];
+    const top = this.onSkin?.legs?.find(l => l.at.every((v, k) => Math.abs(k ? v - at[k] : Math.abs(v) - Math.abs(at[k])) < 0.002))?.top;
+    if (!top) return;
+    const to = new THREE.Vector3(top[0] - at[0], top[1] - at[1], top[2] - at[2]), len = to.length();
+    if (len < 0.05 || to.y < 0) return;
+    const r = Math.min(0.08, Math.max(0.035, (+item.wheel_radius || 0.3) * 0.2));
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 12), this.shade(new THREE.MeshStandardMaterial({ color: PART_COLORS.gear, roughness: 0.4, metalness: 0.6 })));
+    rod.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), to.clone().normalize());
+    rod.position.copy(to).multiplyScalar(0.5);
+    into.add(rod);
+  }
+
+  /** How far a turret moves up or down to stand on the skin (0 until the plane has been worked out). */
+  turretLift(item) {
+    const at = item.position || [0, 0, 0];
+    const seat = this.onSkin?.turrets?.find(t => t.at.every((v, k) => Math.abs(k ? v - at[k] : Math.abs(v) - Math.abs(at[k])) < 0.002));
+    return seat ? seat.y - at[1] : 0;
+  }
+
+  /** A main rotor's mast, down to the skin once the plane has been worked out; a tall one in a fairing of the plane's paint. */
+  fitMast(into, item) {
+    for (const o of [...into.children]) { into.remove(o); this.disposeObject(o); }
+    const at = item.position || [0, 0, 0], r = Math.min(0.16, Math.max(0.06, (+item.radius_m || 5) * 0.014));
+    const seat = this.onSkin?.masts?.find(m => m.at.every((v, k) => Math.abs(v - at[k]) < 0.002));
+    const h = seat ? Math.max(0.1, at[1] - seat.foot) : 0.6;
+    into.position.set(at[0], at[1] - h, at[2]);
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 12), this.shade(new THREE.MeshStandardMaterial({ color: PART_COLORS.gear, roughness: 0.4, metalness: 0.6 })));
+    mast.position.y = h / 2;
+    into.add(mast);
+    if (!(seat?.fairing > 0)) return;
+    const c = paintOf(this.spec).color || [0.6, 0.6, 0.6];
+    const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 1.1, h * 0.8, 28, 4), this.shade(new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(...c.slice(0, 3).map(v => clamp01(v * 0.95)), THREE.SRGBColorSpace), roughness: 0.6, metalness: 0.1 })));
+    tower.scale.set(Math.max(r * 1.6, seat.fairing * 0.45), 1, seat.fairing);
+    tower.position.y = h * 0.4;
+    into.add(tower);
+  }
+
+  fitSkidLegs(into, item) {
+    for (const o of [...into.children]) { into.remove(o); this.disposeObject(o); }
+    const at = item.position || [0, 0, 0], y = -Math.max(0.05, +item.strut_length || 0.4), r = Math.max(0.02, +item.wheel_radius || 0.05) * 0.8;
+    const reach = 0.3 * Math.max(0.5, +item.skid_length_m || 2.5);
+    const fit = this.skidLegs?.find(s => s.at.every((v, k) => Math.abs(v - at[k]) < 0.002));
+    const tops = fit ? fit.tops.map(t => t.map((v, k) => v - at[k])) : [[0, 0, reach], [0, 0, -reach]];
+    for (const t of tops) {
+      const from = new THREE.Vector3(0, y, t[2]), to = new THREE.Vector3(...t), way = to.clone().sub(from);
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(r, r, way.length(), 10), this.shade(new THREE.MeshStandardMaterial({ color: PART_COLORS.gear, roughness: 0.45, metalness: 0.6 })));
+      leg.position.copy(from).addScaledVector(way, 0.5);
+      leg.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), way.normalize());
+      into.add(leg);
+    }
+  }
+
+  /** What holds a station's store: its fitted pylon in the plane's paint, or a small block until the plane has been worked out. */
+  fitPylon(into, item) {
+    for (const o of [...into.children]) { into.remove(o); this.disposeObject(o); }
+    if (item.internal) return;
+    const at = item.position || [0, 0, 0], q = item.rotation || [0, 0, 0, 1];
+    const fit = this.pylons?.find(p => p.at.every((v, k) => Math.abs(v - at[k]) < 0.002));
+    if (!fit) {
+      if (this.pylons) return;
+      into.add(new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 0.7), this.shade(new THREE.MeshStandardMaterial({ color: PART_COLORS.hardpoint, roughness: 0.6 }))));
+      return;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(fit.corners, 3));
+    geo.computeVertexNormals();
+    into.quaternion.set(q[0], q[1], q[2], q[3]).invert();      // (it stands upright however the store is turned)
+    const c = paintOf(this.spec).color || [0.6, 0.6, 0.6];
+    into.add(new THREE.Mesh(geo, this.shade(new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(clamp01(c[0] * 0.9), clamp01(c[1] * 0.9), clamp01(c[2] * 0.9), THREE.SRGBColorSpace), roughness: 0.6, metalness: 0.1 }))));
+  }
+
+  /**
+   * The open cockpit: the body's skin inside the opening's box isn't drawn, and the tub is. The box is only left out of the picture:
+   * the game cuts the skin itself (CockpitOpening.Cut), with the same edges.
+   */
+  setOpening(o, stock) {
+    clearAndDispose(this.tub);
+    this.opening = o || null;
+    if (stock) this.outlineStockCockpit(stock);
+    if (o) {
+      const part = (m, id, color, roughness) => {
+        if (!m?.triangles?.length) return;      // a stock plane's cockpit brings its own floor and walls
+        const def = materialById(this.spec, id);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(m.triangles.flatMap(i => m.vertices.slice(i * 3, i * 3 + 3)), 3));
+        geo.computeVertexNormals();
+        this.tub.add(new THREE.Mesh(geo, def ? this.surfaceMaterial(def, 0, false) : this.shade(new THREE.MeshStandardMaterial({ color, roughness }))));
+      };
+      part(o.tub, 'cockpit', 0x2b2e30, 0.65);
+      part(o.sill, 'ck-black', 0x0d0d0e, 0.75);
+    }
+    this.cutOpening();
+  }
+
+  /**
+   * Where a stock plane's cockpit comes to be: its sills and the top of its panel, its screens and its sticks, from the numbers in
+   * StockCockpitShape. The real one is only ever in the player's own game.
+   */
+  outlineStockCockpit(o) {
+    const rim = o.rim.map(p => new THREE.Vector3(...p)), out = o.out_m > 0.03 || o.panel_in_the_open;
+    const eye = eyeOf(this.spec.cockpit), ahead = Math.max(...rim.map(p => p.z)), size = (ahead - eye[2]) || 0.8;
+    const line = new THREE.LineBasicMaterial({ color: out ? 0xffa53d : 0x7cc8ff });
+    const wall = this.shade(new THREE.MeshStandardMaterial({ color: 0x26333d, roughness: 0.85, side: THREE.DoubleSide }));
+    // Down from the rim: the side walls to the consoles, and the panel to over the knees.
+    const foot = rim.map(p => {
+      const front = Math.max(0, Math.min(1, ((p.z - eye[2]) / size - 0.55) / 0.3));
+      return new THREE.Vector3(p.x * (1 - 0.04 * (1 - front)) + eye[0] * 0.04 * (1 - front), p.y - (0.3 + 0.18 * front) * size, p.z + 0.04 * front);
+    });
+    const top = rim.map((p, i) => new THREE.Vector3(p.x, p.y, foot[i].z)), v = [];
+    for (let i = 0; i + 1 < rim.length; i++) for (const p of [top[i], foot[i], foot[i + 1], top[i], foot[i + 1], top[i + 1]]) v.push(p.x, p.y, p.z);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+    geo.computeVertexNormals();
+    this.tub.add(new THREE.Mesh(geo, wall));
+    this.tub.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(rim), line), new THREE.Line(new THREE.BufferGeometry().setFromPoints(foot), line));
+    const glow = new THREE.MeshStandardMaterial({ color: 0x10262b, roughness: 0.4, side: THREE.DoubleSide });
+    glow.emissive.set(0x2f9c8e).multiplyScalar(0.55);
+    this.shade(glow);
+    for (const c of o.screens) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute([c[0], c[1], c[2], c[0], c[2], c[3]].flat(), 3));
+      g.computeVertexNormals();
+      this.tub.add(new THREE.Mesh(g, glow));
+      this.tub.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(c.map(p => new THREE.Vector3(...p))), line));
+    }
+    for (const p of o.sticks) {
+      const m = this.shade(new THREE.MeshStandardMaterial({ color: 0x3a4147, roughness: 0.6 }));
+      const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.022 * size / 0.8, 0.018 * size / 0.8, 0.16 * size / 0.8, 12), m);
+      grip.position.set(p[0], p[1] - 0.08 * size / 0.8, p[2]);
+      this.tub.add(grip);
+    }
+  }
+
+  /**
+   * The weapon bays as the game cuts them: the doors' seams on the belly, and when the doors are tried out (the "bay" movement)
+   * the doors turned down on their hinges and the bay behind them.
+   */
+  setBays(list) {
+    for (const o of [...this.bays.children]) { this.bays.remove(o); this.disposeObject(o); }      // (their paint and skin pictures are the plane's)
+    const shape = (corners, plain) => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(corners, 3));
+      return skinGeometry(geo, { plain });
+    };
+    const mesh = (corners, material) => new THREE.Mesh(shape(corners, true), material);
+    for (const b of (list || []).filter(x => x.doors).slice(0, MAX_CUTS - 1)) {
+      const g = new THREE.Group(); g.userData.box = b;
+      const line = (points, Kind) => {
+        const ink = new THREE.LineBasicMaterial({ color: 0x15181a, transparent: true, opacity: 0.85 });
+        // Drawn 4 cm nearer than it is: the straight bits between its points dip under a curved belly.
+        ink.onBeforeCompile = sh => { sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n  mvPosition.z += 0.04; gl_Position = projectionMatrix * mvPosition;'); };
+        return new Kind(new THREE.BufferGeometry().setFromPoints(points.map(p => new THREE.Vector3(...p))), ink);
+      };
+      const seams = new THREE.Group(); seams.name = 'seams';
+      seams.add(line(b.outline, THREE.LineLoop), line(b.middle, THREE.Line));
+      const open = new THREE.Group(); open.name = 'open';
+      const dull = () => this.shade(new THREE.MeshStandardMaterial({ color: 0xb9bdb6, roughness: 0.75 }));
+      open.add(mesh(b.inside, dull()));
+      for (const [door, way] of [[b.left, -1], [b.right, 1]]) {
+        const d = new THREE.Group(); d.matrixAutoUpdate = false; d.userData.hinge = { at: door.hinge[0], to: door.hinge[1], way };
+        d.add(mesh(door.inner, dull()));
+        for (const s of door.skin) {
+          const def = s.material || paintOf(this.spec), geo = shape(s.corners, false);
+          d.add(new THREE.Mesh(geo, this.surfaceMaterial(def)));
+          const paint = s.places && this.painted(this.spec) ? this.paintLayer(geo, s.places, this.spec, def) : null;
+          if (paint) d.add(paint);
+        }
+        open.add(d);
+      }
+      g.add(seams, open);
+      this.bays.add(g);
+    }
+    this.turnBayDoors();
+  }
+
+  /** Turns the bay doors as far as they are tried open (95 degrees all the way, as the game's BayDoorFollower). */
+  turnBayDoors() {
+    const share = clamp01(+this.tries?.bay || 0);
+    for (const g of this.bays.children) {
+      g.getObjectByName('seams').visible = !(share > 0);
+      const open = g.getObjectByName('open'); open.visible = share > 0;
+      for (const d of open.children) {
+        const h = d.userData.hinge; if (!h) continue;
+        const at = new THREE.Vector3(...h.at), axis = new THREE.Vector3(...h.to).sub(at).normalize();
+        d.matrix.makeTranslation(at.x, at.y, at.z).multiply(new THREE.Matrix4().makeRotationAxis(axis, h.way * share * 95 * Math.PI / 180))
+          .multiply(new THREE.Matrix4().makeTranslation(-at.x, -at.y, -at.z));
+        d.matrixWorldNeedsUpdate = true;
+      }
+    }
+    this.cutOpening();
+  }
+
+  /** Leaves the open cockpit and the open bays out of every solid outside piece (the pieces are rebuilt on each edit, so this runs after each). */
+  cutOpening() {
+    const boxes = [this.opening, ...(+this.tries?.bay > 0 ? this.bays.children.map(g => g.userData.box) : [])].filter(Boolean).slice(0, MAX_CUTS);
+    // World x is the plane's, mirrored.
+    boxes.forEach((o, i) => { this.cuts.low.value[i].set(-o.max[0], o.min[1], o.min[2]); this.cuts.high.value[i].set(-o.min[0], o.max[1], o.max[2]); });
+    this.cuts.count.value = boxes.length;
+    if (!boxes.length) return;
+    for (const [, it] of this.items) {
+      if (it.kind !== 'fuselage' && it.kind !== 'shape' && it.kind !== 'opening') continue;
+      const item = it.kind === 'opening' ? null : (it.kind === 'shape' ? this.spec?.shapes : this.spec?.fuselages)?.find(x => x.id === it.object.userData.id);
+      if (item?.interior || item?.motion || (item?.kind === 'mesh' && this.sourceMeshes[item.mesh_index]?.role === 'interior')) continue;
+      it.object.traverse(m => { for (const mat of [].concat(m.material || [])) if (!mat.userData.glass) cutOut(mat, this.cuts); });
+    }
+  }
+
+  /** One swivelling nozzle, pointing back (the same outline as HoverJets.Mesh), with a line showing where it blows to hover. */
+  hoverNozzle(n) {
+    const r = n.radius_m, g = new THREE.Group();
+    const outline = n.front ? [[0.95, 0.001], [0.8, 0.62], [0.35, 0.98], [-0.1, 1.08], [-0.55, 1.06], [-1.2, 1], [-2.1, 0.92], [-2.15, 0.86], [-1.2, 0.84], [-0.9, 0.001]]
+      : [[0.35, 1.16], [0.3, 1.2], [-0.2, 1.18], [-0.8, 1.1], [-1.5, 1], [-1.55, 0.94], [-0.6, 0.98], [-0.2, 0.001]];
+    // The lathe turns about y: tipped over, y runs along the plane.
+    const body = new THREE.Mesh(new THREE.LatheGeometry(outline.map(([z, q]) => new THREE.Vector2(q * r, z * r)), 28),
+      new THREE.MeshStandardMaterial({ color: PART_COLORS.engine, roughness: 0.45, metalness: 0.8, side: THREE.DoubleSide }));
+    body.rotation.x = Math.PI / 2;
+    const down = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, -1.1 * r, 0), new THREE.Vector3(0, -1.1 * r - 2.5 * Math.sqrt(Math.max(0.05, n.share)), 0)]),
+      new THREE.LineBasicMaterial({ color: this.colors.blue, transparent: true, opacity: 0.6 }));
+    g.add(body, down);
+    g.position.set(...n.position);
+    return g;
   }
 
   setMarkersVisible(on) { this.markers.visible = on; this.requestRender(); }
@@ -1135,18 +1765,12 @@ export class Viewport {
 
   /** Frames a plane-space box (or everything when null) in the active view; all quad views follow. */
   frameBox(box) {
-    let center, radius;
-    if (box) {
-      const b = new THREE.Box3(u2w(box[0]), u2w(box[0])).expandByPoint(u2w(box[1]));
-      const s = b.getBoundingSphere(new THREE.Sphere());
-      center = s.center; radius = Math.max(0.3, s.radius);
-    } else {
-      const b = this.bounds || new THREE.Box3(new THREE.Vector3(-5, -2, -6), new THREE.Vector3(5, 2, 6));
-      const s = b.getBoundingSphere(new THREE.Sphere());
-      center = s.center; radius = s.radius;
-    }
+    const b = box ? new THREE.Box3(u2w(box[0]), u2w(box[0])).expandByPoint(u2w(box[1])) : (this.bounds || new THREE.Box3(new THREE.Vector3(-5, -2, -6), new THREE.Vector3(5, 2, 6))).clone();
+    const center = b.getCenter(new THREE.Vector3());
+    if (b.getSize(new THREE.Vector3()).length() < 0.6) b.expandByScalar(0.3);
+    const corners = [0, 1, 2, 3, 4, 5, 6, 7].map(i => new THREE.Vector3(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z));
     const rigs = this.quad ? [this.rig, ...this.quadRigs] : [this.activeRig];
-    for (const r of rigs) r.frameSphere(center, radius * 0.92);
+    for (const r of rigs) r.frameCorners(center, corners);
     this.cb.onViewChange?.();
     this.requestRender();
   }

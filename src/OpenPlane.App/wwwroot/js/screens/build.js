@@ -3,26 +3,34 @@
 // X-ray, snapping, X-mirror, proportional editing, a labelled tool shelf, a right-click menu and live flight readouts.
 // Every action is a command with a label and a shortcut, so the shelf, header, menus, keys and cheat sheet agree.
 import { api } from '../api.js';
-import { html, esc, fmt, fmtKg, toast, showError, debounce, modal, confirmDialog, promptDialog, dialogOpen, timeAgo, donorLabel } from '../ui.js';
+import { html, esc, fmt, fmtKg, toast, showError, debounce, modal, confirmDialog, promptDialog, dialogOpen, timeAgo, donorLabel, donorName } from '../ui.js';
 import { icon } from '../icons.js';
 import { go, launchGame } from '../app.js';
 import { Viewport } from '../builder/viewport.js';
 import { renderInspector } from '../builder/inspector.js';
 import { renderOutliner, startRename } from '../builder/outliner.js';
 import { Modal } from '../builder/transform.js';
+import { Snapper, footOf, SNAP_TO } from '../builder/snap.js';
+import { READY, newOpening } from '../builder/openings.js';
+import { DETAILS, detailShape, materialLike } from '../builder/details.js';
 import { showMenu, closeMenu, menuOpen, cheatSheet, firstRunTips } from '../builder/menus.js';
 import {
-  LISTS, KIND_LABEL, keyOf, parseKey, getItem, allKeys, itemName, originOf, medianOf, applyToPart, duplicatePart, addPart, removePart, xfPoint, eyeOf, newId,
+  LISTS, KIND_LABEL, keyOf, parseKey, getItem, allKeys, itemName, originOf, medianOf, applyToPart, duplicatePart, addPart, removePart, xfPoint, eyeOf, newId, materialById,
 } from '../builder/parts.js';
 import {
   editModes, buildElements, selectedVerts, allIds, elementPoint, convertSelection, mirrorPartner, overlayFor, writeVerts,
-  extrudeRing, ringBetween, applyPreset, edgeRing, MODE_LABEL, countOf,
+  extrudeRing, ringBetween, edgeRing, MODE_LABEL, countOf,
 } from '../builder/editmode.js';
-import { vec, meshCenter, panelsPivot, orderedRings, clampSides, ringOffsets, resampleRing, fuselageTransform, shapeTransform, quadArea } from '../builder/geometry.js';
+import { vec, meshCenter, panelsPivot, orderedRings, clampSides, ringOffsets, isPointRing, resampleRing, fuselageTransform, shapeTransform, quadArea, faceAlong } from '../builder/geometry.js';
+import { SECTIONS, ENDS, withSection, sectionOf, fitted, blendSections, withEnd, endNow } from '../builder/sections.js';
 import * as D from '../builder/defaults.js';
+import { suggestMotion } from '../builder/motion.js';
+import { stationKind, startMunition } from '../builder/munitions.js';
 import { reportGroups, stabilityPill } from './convert.js';
 import { listDrafts, renderDrafts, newDraftId } from '../drafts.js';
 import { loadKeys, keyLabel, firstKey, shortKey, keyParts, comboOf, commandFor, COMMANDS } from '../builder/keymap.js';
+
+let copiedSection = null;      // a cross-section, kept while the app is open so it can go to another plane
 
 export async function render(main, args) {
   const target = args[0];
@@ -146,7 +154,7 @@ function builder(main, doc) {
     selected: [], active: null,
     mode: 'object', edit: null, lastElemMode: {},
     tool: 'select',
-    view: { wire: false, xray: false, quad: false, snap: false, mirrorX: true, prop: false, propRadius: 1, markers: true, measure: false },
+    view: { wire: false, xray: false, quad: false, snap: false, snapTo: 'grid', snapTurn: true, mirrorX: true, prop: false, propRadius: 1, markers: true, measure: false },
     analysis: null, past: [], future: [], current: JSON.stringify(doc.spec),
     modal: null, pending: null, gizmoSession: null, press: null, boxMode: false,
     destroyed: false, hadParts: false, saving: false, fixedOpen: false, status: '',
@@ -199,7 +207,7 @@ function builder(main, doc) {
   const C = {};
   const MAPPED = new Set(COMMANDS.map(c => c.id));
   const cmd = (id, o) => { C[id] = { id, ...o }; if (MAPPED.has(id)) C[id].keys = keyLabel(id); };
-  const run = (id, ...a) => { const c = C[id]; if (!c) return; if (c.enabled && !c.enabled()) { if (c.why) say(c.why()); return; } c.run(...a); };
+  const run = (id, ...a) => { const c = C[id]; if (!c) return; if (S.paint && !whilePainting(id)) { S.paint.exit().then(() => { if (!S.destroyed) run(id, ...a); }); return; } if (c.enabled && !c.enabled()) { if (c.why) say(c.why()); return; } c.run(...a); };
   const tip = id => { const c = C[id]; return c ? `${c.label}${c.keys ? ` (${c.keys})` : ''}` : ''; };
 
   const inEdit = () => S.mode === 'edit' && !!S.edit;
@@ -226,7 +234,7 @@ function builder(main, doc) {
   cmd('axisInfo', { label: 'Lock to an axis while moving', group: 'Transform', keys: 'X / Y / Z', run: () => {} });
   cmd('planeInfo', { label: 'Lock to a plane (all but one axis)', group: 'Transform', keys: 'Shift+X / Shift+Y / Shift+Z', run: () => {} });
   cmd('typeInfo', { label: 'Exact value while transforming', group: 'Transform', keys: 'type a number', run: () => {} });
-  cmd('snapHold', { label: 'Snap to the grid while held', group: 'Transform', keys: 'Ctrl', run: () => {} });
+  cmd('snapHold', { label: 'Snap while held (no snapping when the magnet is on)', group: 'Transform', keys: 'Ctrl', run: () => {} });
   cmd('selectAll', { label: 'Select all', group: 'Select', keys: 'A', icon: 'select', run: () => selectAll() });
   cmd('selectNone', { label: 'Select none', group: 'Select', keys: 'Alt+A', run: () => selectNone() });
   cmd('selectInvert', { label: 'Invert selection', group: 'Select', keys: 'Ctrl+I', run: () => selectInvert() });
@@ -253,8 +261,11 @@ function builder(main, doc) {
   cmd('quad', { label: 'Quad view', group: 'View', keys: 'Ctrl+Alt+Q', icon: 'quad', run: () => setView({ quad: !S.view.quad }) });
   cmd('xray', { label: 'X-ray', group: 'View', keys: 'Alt+Z', icon: 'xray', run: () => setView({ xray: !S.view.xray }) });
   cmd('wire', { label: 'Wireframe', group: 'View', keys: 'Shift+Z', icon: 'wire', run: () => setView({ wire: !S.view.wire }) });
+  cmd('eyePicture', { label: 'Picture from the pilot\'s eye', group: 'View', icon: 'cockpit', run: () => { S.view.eye = S.view.eye === false; updateEyePicture(); say(S.view.eye ? 'On: it shows while you work on the cockpit.' : 'Off.', 3000); } });
   cmd('measure', { label: 'Measure the selection', group: 'View', keys: 'Shift+M', icon: 'measure', run: () => setView({ measure: !S.view.measure }) });
   cmd('markers', { label: 'Balance markers', group: 'View', icon: 'eye', run: () => setView({ markers: !S.view.markers }) });
+  cmd('onSkin', { label: 'Put on the skin', group: 'Transform', keys: 'Shift+G', icon: 'magnet', enabled: () => !inEdit() && movable().length > 0, why: () => 'Select a part first.', run: () => putOnSkin() });
+  cmd('snapMenu', { label: 'What the magnet snaps to', group: 'Transform', icon: 'down', run: (x, y) => snapMenu(x, y) });
   cmd('snap', { label: 'Snapping', group: 'Transform', keys: 'Shift+Tab', icon: 'magnet', run: () => setView({ snap: !S.view.snap }) });
   cmd('mirrorX', { label: 'X mirror (edits mirror across the centre line)', group: 'Edit', icon: 'mirror', run: () => setView({ mirrorX: !S.view.mirrorX }) });
   cmd('prop', { label: 'Proportional editing', group: 'Edit', keys: 'O', icon: 'prop', run: () => setView({ prop: !S.view.prop }) });
@@ -268,6 +279,7 @@ function builder(main, doc) {
   cmd('subdivideApply', { label: 'Subdivide', group: 'Edit', icon: 'smooth', enabled: () => inEdit() && editKind() === 'shape', run: () => shapeOp('subdivide') });
   cmd('recalc', { label: 'Make faces point outwards', group: 'Edit', keys: 'Shift+N', icon: 'refresh', enabled: () => inEdit() && editKind() === 'shape', run: () => shapeOp('recalc_outward') });
   cmd('flip', { label: 'Flip faces', group: 'Edit', icon: 'mirror', enabled: () => inEdit() && editKind() === 'shape' && S.edit.sel.size > 0, run: () => shapeOp('flip') });
+  cmd('hingeHere', { label: 'Hinge here (it turns about the selected edge in flight)', group: 'Edit', icon: 'rotate', enabled: () => inEdit() && editKind() === 'shape' && S.edit.sel.size > 0, why: () => 'Select an edge of a shape first.', run: () => hingeHere() });
   cmd('wingSweep', { label: 'Sweep the wing', group: 'Edit', icon: 'wing', enabled: () => isParamWing(), run: () => wingParam('sweep_deg', 'Sweep', '°', 0.2, -60, 75) });
   cmd('wingDihedral', { label: 'Dihedral', group: 'Edit', icon: 'wing', enabled: () => isParamWing(), run: () => wingParam('dihedral_deg', 'Dihedral', '°', 0.2, -45, 60) });
   cmd('wingTwist', { label: 'Twist the tip', group: 'Edit', icon: 'rotate', enabled: () => isParamWing(), run: () => wingParam('twist_deg', 'Tip twist', '°', 0.05, -30, 30) });
@@ -277,22 +289,24 @@ function builder(main, doc) {
     change(s => { getItem(s, key).smooth = next; }, true);
     say(next ? `Smoothing on: ${1 << next}× the rings between your rings (in the game too).` : 'Smoothing off.');
   } });
+  cmd('paint', { label: 'Paint the plane', group: 'Object', keys: 'P', icon: 'brush', run: () => togglePaint() });
   cmd('addReference', { label: 'Add a reference image', group: 'Object', icon: 'image', run: (view = null, file = null) => addReference(typeof view === 'string' ? view : null, file) });
   cmd('importObj', { label: 'Import a 3D model as a shape (.obj, .stl, .glb)', group: 'Object', icon: 'import', run: (file = null) => importObj(file) });
 
   // ------------------------------------------------------------ the 3D view
 
   const vp = new Viewport(vpWrap, {
-    onPointerDown: e => pointerDown(e),
+    onPointerDown: e => { if (S.paint && e.button === 0 && !e.altKey) { S.paint.down(e); return true; } return !S.paint && pointerDown(e); },
     onLeftDown: e => leftDown(e),
-    onPointerMove: e => pointerMove(e),
-    onPointerUp: e => pointerUp(e),
-    onRightClick: e => contextMenu(e.clientX, e.clientY),
+    onPointerMove: e => (S.paint ? S.paint.move(e) : pointerMove(e)),
+    onPointerUp: e => (S.paint ? S.paint.up(e) : pointerUp(e)),
+    onRightClick: e => { if (!S.paint) contextMenu(e.clientX, e.clientY); },
     onWheel: e => {
+      if (S.paint) return S.paint.wheel(e);
       if (S.modal && S.view.prop && inEdit()) { S.view.propRadius = Math.max(0.05, S.view.propRadius * (e.deltaY > 0 ? 1.12 : 1 / 1.12)); S.modal.update(); showPropCircle(); return true; }
       return false;
     },
-    onViewChange: () => { updateViewName(); markHeader(); if (S.view.prop && S.modal) showPropCircle(); },
+    onViewChange: () => { updateViewName(); updateEyePicture(); markHeader(); if (S.view.prop && S.modal) showPropCircle(); },
     onGizmoStart: () => gizmoStart(),
     onGizmoChange: op => gizmoChange(op),
     onGizmoEnd: () => gizmoEnd(),
@@ -311,7 +325,7 @@ function builder(main, doc) {
     const modes = inEdit() ? editModes(S.spec, S.edit.key) || [] : [];
     const modeKey = m => (m === 'vert' ? 1 : m === 'edge' || m === 'ring' ? 2 : 3);
     h.innerHTML = `
-      <div class="seg" role="group" aria-label="Mode"><button type="button" class="mode-btn" data-mode="object" aria-pressed="${!inEdit()}" title="Object mode (Tab)">Object</button><button type="button" class="mode-btn" data-mode="edit" aria-pressed="${inEdit()}" title="Edit mode (Tab): reshape the active part">Edit</button></div>
+      <div class="seg" role="group" aria-label="Mode"><button type="button" class="mode-btn" data-mode="object" aria-pressed="${!inEdit() && !S.paint}" title="Object mode (Tab)">Object</button><button type="button" class="mode-btn" data-mode="edit" aria-pressed="${inEdit()}" title="Edit mode (Tab): reshape the active part">Edit</button><button type="button" class="mode-btn" data-mode="paint" aria-pressed="${!!S.paint}" title="Paint the plane${firstKey('paint') ? ` (${firstKey('paint')})` : ''}">Paint</button></div>
       ${modes.length ? `<div class="seg" role="group" aria-label="Select">${modes.map(m => `<button type="button" data-elem="${m}" aria-pressed="${S.edit.mode === m}" title="${MODE_LABEL[m]} select (${modeKey(m)})">${icon(m)}<span class="hide-narrow">${MODE_LABEL[m]}</span></button>`).join('')}</div>` : ''}
       <span class="sep"></span>
       ${b('add', 'Add')}
@@ -332,7 +346,7 @@ function builder(main, doc) {
       </div>
       ${b('xray', '', { pressed: S.view.xray })}
       <span class="sep"></span>
-      ${b('snap', '', { pressed: S.view.snap })}${b('mirrorX', 'X', { pressed: S.view.mirrorX })}${b('prop', '', { pressed: S.view.prop })}${b('measure', '', { pressed: S.view.measure })}
+      ${b('snap', S.view.snapTo === 'grid' ? '' : SNAP_TO.find(s => s.id === S.view.snapTo).label.split(' ')[0], { pressed: S.view.snap })}${b('snapMenu', '')}${b('mirrorX', 'X', { pressed: S.view.mirrorX })}${b('prop', '', { pressed: S.view.prop })}${b('measure', '', { pressed: S.view.measure })}
       <span class="grow"></span>
       ${b('help', '')}`;
     markHeader();
@@ -351,6 +365,8 @@ function builder(main, doc) {
   $('#vp-header').addEventListener('click', e => {
     const t = e.target.closest('button');
     if (!t) return;
+    if (t.dataset.mode === 'paint') { if (!S.paint) togglePaint(); return; }
+    if (t.dataset.mode && S.paint) { S.paint.exit().then(() => { if (!S.destroyed && t.dataset.mode === 'edit') toggleEdit(); }); return; }
     if (t.dataset.mode) { if ((t.dataset.mode === 'edit') !== inEdit()) toggleEdit(); return; }
     if (t.dataset.elem) { setElemMode(t.dataset.elem); return; }
     if (t.dataset.shade) { setView({ wire: t.dataset.shade === 'wire' }); return; }
@@ -370,7 +386,7 @@ function builder(main, doc) {
     let out = TOOLS.map(tool).join('');
     out += '<div class="shelf-sep"></div>';
     if (!inEdit()) {
-      out += act('add', 'Add', '⇧A') + act('duplicate', 'Duplicate', '⇧D') + act('delete', 'Delete', 'X') + act('toggleEdit', 'Edit', 'Tab');
+      out += act('add', 'Add', '⇧A') + act('duplicate', 'Duplicate', '⇧D') + act('delete', 'Delete', 'X') + act('toggleEdit', 'Edit', 'Tab') + act('paint', 'Paint', 'P');
       out += '<div class="shelf-sep"></div>' + act('addReference', 'Reference', '') + act('measure', 'Measure', '⇧M');
     } else {
       const k = editKind();
@@ -381,6 +397,7 @@ function builder(main, doc) {
     }
     sh.innerHTML = out;
     sh.querySelectorAll('[data-cmd=prop]').forEach(b => b.setAttribute('aria-pressed', String(S.view.prop)));
+    sh.querySelectorAll('[data-cmd=paint]').forEach(b => b.setAttribute('aria-pressed', String(!!S.paint)));
     sh.querySelectorAll('[data-cmd=measure]').forEach(b => b.setAttribute('aria-pressed', String(S.view.measure)));
   }
   $('#toolshelf').addEventListener('click', e => {
@@ -406,9 +423,11 @@ function builder(main, doc) {
       return list.length ? `<span class="hint">${list.map(x => `<kbd>${esc(x)}</kbd>`).join('')} ${esc(what)}</span>` : '';
     };
     let hints;
-    if (S.modal) hints = [k('Mouse', 'adjust'), k('X Y Z', 'axis'), k('Shift+X', 'plane'), k('0-9', 'exact value'), k('Ctrl', 'snap'), k('Enter', 'confirm'), k('Esc', 'cancel')];
+    if (S.paint) hints = [k('Drag', 'paint'), k('Shift+Click', 'straight line'), k('Shift+Wheel', 'brush size'), k('Middle-drag', 'orbit'), k('Right-drag', 'move the view'), k(['undo'], 'undo'), k('Esc', 'done')];
+    else if (S.modal) hints = [k('Mouse', 'adjust'), k('X Y Z', 'axis'), k('Shift+X', 'plane'), k('0-9', 'exact value'), k('Ctrl', S.modal.ctx.onto?.always ? 'move freely' : S.view.snap ? 'no snapping' : 'snap'), ...(S.modal.ctx.onto && (S.modal.ctx.onto.always || S.view.snapTo === 'skin') ? [k('T', 'turn to match')] : []), k('Enter', 'confirm'), k('Esc', 'cancel')];
     else if (S.pending?.type === 'loopcut') hints = [k('Click', 'cut here'), k('Esc', 'cancel')];
     else if (S.pending?.type === 'decal') hints = [k('Click', 'place the picture'), k('Esc', 'cancel')];
+    else if (S.pending?.type === 'instrument') hints = [k('Click', 'leave it there'), k('Esc', 'put it back')];
     else if (S.pending?.type === 'calibrate') hints = [k('Click', S.pending.pts.length ? 'second point' : 'first point'), k('Esc', 'cancel')];
     else if (inEdit()) {
       const kind = editKind();
@@ -429,7 +448,7 @@ function builder(main, doc) {
   function updateViewName() {
     const r = vp.activeRig;
     const name = S.active && S.active !== 'plane' ? itemName(S.spec, S.active) : S.spec.name;
-    $('#vp-viewname').innerHTML = `<span><b>${esc(S.view.quad ? 'Quad view' : r.label())}</b> · ${inEdit() ? `Edit mode · ${esc(MODE_LABEL[S.edit.mode])}` : 'Object mode'} · ${esc(name || '')}</span>`;
+    $('#vp-viewname').innerHTML = `<span><b>${esc(S.view.quad ? 'Quad view' : r.label())}</b> · ${S.paint ? 'Paint mode' : inEdit() ? `Edit mode · ${esc(MODE_LABEL[S.edit.mode])}` : 'Object mode'} · ${esc(name || '')}</span>`;
     vpWrap.querySelectorAll('.quad-label, .quad-lines').forEach(e => e.remove());
     if (S.view.quad) {
       vpWrap.append(html('<div class="quad-lines"></div>'));
@@ -452,9 +471,11 @@ function builder(main, doc) {
     if (opts.title && document.activeElement !== $('#plane-name')) $('#plane-name').value = S.spec.name;
     // The view's caption names the plane (or the active part): keep it in step with a rename.
     if (opts.title || !S.active || S.active === 'plane') updateViewName();
-    if (final) commit();
+    if (final) commit(opts.join);
+    if (final && S.paint && !opts.paint) S.paint.sync();
     if (final && opts.inspector !== false) renderInspectorSoon();
     if (S.view.measure) showMeasure();
+    updateEyePicture();
     analyzeSoon();
     draftSoon();
     if (final) updateSaveState(); else if (S.savedJson !== null) $('#save-state').textContent = 'Unsaved changes';
@@ -465,10 +486,11 @@ function builder(main, doc) {
     S.hadParts = parts;
   }
 
-  function commit() {
+  /** A step for Ctrl+Z; `join` makes it part of the step before. */
+  function commit(join) {
     const now = JSON.stringify(S.spec);
     if (now === S.current) return;
-    S.past.push(S.current);
+    if (!join) S.past.push(S.current);
     let total = S.past.reduce((n, s) => n + s.length, 0);
     while (S.past.length > 1 && (S.past.length > 300 || total > UNDO_BUDGET)) total -= S.past.shift().length;
     S.future = [];
@@ -489,9 +511,10 @@ function builder(main, doc) {
     vp.setSelection(S.selected, S.active);
     $('#plane-name').value = S.spec.name;
     refreshEdit(); renderOutline(); renderInspector_(); analyzeSoon(); draftSoon(); updateUndo(); updateSaveState(); updateGizmo(); renderShelf(); updateStatus();
+    S.paint?.sync();
   }
-  function undo() { if (S.modal) return; if (!S.past.length) return; commit(); if (!S.past.length) return; S.future.push(S.current); restore(S.past.pop()); say('Undone.', 1500); }
-  function redo() { if (S.modal) return; if (!S.future.length) return; S.past.push(S.current); restore(S.future.pop()); say('Redone.', 1500); }
+  function undo() { if (S.modal) return; if (S.paint?.busy()) { S.paint.flush().then(undo); return; } if (!S.past.length) return; commit(); if (!S.past.length) return; S.future.push(S.current); restore(S.past.pop()); say('Undone.', 1500); }
+  function redo() { if (S.modal) return; if (S.paint?.busy()) { S.paint.flush().then(redo); return; } if (!S.future.length) return; S.past.push(S.current); restore(S.future.pop()); say('Redone.', 1500); }
 
   function updateUndo() {
     root.querySelector('[data-cmd=undo]').disabled = !S.past.length && JSON.stringify(S.spec) === S.current;
@@ -523,15 +546,20 @@ function builder(main, doc) {
     renderShelf();
     updateStatus();
     updateViewName();
+    updateEyePicture();
     if (S.view.measure) showMeasure();
   }
 
   /** Click on a part (object mode) or a row: replace, add (Shift) or toggle (Ctrl). */
   function select(key, { add = false, toggle = false } = {}) {
+    if (S.paint) { S.paint.exit().then(() => { if (!S.destroyed) select(key, { add, toggle }); }); return; }
     if (inEdit() && key !== S.edit.key) exitEdit();
     if (!key || key === 'plane') { setSelection([], null); return; }
-    if (toggle || (add && S.selected.includes(key) && S.active === key)) setSelection(S.selected.filter(k => k !== key), S.active === key ? null : S.active);
-    else if (add) setSelection([...S.selected.filter(k => k !== key), key], key);
+    // (Ctrl adds what isn't selected and takes out what is, as in Windows; taking out the active part hands over to another one.)
+    if (S.selected.includes(key) && (toggle || (add && S.active === key))) {
+      const rest = S.selected.filter(k => k !== key);
+      setSelection(rest, S.active === key ? rest[rest.length - 1] ?? null : S.active);
+    } else if (add || toggle) setSelection([...S.selected.filter(k => k !== key), key], key);
     else setSelection([key], key);
   }
 
@@ -598,6 +626,7 @@ function builder(main, doc) {
     if (S.destroyed) return;
     const host = $('#inspector');
     const sc = host.parentElement;
+    if (S.paint) { const at = sc.scrollTop; S.paint.panel(host); sc.scrollTop = at; return; }
     const focusables = () => [...host.querySelectorAll('input, select, textarea, button')];
     const idx = host.contains(document.activeElement) ? focusables().indexOf(document.activeElement) : -1;
     const scroll = sc.scrollTop;
@@ -607,7 +636,9 @@ function builder(main, doc) {
       edit: inEdit() ? { ...S.edit, proportional: S.view.prop } : null,
       change, select: k => select(k), run: id => run(id),
       actions: {
-        autoGear, resize: resizePlane, makeEditable, calibrate, placeDecal, cockpitKit, preset: id => applyRingPreset(id),
+        autoGear, resize: resizePlane, makeEditable, calibrate, placeDecal, putOnSkin, cockpitKit, stockCockpit, stockCockpitToFit, placeInstrument, arrange, eyePicture: on => { if (on === undefined) return S.view.eye !== false; S.view.eye = on; updateEyePicture(); }, instrumentsSelected: () => S.selected.filter(k => k.startsWith('instrument:')).length, fitCanopy, canopyOpens, carry, newMunition, dropMunition,
+        tryMotion: (driver, share) => { S.tries = { ...S.tries, [driver]: share }; vp.tryMotion(driver, share); }, motionTry: driver => S.tries?.[driver] || 0,
+        bodyMid: () => { const b = (S.spec.fuselages || []).map(f => +f.position?.[1] || 0); return b.length ? b.reduce((a, v) => a + v, 0) / b.length : 0; }, section: applySection, copySection, copiedSection: () => copiedSection, blendSections: blendRings, keepSection, mySections: () => (S.myParts || []).filter(p => p.section), ringsPicked: () => (S.edit ? ringsOfSelection().length : 0), endOf, shapeEnd,
         setSides: n => setSides(n),
         selectRing: i => { enterEditOn(key, 'ring'); S.edit.sel = new Set([i]); S.edit.active = i; editSelChanged(); },
         insertRingAfter: n => insertRingAfter(n), addEndRing: nose => addEndRing(nose),
@@ -622,6 +653,45 @@ function builder(main, doc) {
     });
     sc.scrollTop = scroll;
     if (idx >= 0) focusables()[idx]?.focus();
+  }
+
+  // ------------------------------------------------------------ paint mode
+
+  async function togglePaint() {
+    if (S.modal || S.startingPaint) return;
+    if (S.paint) { await S.paint.exit(); return; }
+    if (inEdit()) exitEdit();
+    cancelPending();
+    commit();
+    S.startingPaint = true;
+    try {
+      setSelection([]);
+      hideGizmo();
+      const { startPaint } = await import('../builder/paintmode.js');
+      const mode = await startPaint({
+        S, vp, change, say, render: () => { if (S.paint) renderInspector_(); },
+        settle: () => { S.current = JSON.stringify(S.spec); updateSaveState(); },
+        left: () => { S.paint = null; root.dataset.mode = 'object'; if (S.destroyed) return; renderHeader(); renderShelf(); renderInspector_(); updateGizmo(); updateStatus(); updateViewName(); },
+      });
+      if (!mode || S.destroyed) return;
+      S.paint = mode;
+      root.dataset.mode = 'paint';
+      renderHeader(); renderShelf(); renderInspector_(); updateGizmo(); updateStatus(); updateViewName();
+    } finally { S.startingPaint = false; }
+  }
+  // What still works while painting; anything else puts the brush away first.
+  const whilePainting = id => (/^view/.test(id) && id !== 'viewCockpit') || ['paint', 'undo', 'redo', 'help', 'ortho', 'quad', 'frameAll', 'frameSel', 'xray', 'wire'].includes(id);
+
+  /** The painted sheet lives in the page after a stroke; this hands the one the plane has to the app, before the plane or its draft is written. */
+  async function keepPaint() {
+    const name = S.spec.paint_sheet, p = name && vp.pictures.get(name);
+    if (!p || p.stored) return;
+    const last = S.lastSheet && S.lastSheet !== name ? S.lastSheet : null;
+    await api.upload(`/api/decals${last ? `?instead=${encodeURIComponent(last)}` : ''}`, p.file);
+    p.stored = true;
+    const old = last && vp.pictures.get(last);
+    if (old) old.stored = false;
+    S.lastSheet = name;
   }
 
   // ------------------------------------------------------------ edit mode
@@ -910,19 +980,139 @@ function builder(main, doc) {
     }
     const keys = movable();
     if (!keys.length) return null;
+    const put = (k, was) => { const it = getItem(S.spec, k); for (const f of Object.keys(it)) delete it[f]; return Object.assign(it, JSON.parse(JSON.stringify(was))); };
     const pivot = keys.length === 1 ? originOf(S.spec, keys[0], S.sourceMeshes) : medianOf(S.spec, keys, S.sourceMeshes);
     const snap = new Map(keys.map(k => [k, JSON.parse(JSON.stringify(getItem(S.spec, k)))]));
     return {
       keys, pivot,
       apply(op) {
         let note = null;
+        if (op.type === 'snap' || this.turned) for (const k of keys) put(k, snap.get(k));   // a turn from the last mouse move doesn't stay
+        this.turned = op.type === 'snap';
+        if (this.turned) {
+          for (const k of keys) {
+            const ctx = { sourceMeshes: S.sourceMeshes, multi: true };
+            applyToPart(S.spec, k, snap.get(k), { type: 'rotate', q: op.q, pivot: op.pivot }, ctx);
+            applyToPart(S.spec, k, JSON.parse(JSON.stringify(getItem(S.spec, k))), { type: 'translate', d: op.d, pivot: op.pivot }, ctx);
+          }
+          return null;
+        }
         for (const k of keys) note = applyToPart(S.spec, k, snap.get(k), { ...op, pivot: op.pivot || pivot }, { sourceMeshes: S.sourceMeshes, multi: keys.length > 1 }) || note;
         return note;
       },
     };
   }
 
-  function startTransform(type, { x = null, y = null, axis = null, label = null, after = null } = {}) {
+  /** What this move can snap to. `always`: from the start, without the magnet ("Put on the skin"). */
+  function snapFor(t, always) {
+    const lead = t.keys?.includes(S.active) ? S.active : t.keys?.[0];
+    const foot = lead ? footOf(S.spec, lead, S.sourceMeshes) : { at: t.pivot, up: null };
+    if (!foot?.at) return null;
+    const sn = new Snapper(vp, S.spec, t.keys || [t.key], foot, { sourceMeshes: S.sourceMeshes, seeThrough: S.view.xray || S.view.wire });
+    sn.turn = S.view.snapTurn;
+    return {
+      always, to: () => (always ? 'skin' : S.view.snapTo), move: (to, x, y) => sn.move(to, x, y), name: k => esc(k ? itemName(S.spec, k) : 'the plane'),
+      turn: () => { sn.turn = S.view.snapTurn = !S.view.snapTurn; say(sn.turn ? 'The part turns to match the skin.' : 'The part keeps its own direction.', 2500); },
+    };
+  }
+
+  /** A small ring where the part will sit, flat on the skin. */
+  function showSnap(on) {
+    if (!on) { vp.setPreviewLine(null); return; }
+    const p = on.point, n = on.normal || vec.norm(vec.sub(vp.cameraPlanePos(mouse.x, mouse.y), p));
+    const a = vec.norm(Math.abs(n[1]) < 0.9 ? [n[2], 0, -n[0]] : [0, -n[2], n[1]]), b = [n[1] * a[2] - n[2] * a[1], n[2] * a[0] - n[0] * a[2], n[0] * a[1] - n[1] * a[0]];
+    const r = 0.012 * vec.len(vec.sub(vp.cameraPlanePos(mouse.x, mouse.y), p)), pts = [];
+    for (let i = 0; i < 28; i++) { const t = i / 28 * 2 * Math.PI; pts.push(vec.add(p, vec.add(vec.mul(a, r * Math.cos(t)), vec.mul(b, r * Math.sin(t))))); }
+    vp.setPreviewLine(pts, true);
+  }
+
+  /** The selected part follows the mouse over the plane, standing on its skin, until a click leaves it there. */
+  function putOnSkin() {
+    const keys = movable();
+    if (inEdit() || !keys.length) { say('Select a part first.'); return; }
+    startTransform('translate', { label: 'Put on the skin', onSkin: true });
+    say('Move the mouse over the plane; click to leave it there. T: turn to match or not. Esc puts it back.', 7000);
+  }
+
+  /** New parts follow the mouse over the skin until a click leaves them there; Esc takes them away again. put(spec) adds them and returns their keys, the leading one first. */
+  function placeNew(put, name) {
+    exitEdit();
+    let keys;
+    const before = JSON.stringify(S.spec), sel = [...S.selected];
+    change(s => { keys = put(s); }, false, { outline: true });
+    if (!keys.length) return;
+    setSelection(keys, keys[0]);
+    startTransform('translate', { label: name, onSkin: true, after: cancelled => { if (cancelled) { S.spec = JSON.parse(before); changed(false, { outline: true }); setSelection(sel.filter(k => getItem(S.spec, k))); } } });
+    say(`Move the mouse over the plane; click to leave "${name}" there. T: turn to match or not. Esc: take it away.`, 8000);
+  }
+
+  // ---- "My parts": parts kept to use in other planes
+  async function loadMyParts() { try { S.myParts = (await api.get('/api/parts')).parts; } catch { S.myParts ||= []; } }
+
+  const keepable = () => (inEdit() ? [] : movable().filter(k => { const it = getItem(S.spec, k); return !/^(cockpit|decal|reference):/.test(k) && it && !(k.startsWith('fuselage:') && it.kind === 'mesh'); }));
+
+  async function keepPart() {
+    const keys = keepable();
+    if (!keys.length) { say('Select the parts to keep first. A cockpit, decals and reference pictures stay with their plane.', 6000); return; }
+    const lead = keys.includes(S.active) ? S.active : keys[0];
+    const name = await promptDialog({ title: keys.length > 1 ? `Keep these ${keys.length} parts` : 'Keep this part', label: 'Name', value: itemName(S.spec, lead), confirm: 'Keep it', body: 'You find it in every plane under Add, My parts.' });
+    if (!name) return;
+    const spec = { format: S.spec.format, materials: [] };
+    for (const k of [lead, ...keys.filter(k => k !== lead)]) {
+      const it = JSON.parse(JSON.stringify(getItem(S.spec, k)));
+      delete it.paint_area;                        // its place on this plane's paint sheet
+      for (const id of [it.material_id, it.frame_material_id]) {
+        const m = id && materialById(S.spec, id);
+        if (m && !spec.materials.some(x => x.id === m.id)) spec.materials.push(m);
+      }
+      (spec[LISTS[parseKey(k).kind]] ||= []).push(it);
+    }
+    try { const r = await api.post('/api/parts', { name, spec, lead }); await loadMyParts(); say(`Kept "${r.part.name}". It is under Add, My parts, in every plane.`, 6000); } catch (e) { showError(e); }
+  }
+
+  async function useMyPart(p) {
+    try {
+      const { spec, lead } = (await api.get(`/api/parts/${p.id}`)).part;
+      placeNew(s => {
+        const ids = new Map((spec.materials || []).map(m => [m.id, materialLike(s, m)])), keys = [];
+        for (const [kind, list] of Object.entries(LISTS)) for (const it of spec[list] || []) {
+          const copy = JSON.parse(JSON.stringify(it));
+          copy.id = newId(kind);
+          for (const m of ['material_id', 'frame_material_id']) if (copy[m]) copy[m] = ids.get(copy[m]) || null;
+          const key = addPart(s, kind, copy);
+          if (keyOf(kind, it.id) === lead) keys.unshift(key); else keys.push(key);
+        }
+        return keys;
+      }, p.name);
+    } catch (e) { showError(e); }
+  }
+
+  async function removeMyPart(p) {
+    if (!(await confirmDialog({ title: `Remove "${esc(p.name)}" from My parts?`, body: 'Planes that already have it keep it.', confirm: 'Remove', danger: true }))) return;
+    try { await api.del(`/api/parts/${p.id}`); await loadMyParts(); say(`Removed "${p.name}" from My parts.`); } catch (e) { showError(e); }
+  }
+
+  /** A kept part as a small file, to send to a friend. */
+  async function savePartFile(p) {
+    try {
+      const { name, lead, spec, section } = (await api.get(`/api/parts/${p.id}`)).part, a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(section ? { openplane_part: 1, name, section } : { openplane_part: 1, name, lead, spec })], { type: 'application/json' }));
+      a.download = `${name.replace(/[^\w -]+/g, '').trim() || 'part'}${PART_FILE}`;
+      a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+      say(`Saved "${name}" as a file. A friend adds it under Add, My parts, From a file.`, 7000);
+    } catch (e) { showError(e, "Couldn't save the part:"); }
+  }
+
+  async function partFromFile() {
+    const f = await pickFile('.json,application/json');
+    if (!f) return;
+    let part = null;
+    try { if (f.size < 60e6) part = JSON.parse(await f.text()); } catch { /* not a part */ }
+    if (!part?.openplane_part || !(part.spec || part.section)) { showError(new Error(`"${f.name}" isn't an OpenPlane part. Whole planes (.oplane) are added on My planes.`)); return; }
+    try { const r = await api.post('/api/parts', { name: part.name || f.name.replace(/\..*$/, ''), spec: part.spec, lead: part.lead, section: part.section }); await loadMyParts(); renderInspectorSoon(); say(part.section ? `Added the cross-section "${r.part.name}". You find it when you edit a body's rings.` : `Added "${r.part.name}" to My parts.`, 5000); } catch (e) { showError(e); }
+  }
+
+  function startTransform(type, { x = null, y = null, axis = null, label = null, after = null, onSkin = false } = {}) {
     if (S.modal) return;
     closeMenu();
     const t = transformTargets();
@@ -930,15 +1120,19 @@ function builder(main, doc) {
     if (t.strip) { stripTransform(type, t, x, y); return; }
     const snapJson = JSON.stringify(S.spec);
     const pos = x != null ? { x, y } : lastMouse();
+    // A window only makes sense on the skin, so it slides over it from the start (Ctrl moves it freely).
+    if (type === 'translate' && !axis && t.keys?.length && t.keys.every(k => k.startsWith('opening:'))) onSkin = true;
     hideGizmo();
     S.modal = new Modal({
       vp, type, pivot: t.pivot, x: pos.x, y: pos.y, axis, label, snap: S.view.snap,
-      readout: $('#xf-readout'),
+      readout: $('#xf-readout'), onto: type === 'translate' ? snapFor(t, onSkin) : null,
       restore: () => { S.spec = JSON.parse(snapJson); },
-      apply: op => { const n = t.apply(op); changed(false, { inspector: false }); return n; },
+      apply: (op, on) => { const n = t.apply(op); changed(false, { inspector: false }); if (type === 'translate') showSnap(on); return n; },
       done: (ok, note) => {
         S.modal = null;
         vp.setPropCircle(null);
+        if (type === 'translate') vp.setPreviewLine(null);
+        if (onSkin) say('', 1);                    // the how-to line has done its job
         if (ok) { changed(true); if (note) say(note, 6000); after?.(false); }
         else { S.spec = JSON.parse(snapJson); changed(false); after?.(true); }
         updateStatus();
@@ -998,6 +1192,7 @@ function builder(main, doc) {
   // The gizmo (Move / Rotate / Scale tools) runs the same transforms.
   function updateGizmo() {
     if (S.gizmoSession) return;
+    if (S.paint) { vp.setGizmo(null); return; }
     const mode = { move: 'translate', rotate: 'rotate', scale: 'scale' }[S.tool];
     if (!mode || S.modal || S.pending) { vp.setGizmo(null); return; }
     let at = null;
@@ -1010,7 +1205,7 @@ function builder(main, doc) {
       const keys = movable();
       if (keys.length) at = keys.length === 1 ? originOf(S.spec, keys[0], S.sourceMeshes) : medianOf(S.spec, keys, S.sourceMeshes);
     }
-    vp.setGizmoSnap(S.view.snap);
+    vp.setGizmoSnap(S.view.snap && S.view.snapTo === 'grid');
     vp.setGizmo(at ? mode : null, at);
   }
   function hideGizmo() { vp.setGizmo(null); }
@@ -1105,7 +1300,7 @@ function builder(main, doc) {
     if (('wire' in o && o.wire !== before.wire) || ('xray' in o && o.xray !== before.xray)) vp.setShading({ wire: S.view.wire, xray: S.view.xray });
     if ('markers' in o) { vp.setMarkersVisible(S.view.markers); root.querySelectorAll('[data-a=markers]').forEach(b => b.setAttribute('aria-pressed', String(S.view.markers))); }
     if ('measure' in o) showMeasure();
-    if ('snap' in o) vp.setGizmoSnap(S.view.snap);
+    if ('snap' in o) vp.setGizmoSnap(S.view.snap && S.view.snapTo === 'grid');
     if ('prop' in o) say(S.view.prop ? 'Proportional editing on: nearby vertices follow. Scroll while moving to change the circle.' : 'Proportional editing off.', S.view.prop ? 4500 : 2000);
     refreshEdit();
     renderHeader(); renderShelf(); updateViewName(); updateStatus();
@@ -1169,7 +1364,7 @@ function builder(main, doc) {
           const upper = D.mainRotor(a, { name: 'Upper rotor', direction: 'cw', blades: 3, position: [0, lower.position[1] + 0.8, lower.position[2]] });
           change(s => { addPart(s, 'rotor', lower); addPart(s, 'rotor', upper); }, true, { outline: true });
           setSelection([keyOf('rotor', lower.id), keyOf('rotor', upper.id)]);
-          say('Added two rotors turning opposite ways, one above the other. Coaxial helicopters need OpenPlane\'s own rotor system, coming after the first helicopter update.', 7000);
+          say('Added two rotors turning opposite ways, one above the other.', 7000);
         } },
         { label: 'Tandem pair (front and back)', icon: 'prop', run: () => {
           const L = D.layout(a);
@@ -1179,7 +1374,7 @@ function builder(main, doc) {
           const rear = { ...D.mainRotor(a, { name: 'Rear rotor', direction: 'cw', blades: 3 }), radius_m: R, position: [0, front.position[1] + 0.9, Math.round((L.tail + R * 0.8) * 100) / 100] };
           change(s => { addPart(s, 'rotor', front); addPart(s, 'rotor', rear); }, true, { outline: true });
           setSelection([keyOf('rotor', front.id), keyOf('rotor', rear.id)]);
-          say('Added two rotors turning opposite ways, front and back (the rear one higher so the blades clear). Tandem helicopters need OpenPlane\'s own rotor system, coming after the first helicopter update.', 7000);
+          say('Added two rotors turning opposite ways, front and back (the rear one higher so the blades clear).', 7000);
         } },
       ],
       gear: [
@@ -1190,8 +1385,20 @@ function builder(main, doc) {
       weapons: [
         { label: 'Hardpoint', icon: 'weapon', run: () => put('hardpoint', D.hardpoint(a)) },
         { label: 'Gun', icon: 'weapon', run: () => put('gun', D.gun(a)) },
+        { label: 'Gun turret', icon: 'weapon', run: () => put('gun', D.turret(a, S.spec)) },
       ],
       cockpit: [{ label: 'Cockpit', icon: 'cockpit', disabled: !!S.spec.cockpit, run: () => put('cockpit', D.cockpit(a)) }],
+      openings: READY.map(([, label, set]) => ({ label, icon: 'window', run: () => placeNew(s => [addPart(s, 'opening', newOpening(set, [0, D.layout(a).cgY + 0.2, D.layout(a).cgZ]))], set.name) })),
+      details: [...new Set(DETAILS.map(d => d.group))].flatMap((g, i) => [...(i ? ['sep'] : []), ...DETAILS.filter(d => d.group === g).map(d => ({ label: d.label, icon: 'cube',
+        run: () => placeNew(s => [addPart(s, 'shape', detailShape(s, d, [0, Math.round((D.layout(a).cgY + 0.2) * 100) / 100, Math.round(D.layout(a).cgZ * 100) / 100]))], d.label) }))]),
+      mine: [
+        ...(S.myParts || []).filter(p => !p.section).map(p => ({ label: p.count > 1 ? `${p.name} (${p.count} parts)` : p.name, icon: 'cube', run: () => useMyPart(p) })),
+        ...((S.myParts || []).some(p => !p.section) ? ['sep'] : []),
+        { label: 'Keep what is selected…', icon: 'save', disabled: !keepable().length, title: keepable().length ? '' : 'Select the parts to keep first.', run: () => keepPart() },
+        { label: 'From a file…', icon: 'import', run: () => partFromFile() },
+        S.myParts?.length ? { label: 'Save one as a file…', icon: 'export', sub: S.myParts.map(p => ({ label: p.section ? `${p.name} (cross-section)` : p.name, icon: 'export', run: () => savePartFile(p) })) } : null,
+        S.myParts?.length ? { label: 'Remove one…', icon: 'trash', sub: S.myParts.map(p => ({ label: p.section ? `${p.name} (cross-section)` : p.name, icon: 'trash', run: () => removeMyPart(p) })) } : null,
+      ],
       instruments: Object.entries(D.INSTRUMENT_KINDS).map(([k, d]) => ({ label: d.label, icon: 'prop', run: () => inst(k) })),
       lights: Object.entries(D.LIGHT_KINDS).map(([k, d]) => ({ label: d.label, icon: 'magic', run: () => lamp(k) })),
       references: [
@@ -1203,6 +1410,9 @@ function builder(main, doc) {
     if (section && groups[section]) return showMenu(p.x, p.y, 'Add', groups[section]);
     showMenu(p.x, p.y, 'Add', [
       { label: 'Body or shape', icon: 'body', sub: groups.bodies },
+      { label: 'Detail (aerial, scoop, probe)', icon: 'cube', sub: groups.details },
+      { label: 'Window or hole', icon: 'window', sub: groups.openings },
+      { label: 'My parts', icon: 'save', sub: groups.mine },
       { label: 'Wing, tail or fin', icon: 'wing', sub: groups.wings },
       { label: 'Engine', icon: 'engine', sub: groups.engines },
       { label: 'Rotor (helicopter)', icon: 'prop', sub: groups.rotors },
@@ -1229,6 +1439,7 @@ function builder(main, doc) {
   // A 3D model as a shape: .obj, .stl (most CAD programs export it), .glb or .gltf. Asks for the units and which way is up
   // (remembered per file type), then the server reads it (simplified when it has too many triangles).
   const MODEL_ACCEPT = '.obj,.stl,.glb,.gltf';
+  const PART_FILE = '.openplane-part.json';
   const MODEL_RX = /\.(obj|stl|glb|gltf)$/i;
   async function importOptions(f) {
     const ext = (f.name.match(MODEL_RX)?.[1] || 'obj').toLowerCase();
@@ -1308,15 +1519,192 @@ function builder(main, doc) {
     try {
       const r = await api.post('/api/cockpit/kit', { spec: S.spec, kind });
       change(s => {
-        const own = (list, starter = []) => (list || []).filter(x => !String(x.id || '').startsWith('ck-') && !starter.includes(x.id));
+        const own = (list, starter = [], part = () => true) => (list || []).filter(x => !String(x.id || '').startsWith('ck-') && !(starter.includes(x.id) && part(x)));
         const kit = list => (list || []).filter(x => String(x.id || '').startsWith('ck-'));
-        s.shapes = [...own(s.shapes, ['panel']), ...kit(r.spec.shapes)];
+        s.shapes = [...own(s.shapes, ['panel', 'seat', 'seat-back'], x => x.interior), ...kit(r.spec.shapes)];
         s.instruments = [...own(s.instruments, ['airspeed', 'horizon', 'altimeter', 'compass']), ...kit(r.spec.instruments)];
         for (const m of r.spec.materials || []) if (!(s.materials || []).some(x => x.id === m.id)) (s.materials ||= []).push(m);
-        s.cockpit = { ...s.cockpit, hud: r.spec.cockpit?.hud || undefined };
+        s.cockpit = { ...s.cockpit, hud: r.spec.cockpit?.hud || undefined, open: r.spec.cockpit?.open || undefined };
       }, true, { outline: true });
       say("Cockpit kit in. Look at it from the pilot's seat (Numpad 0).", 6000);
     } catch (e) { showError(e, "Couldn't put the kit in:"); }
+  }
+
+  /** A stock plane's cockpit in this one (the mod brings it); it takes the place of a kit and opens the body. Empty for none. */
+  function stockCockpit(plane) {
+    if (!S.spec.cockpit) { say('Add a cockpit first (Add, Cockpit).'); return; }
+    const kit = [...(S.spec.shapes || []), ...(S.spec.instruments || [])].some(x => String(x.id || '').startsWith('ck-'));
+    change(s => {
+      if (!plane) { s.cockpit = { ...s.cockpit, stock: undefined }; return; }
+      const own = list => (list || []).filter(x => !String(x.id || '').startsWith('ck-'));
+      s.shapes = own(s.shapes); s.instruments = own(s.instruments);
+      s.cockpit = { ...s.cockpit, open: true, own_view: undefined, hud: undefined, stock: { ...s.cockpit.stock, plane, scale: undefined } };
+    }, true, { outline: true });
+    S.fitStock = plane || null;
+    say(plane ? `The ${donorName(plane)}'s cockpit will be in this plane in the game${kit ? '; it takes the place of the cockpit kit (Ctrl+Z brings that back)' : ''}.` : 'The stock cockpit is out again.', 8000);
+  }
+
+  /**
+   * One just brought over is made to fit the body: the game's cockpits are wide, and smaller about the pilot's eye they look the
+   * same from the seat. Part of the same step as choosing it, so one Ctrl+Z undoes both.
+   */
+  const WIDE_COCKPITS = ['EW1', 'FastBomber1', 'Darkreach', 'QuadVTOL1', 'UtilityHelo1'];
+  function fitStockCockpit(o) {
+    const plane = S.fitStock;
+    if (!plane || !o || S.spec.cockpit?.stock?.plane !== plane) return;
+    S.fitStock = null;
+    if (o.fit_scale) stockCockpitToFit(o.fit_scale);
+    else if (o.out_m > 0.03) say(`The ${donorName(plane)}'s cockpit is too wide for this body: its sides come out ${fmt(o.out_m * 100, 0)} cm at full size. ${WIDE_COCKPITS.includes(plane) ? 'It seats two side by side; a single-seat plane\'s fits better.' : 'Make the body wider there.'}`, 11000);
+  }
+  function stockCockpitToFit(scale, join = true) {
+    const plane = S.spec.cockpit.stock.plane;
+    change(s => { s.cockpit = { ...s.cockpit, stock: { ...s.cockpit.stock, scale } }; }, true, { join });
+    say(`The ${donorName(plane)}'s cockpit is in, at ${fmt(scale, 2)} of its size so its sides stay inside the body. From the seat it looks the same.`, 9000);
+  }
+
+  function snapMenu(x, y) {
+    const on = v => (v ? 'check' : null);
+    showMenu(x, y, 'The magnet snaps to', [
+      ...SNAP_TO.map(s => ({ label: s.label, icon: on(S.view.snap && S.view.snapTo === s.id), run: () => { setView({ snap: true, snapTo: s.id }); say(s.id === 'grid' ? 'Moves go in steps of 10 cm.' : 'Press G and move the mouse over another part. Hold Ctrl to move freely.', 5000); } })),
+      { label: 'Off', icon: on(!S.view.snap), run: () => setView({ snap: false }) }, 'sep',
+      { label: 'Turn parts to match the skin', icon: on(S.view.snapTurn), run: () => setView({ snapTurn: !S.view.snapTurn }) },
+    ]);
+  }
+
+  /** The active instrument follows the mouse over the panel, facing the way the panel does, until a click leaves it there. */
+  function placeInstrument() {
+    const it = getItem(S.spec, S.active);
+    if (!it || parseKey(S.active).kind !== 'instrument') return;
+    S.pending = { type: 'instrument', key: S.active, was: JSON.parse(JSON.stringify(it)) };
+    hideGizmo();
+    say('Move the mouse over the panel; click to leave the instrument there. Esc puts it back.', 9000);
+    updateStatus();
+  }
+
+  function moveInstrumentTo(x, y, final) {
+    const p = S.pending, hit = vp.pickSurface(x, y, k => k.startsWith('decal:') || k === p.key || k === 'cockpit:cockpit' || k.startsWith('light:'));
+    if (!hit) return false;
+    const it = getItem(S.spec, p.key);
+    // A touch off the surface, so its case isn't inside it.
+    const at = vec.add(hit.point, vec.mul(hit.normal, 0.004)).map(v => Math.round(v * 1e4) / 1e4);
+    const turn = it.kind === 'lever' ? null : faceAlong(hit.normal);
+    change(s => { const n = getItem(s, p.key); n.position = at; if (turn) n.rotation = turn; }, final);
+    return true;
+  }
+
+  /** Several instruments at once: 'row' lines them up with the active one, 'space' evens the gaps, 'size' and 'face' set all alike. */
+  function arrange(how) {
+    const keys = S.selected.filter(k => k.startsWith('instrument:')), lead = getItem(S.spec, keys.includes(S.active) ? S.active : keys[0]), eye = eyeOf(S.spec.cockpit);
+    if (!lead || keys.length < 2) return;
+    if (how === 'face' && !eye) { say('Add a cockpit first (Add, Cockpit).'); return; }
+    const r = v => Math.round(v * 1e4) / 1e4;
+    change(s => {
+      const list = keys.map(k => getItem(s, k)).sort((a, b) => a.position[0] - b.position[0]);
+      const a = list[0].position[0], b = list[list.length - 1].position[0];
+      list.forEach((n, i) => {
+        if (how === 'row') n.position = [n.position[0], lead.position[1], lead.position[2]];
+        if (how === 'space') n.position = [r(a + (b - a) * i / (list.length - 1)), n.position[1], n.position[2]];
+        if (how === 'size') n.size = lead.size;
+        if (how === 'face' && n.kind !== 'lever') n.rotation = faceAlong([0, 1, 2].map(j => eye[j] - n.position[j])) || n.rotation;
+      });
+    }, true);
+  }
+
+  /** The small picture from the pilot's eye: there while the cockpit, an instrument or an interior piece is being worked on. */
+  function updateEyePicture() {
+    const c = S.spec?.cockpit;
+    const about = c && S.view.eye !== false && S.selected.some(k => k === 'cockpit:cockpit' || k.startsWith('instrument:') || (k.startsWith('shape:') && getItem(S.spec, k)?.interior));
+    vp.setEyePicture(about ? eyeOf(c) : null);
+    const r = vp.eyePictureRect();
+    let el = vpWrap.querySelector('.eye-picture');
+    if (!r) { el?.remove(); return; }
+    if (!el) {
+      el = html(`<div class="eye-picture"><button type="button" class="open" title="Look from the pilot's eye (Numpad 0)"><span>From the pilot's eye</span></button><button type="button" class="shut" title="Hide this picture" aria-label="Hide this picture">${icon('x')}</button></div>`);
+      el.querySelector('.open').addEventListener('click', () => run('viewCockpit'));
+      el.querySelector('.shut').addEventListener('click', () => { S.view.eye = false; updateEyePicture(); renderInspector_(); say('Hidden. Tick "Show the picture from the eye" in the cockpit\'s settings to bring it back.', 6000); });
+      vpWrap.append(el);
+    }
+    Object.assign(el.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` });
+  }
+
+  /** The shape being edited turns about the selected edge (or the longest line through the selected corners). */
+  function hingeHere() {
+    const el = buildElements(S.spec, S.edit.key), mode = S.edit.mode, ids = new Set();
+    for (const id of S.edit.sel) {
+      if (mode === 'vert') ids.add(id);
+      else if (mode === 'edge') String(id).split('|').forEach(v => ids.add(Number(v)));
+      else (el.faces.find(f => String(f.id) === String(id))?.verts || []).forEach(v => ids.add(v));
+    }
+    const pts = [...ids].map(id => (el.verts.get(id) || el.verts.get(String(id)))?.p).filter(Boolean);
+    let best = null, far = 1e-4;
+    for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) { const d = vec.len(vec.sub(pts[i], pts[j])); if (d > far) { far = d; best = [pts[i], pts[j]]; } }
+    if (!best) { say('Select an edge (or two corners) for the hinge.'); return; }
+    const round = a => a.map(v => Math.round(v * 1e4) / 1e4);
+    change(s => {
+      const it = getItem(s, S.edit.key);
+      it.motion = { driver: 'gear', amount: 90, seconds: 1, ...it.motion, slide: undefined, pivot: round(vec.lerp(best[0], best[1], 0.5)), axis: round(vec.norm(vec.sub(best[1], best[0]))) };
+    }, true, { outline: true });
+    say('Hinge set. Leave Edit mode (Tab) and drag "Try it" to see it move.', 6000);
+  }
+
+  /** The fitted canopy opens on the ground: the glass swings up at its back edge and the frame goes with it. */
+  function canopyOpens(on) {
+    change(s => {
+      const glass = s.shapes.find(x => x.id === 'canopy'), frame = s.shapes.find(x => x.id === 'canopy-frame');
+      if (!on) { for (const x of [glass, frame]) if (x) delete x.motion; return; }
+      glass.motion = suggestMotion(glass, 'canopy');
+      if (frame) frame.motion = { driver: 'none', attached_to: 'canopy', amount: 0 };
+    }, true, { outline: true });
+    if (on) { S.tries = { ...S.tries, canopy: 1 }; vp.tryMotion('canopy', 1); setTimeout(() => { S.tries = { ...S.tries, canopy: 0 }; vp.tryMotion('canopy', 0); }, 1500); }
+  }
+
+  // A canopy made to fit the body under the pilot by the server (CanopyFit), in place of the one it fitted before.
+  async function fitCanopy() {
+    if (!S.spec.cockpit) { say('Add a cockpit first (Add, Cockpit).'); return; }
+    try {
+      const r = await api.post('/api/cockpit/canopy', { spec: S.spec });
+      const ids = ['canopy', 'canopy-frame', 'canopy-bows'];
+      change(s => {
+        const at = (s.shapes || []).findIndex(x => ids.includes(x.id)), rest = (s.shapes || []).filter(x => !ids.includes(x.id));
+        const made = r.spec.shapes.filter(x => ids.includes(x.id)), moving = (s.shapes || []).some(x => x.id === 'canopy' && x.motion);
+        if (moving) for (const x of made) x.motion = x.id === 'canopy' ? suggestMotion(x, 'canopy') : { driver: 'none', attached_to: 'canopy', amount: 0 };
+        rest.splice(at < 0 ? 0 : at, 0, ...made);
+        // A cockpit kit already in place was trimmed to the new glass.
+        s.shapes = rest.map(x => (String(x.id || '').startsWith('ck-') && r.spec.shapes.find(y => y.id === x.id)) || x);
+        for (const m of r.spec.materials || []) if (!(s.materials || []).some(x => x.id === m.id)) (s.materials ||= []).push(m);
+      }, true, { outline: true });
+      say('Canopy fitted to the body.', 4000);
+    } catch (e) { showError(e, "Couldn't fit a canopy:"); }
+  }
+
+  /** Hangs one of the plane's own weapons on a hardpoint ('' for the game's), and ticks its kind there. */
+  function carry(id, munition) {
+    change(s => {
+      const h = (s.hardpoints || []).find(x => x.id === id), m = (s.munitions || []).find(x => x.id === munition);
+      if (!h) return;
+      if (!m) { delete h.carries; return; }
+      h.carries = m.id;
+      if (!(h.allows || []).includes(stationKind(m))) h.allows = [...(h.allows || []), stationKind(m)];
+    }, true);
+  }
+
+  async function newMunition(hardpoint, kind) {
+    try {
+      const m = await startMunition(kind);
+      if (S.destroyed) return;
+      m.id = `mun-${Math.random().toString(36).slice(2, 8)}`;
+      const taken = new Set((S.spec.munitions || []).map(x => x.name)), base = m.name;
+      for (let i = 2; taken.has(m.name); i++) m.name = `${base} ${i}`;
+      change(s => { (s.munitions ||= []).push(m); }, false);
+      carry(hardpoint, m.id);
+    } catch (e) { showError(e, "Couldn't make the weapon:"); }
+  }
+
+  function dropMunition(id) {
+    change(s => {
+      s.munitions = (s.munitions || []).filter(x => x.id !== id);
+      for (const h of s.hardpoints || []) if (h.carries === id) delete h.carries;
+    }, true);
   }
 
   function placeDecal() {
@@ -1396,7 +1784,9 @@ function builder(main, doc) {
 
   function cancelPending() {
     if (!S.pending) return;
+    const p = S.pending;
     S.pending = null;
+    if (p.type === 'instrument') change(s => { const n = getItem(s, p.key); if (n) { n.position = p.was.position; n.rotation = p.was.rotation; } }, false);
     vp.setPreviewLine(null);
     updateGizmo(); updateStatus();
   }
@@ -1439,6 +1829,11 @@ function builder(main, doc) {
   }
 
   function pendingHover(e) {
+    if (S.pending.type === 'instrument') {
+      const p = S.pending; p.at = [e.clientX, e.clientY];
+      p.frame ||= requestAnimationFrame(() => { p.frame = 0; if (S.pending === p) moveInstrumentTo(...p.at, false); });
+      return;
+    }
     if (S.pending.type !== 'loopcut') return;
     const t = loopCutTarget(e);
     S.pending.target = t;
@@ -1485,6 +1880,13 @@ function builder(main, doc) {
       updateStatus(); updateGizmo();
       return;
     }
+    if (p.type === 'instrument') {
+      if (!moveInstrumentTo(e.clientX, e.clientY, true)) { say('Click on the panel, or another part of the cockpit.'); return; }
+      say('Placed. Ctrl+Z puts it back.');
+      S.pending = null;
+      updateStatus(); updateGizmo();
+      return;
+    }
     if (p.type === 'calibrate') {
       const hit = vp.pickReference(e.clientX, e.clientY);
       if (!hit || hit.id !== parseKey(p.key).id) { say('Click on the picture (look at it straight from its side).'); return; }
@@ -1512,14 +1914,65 @@ function builder(main, doc) {
     }
   }
 
-  function applyRingPreset(id) {
-    const key = S.edit?.key || S.active;
-    const f = getItem(S.spec, key);
-    if (!f?.rings) return;
+  /** Gives the selected rings (or all of them) a cross-section: one of SECTIONS' ids, or points. */
+  function applySection(section) {
+    const key = S.edit?.key || S.active, f = getItem(S.spec, key);
+    if (!f?.rings || !section) return;
     let rings = S.edit ? ringsOfSelection() : [];
     if (!rings.length) rings = f.rings.map((_, i) => i);
-    change(s => { const it = getItem(s, key); for (const i of rings) if (it.rings[i] && (+it.rings[i].width > 1e-3 || +it.rings[i].height > 1e-3 || it.rings[i].points)) it.rings[i] = applyPreset(it.rings[i], id, it.sides); }, true);
+    rings = rings.filter(i => f.rings[i] && !isPointRing(f.rings[i]));
+    if (!rings.length) { say('A tip has no cross-section. Select a ring with a size.'); return; }
+    change(s => { const it = getItem(s, key); for (const i of rings) it.rings[i] = withSection(it.rings[i], section, it.sides); }, true);
     say(`${rings.length} ring${rings.length === 1 ? '' : 's'} changed.`);
+  }
+
+  function copySection() {
+    const f = getItem(S.spec, S.edit.key), r = f.rings[ringsOfSelection()[0]];
+    if (!r || isPointRing(r)) { say('A tip has no cross-section. Select a ring with a size.'); return null; }
+    copiedSection = sectionOf(r, f.sides);
+    renderInspectorSoon();
+    say('Copied the cross-section. Select other rings, here or in another plane, and press Paste.', 5000);
+    return copiedSection;
+  }
+
+  async function keepSection() {
+    const f = getItem(S.spec, S.edit.key), r = f.rings[ringsOfSelection()[0]];
+    if (!r || isPointRing(r)) { say('A tip has no cross-section. Select a ring with a size.'); return; }
+    const section = sectionOf(r, f.sides);
+    const name = await promptDialog({ title: 'Keep this cross-section', label: 'Name', value: 'My cross-section', confirm: 'Keep it', body: 'You find it under the ready-made ones, in every plane.' });
+    if (!name) return;
+    try { const p = (await api.post('/api/parts', { name, section })).part; await loadMyParts(); renderInspectorSoon(); say(`Kept "${p.name}".`); } catch (e) { showError(e); }
+  }
+
+  function blendRings() {
+    const key = S.edit.key, f = getItem(S.spec, key), order = orderedRings(f);
+    const at = ringsOfSelection().map(i => order.indexOf(f.rings[i])).filter(i => i >= 0 && !isPointRing(order[i])).sort((a, b) => a - b);
+    const made = at.length > 1 ? blendSections(f, at[0], at[at.length - 1]) : null;
+    if (!made?.size) { say('Select two rings with others between them.'); return; }
+    change(s => { const it = getItem(s, key); it.rings = it.rings.map(r => made.get(r) || r); }, true);
+    say(`${made.size} ring${made.size === 1 ? '' : 's'} between them changed.`);
+  }
+
+  // The nose and tail shapes put on last, by body, so their length and tip can be changed after the click.
+  const endKey = (key, nose) => `${key}|${nose ? 'nose' : 'tail'}`;
+  function endOf(nose, key = S.edit?.key || S.active) {
+    const e = S.ends?.[endKey(key, nose)], f = getItem(S.spec, key);
+    if (!e || !f?.rings) return null;
+    const order = orderedRings(f), shoulder = nose ? order.length - e.kept : e.kept - 1;
+    if (!order[shoulder] || Math.abs(order[shoulder].z - e.z) > 0.002 || Math.abs(endNow(f, nose, shoulder).length - e.length) > 0.002) return null;      // the body was changed since
+    const back = order.map((r, i) => [i, `Ring ${i + 1} (${(+r.z).toFixed(1)} m)`]).filter(([i]) => (nose ? i >= shoulder && i < order.length - 1 : i <= shoulder && i > 0) && !isPointRing(order[i]));
+    return { ...e, shoulder, starts: nose ? back : back.reverse() };
+  }
+
+  function shapeEnd(nose, want, final) {
+    const key = S.edit?.key || S.active, f = getItem(S.spec, key), now = endOf(nose), o = { ...now, ...want };
+    const r = withEnd(f, nose, o.id, { shoulder: o.shoulder ?? null, length: o.length ?? null, rise: o.rise ?? null });
+    if (!r) { say('This body is too small for that. Give it at least two rings with a size.'); return; }
+    if (S.edit) S.edit.sel = new Set();
+    const open = nose ? 'open_nose' : 'open_tail';
+    const kept = nose ? orderedRings(f).length - r.shoulder : r.shoulder + 1;
+    S.ends = { ...S.ends, [endKey(key, nose)]: { id: o.id, kept, z: +orderedRings(f)[r.shoulder].z, length: r.length, rise: r.rise } };
+    change(s => { const it = getItem(s, key); it.rings = r.rings; if (r.open) it[open] = r.open; else delete it[open]; }, final);
   }
 
   function setSides(n) {
@@ -1527,7 +1980,11 @@ function builder(main, doc) {
     change(s => {
       const it = getItem(s, key);
       // Custom rings are resampled so they keep their shape with the new number of points.
-      it.rings = it.rings.map(r => (Array.isArray(r.points) && r.points.length >= 3 ? { ...r, points: resampleRing(r.points.map(p => [+p[0], +p[1], +p[2] || 0]), clampSides(n)).map(p => p.map(v => Math.round(v * 1e5) / 1e5)) } : r));
+      it.rings = it.rings.map(r => {
+        if (!Array.isArray(r.points) || r.points.length < 3) return r;
+        const flat = r.points.every(p => Math.abs(+p[2] || 0) < 1e-6), sized = clampSides(n);
+        return { ...r, points: (flat ? fitted(r.points, sized) : resampleRing(r.points.map(p => [+p[0], +p[1], +p[2] || 0]), sized)).map(p => [p[0], p[1], p[2] || 0].map(v => Math.round(v * 1e5) / 1e5)) };
+      });
       it.sides = n;
     }, true);
   }
@@ -1636,7 +2093,11 @@ function builder(main, doc) {
         'sep',
       ];
       if (k === 'fuselage') items.push({ label: 'Extrude ring', icon: 'extrude', keys: firstKey('extrude'), run: () => run('extrude') }, { label: 'Loop cut', icon: 'loopcut', keys: firstKey('loopcut'), run: () => run('loopcut') },
-        { label: 'Cross-section', icon: 'ring', sub: [['circle', 'Circle'], ['oval', 'Oval'], ['square', 'Rounded square'], ['teardrop', 'Teardrop'], ['flat', 'Flat bottom']].map(([id, l]) => ({ label: l, run: () => applyRingPreset(id) })) },
+        { label: 'Cross-section', icon: 'ring', sub: [...SECTIONS.map(x => ({ label: x.label, run: () => applySection(x.id) })), 'sep',
+          { label: 'Copy', disabled: ringsOfSelection().length !== 1, run: () => copySection() }, { label: 'Paste', disabled: !copiedSection, run: () => applySection(copiedSection) },
+          { label: 'Blend between the first and last', disabled: ringsOfSelection().length < 2, run: () => blendRings() }] },
+        { label: 'Nose shape', icon: 'body', sub: ENDS.map(e => ({ label: e.label, run: () => shapeEnd(true, { id: e.id }, true) })) },
+        { label: 'Tail shape', icon: 'body', sub: ENDS.map(e => ({ label: e.tail || e.label, run: () => shapeEnd(false, { id: e.id }, true) })) },
         { label: 'Delete ring', icon: 'trash', keys: firstKey('delete'), run: () => run('delete') },
         { label: `Smooth the body: ${['off', '×2', '×4', '×8'][+getItem(S.spec, S.edit.key).smooth || 0]}`, icon: 'smooth', keys: firstKey('smoothBody'), run: () => run('smoothBody') });
       if (k === 'shape') items.push({ label: 'Extrude', icon: 'extrude', keys: firstKey('extrude'), run: () => run('extrude') }, { label: 'Inset', icon: 'inset', keys: firstKey('inset'), run: () => run('inset') },
@@ -1661,6 +2122,7 @@ function builder(main, doc) {
     const it = k ? getItem(S.spec, k) : null;
     const items = any ? [
       { label: 'Move', icon: 'move', keys: firstKey('grab'), run: () => run('grab') },
+      { label: 'Put on the skin', icon: 'magnet', keys: firstKey('onSkin'), disabled: !C.onSkin.enabled(), run: () => run('onSkin') },
       { label: 'Rotate', icon: 'rotate', keys: firstKey('rotate'), run: () => run('rotate') },
       { label: 'Scale', icon: 'scale', keys: firstKey('scale'), run: () => run('scale') },
       'sep',
@@ -1668,6 +2130,7 @@ function builder(main, doc) {
       isFixedMesh(k) ? { label: 'Make editable', icon: 'cube', run: () => run('makeEditable') } : null,
       { label: 'Duplicate', icon: 'copy', keys: firstKey('duplicate'), disabled: !C.duplicate.enabled(), run: () => run('duplicate') },
       it && 'mirror' in it ? { label: it.mirror ? 'Mirror: on (×2)' : 'Mirror: off', icon: 'mirror', run: () => run('mirrorPart') } : null,
+      { label: 'Keep in My parts…', icon: 'save', disabled: !keepable().length, run: () => keepPart() },
       { label: 'Rename', icon: 'edit', keys: firstKey('rename'), disabled: !C.rename.enabled(), run: () => run('rename') },
       { label: 'Hide', icon: 'eyeOff', keys: firstKey('hide'), run: () => run('hide') },
       { label: 'Frame selected', icon: 'frame', keys: firstKey('frameSel'), run: () => run('frameSel') },
@@ -1683,6 +2146,7 @@ function builder(main, doc) {
         { label: 'Top', keys: firstKey('viewTop'), run: () => vp.setView('top') }, { label: 'Front', keys: firstKey('viewFront'), run: () => vp.setView('front') },
         { label: 'Right', keys: firstKey('viewRight'), run: () => vp.setView('right') }, { label: 'Perspective / ortho', keys: firstKey('ortho'), run: () => vp.toggleOrtho() },
         { label: 'Cockpit view', keys: firstKey('viewCockpit'), disabled: !S.spec.cockpit, run: () => run('viewCockpit') },
+        { label: S.view.eye === false ? 'Show the pilot\'s-eye picture' : 'Hide the pilot\'s-eye picture', disabled: !S.spec.cockpit, run: () => run('eyePicture') },
         { label: 'Quad view', keys: firstKey('quad'), run: () => run('quad') }] },
       { label: 'Keyboard and mouse…', icon: 'help', keys: firstKey('help'), run: () => run('help') },
     ];
@@ -1730,6 +2194,7 @@ function builder(main, doc) {
       for (const g of s.guns || []) g.position = sc(g.position);
       for (const n of s.instruments || []) n.position = sc(n.position);
       for (const l of s.lights || []) l.position = sc(l.position);
+      for (const o of s.openings || []) { o.position = sc(o.position); for (const k of ['width_m', 'height_m', 'frame_m', 'depth_m', 'spacing_m']) if (o[k]) o[k] = r(o[k] * f); }
       if (s.cockpit) { s.cockpit.position = sc(s.cockpit.position); if (Array.isArray(s.cockpit.eye)) s.cockpit.eye = sc(s.cockpit.eye); }
     }, true, { outline: true });
     vp.frameBox(null);
@@ -1746,11 +2211,11 @@ function builder(main, doc) {
       if (seq !== analyzeSeq || S.destroyed) return;
       const first = !S.analysis;
       S.analysis = a;
+      fitStockCockpit(a?.flight?.stock_cockpit);
       vp.setAnalysis(a);
-      const auto = $('#inspector option[value="auto"]');
-      if (auto) auto.textContent = `Automatic: ${donorLabel(a.donor)}`;
       renderReadouts();
       if (first) renderInspector_();
+      else for (const el of $('#inspector').querySelectorAll('.live')) el.refresh?.(a);
     } catch (e) {
       if (seq === analyzeSeq) $('#readouts').innerHTML = `<div class="notice bad" style="flex:1">${icon('warn')}<div>Couldn't update the readouts: ${esc(e.message)}</div></div>`;
     }
@@ -1784,7 +2249,7 @@ function builder(main, doc) {
         ${f.hover ? heliGauges(f.hover, g) : `
         ${g('NP', fmt(f.neutral_point_z, 2), 'm', 'Neutral point along the body (z)')}
         ${g('Margin', fmt(f.static_margin_percent, 0), '%', 'Static margin: how far the neutral point is behind the centre of gravity, in mean chords')}
-        ${g('Thrust/weight', fmt(f.thrust_to_weight, 2), '')}
+        ${g('T/W ratio', fmt(f.thrust_to_weight, 2), '')}
         ${g('Stall', fmt(f.stall_speed_knots, 0), 'kt', `${fmt(f.stall_speed_ms * 3.6, 0)} km/h`)}
         ${perfGauges(f.performance, g)}`}
         ${g('Span', fmt(st.span_m, 1), 'm')}
@@ -1923,9 +2388,66 @@ function builder(main, doc) {
         ${row('Top speed at its best height', `${kmh(p.top_speed_ms)}, Mach ${fmt(p.top_speed_mach, 2)} at ${fmt(p.top_speed_altitude_m, 0)} m`)}
         ${row('Best climb', `${fmt(p.climb_rate_ms, 0)} m/s at ${kmh(p.best_climb_speed_ms)}`)}
         ${row('Ceiling', ceilingText(p.ceiling_m))}
+        ${p.range_km > 0 ? row('Range', `${fmt(p.range_km, 0)} km at ${kmh(p.range_speed_ms)}, ${fmt(p.range_altitude_m, 0)} m up`) + row('Stays up for', p.endurance_min >= 90 ? `${fmt(p.endurance_min / 60, 1)} hours at its thriftiest` : `${fmt(p.endurance_min, 0)} minutes at its thriftiest`) : ''}
         ${row('Sustained turn', `${fmt(p.sustained_turn_deg_s, 1)}°/s at ${kmh(p.sustained_turn_speed_ms)} (${fmt(p.sustained_turn_g, 1)} g)`)}
+        ${S.analysis?.signature ? row('Seen by a fighter\'s radar', `${fmt(S.analysis.signature.front_km, 0)} km from the front, ${fmt(S.analysis.signature.side_km, 0)} km from the side`) : ''}
         ${row('Fastest turn for a moment', `${fmt(p.instant_turn_deg_s, 1)}°/s at ${kmh(p.corner_speed_ms)} (corner speed)`)}
       </dl><p class="faint small">${esc(p.note)} Weight ${fmtKg(p.mass_kg)}, g limit ${fmt(p.g_limit, 1)}.</p></div>`;
+  }
+
+  // ---- the area rule (Core's AreaRule): the plane's area along its length, and what it costs near the speed of sound
+  const smoothWord = r => (r <= 1.6 ? 'very smooth' : r <= 2.6 ? 'smooth' : r <= 4.5 ? 'fair' : 'bumpy');
+  function areaSection(r, p) {
+    if (!r?.z?.length || !(p?.top_speed_mach > 0.75)) return '';
+    return `<div class="perf area-rule"><h4 class="label-caps">Drag near the speed of sound (area rule)</h4>
+        <div class="area-legend" aria-hidden="true"><span><i class="whole"></i>Whole plane</span><span><i class="body"></i>Body alone</span><span><i class="ideal"></i>Smoothest shape</span></div>
+        <div class="area-plot"></div>
+        <p class="small">Shock drag is <strong class="num">${fmt(r.rating, 1)}×</strong> that of the smoothest shape with the same length and volume: ${smoothWord(r.rating)}.${r.tip ? ` ${esc(r.tip)}` : ''}</p></div>`;
+  }
+
+  /** The area curve: nose on the left, with a crosshair that also shows the slice on the plane. */
+  function drawArea(host, r) {
+    const W = 360, H = 128, L = 38, R = 6, T = 8, B = 20, nose = r.z[0], len = r.length_m;
+    const top = Math.max(...r.total, ...r.ideal) * 1.06, step = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50].find(s => top / s <= 4) || 100;
+    const X = z => L + ((nose - z) / len) * (W - L - R), Y = a => H - B - (a / top) * (H - T - B);
+    const line = a => r.z.map((z, i) => `${i ? 'L' : 'M'}${X(z).toFixed(1)} ${Y(a[i]).toFixed(1)}`).join('');
+    const fill = a => `${line(a)}L${X(r.z[r.z.length - 1]).toFixed(1)} ${Y(0)}L${X(nose)} ${Y(0)}Z`;
+    let grid = '';
+    for (let v = 0; v <= top; v += step) grid += `<line class="grid${v ? '' : ' base'}" x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${L - 5}" y="${Y(v) + 3}" text-anchor="end">${+v.toFixed(1)}${v + step > top ? ' m²' : ''}</text>`;
+    const mStep = [1, 2, 5, 10, 20, 50].find(s => len / s <= 6) || 100;
+    for (let m = 0; m <= len; m += mStep) grid += `<text x="${X(nose - m)}" y="${H - 6}" text-anchor="middle">${m}${m ? '' : ' m'}</text>`;
+    const bump = r.tip ? r.z.indexOf(r.bump_z) : -1;
+    host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" tabindex="0" role="img" aria-label="Area along the plane, nose on the left. Largest ${fmt(r.max_area_m2, 1)} square metres. Left and right arrows step through it.">${grid}
+      <path class="body" d="${fill(r.body)}"/><path class="wash" d="${fill(r.total)}"/><path class="ideal" d="${line(r.ideal)}"/><path class="whole" d="${line(r.total)}"/>
+      ${bump >= 0 ? `<circle class="bump" cx="${X(r.z[bump])}" cy="${Y(r.total[bump])}" r="4"/>` : ''}<line class="cross" y1="${T}" y2="${H - B}" x1="0" x2="0" hidden/></svg><div class="area-tip" hidden></div>`;
+    const svg = host.querySelector('svg'), cross = svg.querySelector('.cross'), tip = host.querySelector('.area-tip');
+    let at = -1;
+    const show = i => {
+      at = i;
+      const z = r.z[i], x = X(z);
+      cross.removeAttribute('hidden'); cross.setAttribute('x1', x); cross.setAttribute('x2', x);
+      const row = (cls, v, name) => `<div><i class="${cls}"></i><strong class="num">${fmt(v, 2)} m²</strong> <span>${name}</span></div>`;
+      tip.innerHTML = `<div class="faint">${fmt(nose - z, 1)} m behind the nose</div>${row('whole', r.total[i], 'whole plane')}${row('body', r.body[i], 'body')}${row('ideal', r.ideal[i], 'smoothest')}`;
+      tip.hidden = false;
+      tip.style.left = `${(x / W) * 100}%`;
+      tip.classList.toggle('left', x > W * 0.55);
+      const b = vp.bounds;
+      if (b) vp.setPreviewLine([[b.min.x, b.min.y, z], [b.max.x, b.min.y, z], [b.max.x, b.max.y, z], [b.min.x, b.max.y, z]], true, vp.colors.blue);
+    };
+    const hide = () => { at = -1; cross.setAttribute('hidden', ''); tip.hidden = true; vp.setPreviewLine(null); };
+    svg.addEventListener('pointermove', e => {
+      const box = svg.getBoundingClientRect(), z = nose - (((e.clientX - box.left) / box.width) * W - L) / (W - L - R) * len;
+      let best = 0;
+      r.z.forEach((v, i) => { if (Math.abs(v - z) < Math.abs(r.z[best] - z)) best = i; });
+      if (best !== at) show(best);
+    });
+    svg.addEventListener('pointerleave', hide);
+    svg.addEventListener('blur', hide);
+    svg.addEventListener('keydown', e => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault(); e.stopPropagation();
+      show(Math.max(0, Math.min(r.z.length - 1, at < 0 ? Math.round(r.z.length / 2) : at + (e.key === 'ArrowRight' ? 1 : -1))));
+    });
   }
 
   function renderChecks() {
@@ -1937,7 +2459,7 @@ function builder(main, doc) {
     const ic = l => icon(l === 'good' ? 'checkCircle' : l === 'note' ? 'info' : l === 'warning' ? 'warn' : 'xCircle');
     const fixes = [];
     box.innerHTML = `<h3>Flight check <button type="button" class="icon-btn" aria-label="Close">${icon('x')}</button></h3>
-      ${performanceSection(a.flight.performance)}
+      ${performanceSection(a.flight.performance)}${areaSection(a.flight.area, a.flight.performance)}
       ${takeoffSection(fixes)}
       <ul class="checks">${checks.map(c => {
         const fx = c.level !== 'good' && (c.level !== 'note' || /pitch reach/.test(c.message)) ? fixFor(c) : null;
@@ -1948,6 +2470,8 @@ function builder(main, doc) {
       ${gameSection()}
       <p class="faint small" style="margin-top:8px">Estimates from the shape, not a flight simulation. The real test is flying it.</p>`;
     box.querySelector('h3 button').onclick = toggleChecks;
+    const plot = box.querySelector('.area-plot');
+    if (plot) drawArea(plot, a.flight.area);
     box.querySelectorAll('[data-fix]').forEach(b => b.onclick = () => fixes[+b.dataset.fix].run());
     box.querySelectorAll('[data-note]').forEach(b => b.onclick = () => {
       const n = a.notes[+b.dataset.note];
@@ -2008,7 +2532,7 @@ function builder(main, doc) {
           <span title="How hard the elevator can lift the nose against the plane's stability; the game needs about ${fmt(t.min_pitch_reach, 1)}. Below that OpenPlane rebalances the plane in the game, which changes how it handles.">Lifts its nose <b class="${reachOk || reach >= 0.4 ? '' : 'warn-text'}">${reach == null ? 'yes (its nose isn\'t held down: it has no pitch stability)' : reach <= 0 ? 'no (it has no elevator)' : reachOk ? `yes (${fmt(reach, 1)})` : reach >= 0.4 ? `with OpenPlane's help (${fmt(reach, 1)} of ${fmt(t.min_pitch_reach, 1)})` : `barely (${fmt(reach, 1)} of ${fmt(t.min_pitch_reach, 1)})`}</b></span>
         </div>
         <ul class="runways" aria-label="Heartland runways; the marker shows the run this plane needs">${runways.map(bar).join('')}</ul>
-        ${!ownLimits && t.stock_min_m > 0 ? `<span class="faint small">Its own run is about ${fmt(t.own_run_m, 0)} m, but the game never offers a plane at a runway shorter than its stock plane's takeoff setting (${fmt(t.stock_min_m, 0)} m). A plane built on the CI-22 Cricket can use the short strips and carriers.</span>` : ''}
+        ${!ownLimits && t.stock_min_m > 500 ? `<span class="faint small">Its own run is about ${fmt(t.own_run_m, 0)} m, but the game never offers a plane at a runway shorter than its stock plane's takeoff setting (${fmt(t.stock_min_m, 0)} m). A plane built on the CI-22 Cricket can use the short strips and carriers.</span>` : ''}
         ${btns.length ? `<div class="btn-row">${btns.join('')}</div>` : ''}
       </div>`;
   }
@@ -2050,7 +2574,7 @@ function builder(main, doc) {
   const draftBody = () => ({ spec: S.spec, mesh_set: S.meshSet, plane_id: S.planeId });
   async function saveDraftNow() {
     if (S.destroyed || !isDirty() || !S.draftId) return;
-    try { await withMeshSet(() => api.put(draftUrl(), draftBody())); S.draftFailed = false; }
+    try { await keepPaint(); await withMeshSet(() => api.put(draftUrl(), draftBody())); S.draftFailed = false; }
     catch (e) {
       // The next change tries again; say so once, so a player never assumes unsaved work is kept when it isn't.
       if (!S.draftFailed) say(`Couldn't keep a draft of your changes (${e?.message || e}). Save the plane to keep them.`, 9000);
@@ -2074,10 +2598,13 @@ function builder(main, doc) {
   async function save({ asNew = false, name = null, force = false } = {}) {
     if (S.saving) return false;
     if (S.modal) S.modal.confirm();
+    if (S.paint) await S.paint.flush();
+    if (S.saving) return false;
     S.saving = true;
     updateSaveState();
     try {
       commit();
+      await keepPaint();
       const spec = name ? { ...JSON.parse(JSON.stringify(S.spec)), name } : S.spec;
       if (name && spec.origin?.source !== 'flyout') spec.origin = null;
       // A frozen copy: the player can keep working while the file is written.
@@ -2191,6 +2718,7 @@ function builder(main, doc) {
     if (mod && k === 's') { e.preventDefault(); save(); return; }
     if (S.modal) { if (S.modal.key(e)) e.preventDefault(); return; }
     if (typing) return;
+    if (S.paint && !mod && S.paint.key(e)) { e.preventDefault(); return; }
     const code = e.code;
     if (S.pending && e.key === 'Escape') { e.preventDefault(); cancelPending(); $('#xf-readout').hidden = true; return; }
     // Number pad 8/2/4/6 orbit (fixed keys).
@@ -2237,6 +2765,7 @@ function builder(main, doc) {
   analyzeSoon.flush();
   if (doc.fromDraft && !S.planeId) draftSoon.cancel();
   firstRunTips(vpWrap, () => run('help'));
+  loadMyParts();
   // For automated checks (read-only state and the command runner), and for the app around the builder: the header's
   // Play button saves through it, and closing the window flushes the draft.
   window.openplaneBuilder = {
@@ -2258,6 +2787,7 @@ function builder(main, doc) {
     title: S.spec.name,
     async canLeave() {
       if (S.modal) S.modal.cancel();
+      if (S.paint) await S.paint.exit();
       if (!isDirty() || S.destroyed) return true;
       const choice = await modal(close => {
         const el = html(`<div style="display:contents"><h2>Save "${esc(S.spec.name)}" first?</h2>
@@ -2272,6 +2802,7 @@ function builder(main, doc) {
     },
     destroy() {
       S.destroyed = true;
+      S.paint?.drop();
       analyzeSoon.cancel();
       closeMenu();
       window.removeEventListener('keydown', onKey);

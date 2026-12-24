@@ -9,8 +9,8 @@ namespace OpenPlane.Core.Builder
     /// <summary>
     /// Builds a closed fuselage mesh through a list of rings (superellipse cross-sections, or custom point loops). The
     /// app's live preview (wwwroot/js/builder/geometry.js) uses the same algorithm; the saved plane always uses this one.
-    /// Triangles are wound so cross(b - a, c - a) points out of the body. Open ends are closed with flat caps; a ring
-    /// with no size becomes a single tip point. Optional: Catmull-Rom smoothing along the body and a turn of the whole
+    /// Triangles are wound so cross(b - a, c - a) points out of the body. The ends are closed with flat caps, or open
+    /// some way in when the body says so (an intake, a nozzle); a ring with no size becomes a single tip point. Optional: Catmull-Rom smoothing along the body and a turn of the whole
     /// body about its position.
     /// </summary>
     public static class FuselageLoft
@@ -244,10 +244,21 @@ namespace OpenPlane.Core.Builder
                 }
             }
 
-            // Flat caps on open ends (their own vertices, so edges stay crisp).
+            // Flat caps on the ends (their own vertices, so edges stay crisp).
             if (!point[0]) AddCap(verts, tris, rings[0].pts, front: true);
             int last = rings.Count - 1;
             if (!point[last]) AddCap(verts, tris, rings[last].pts, front: false);
+            // An open end keeps its cap's vertices (the rim) but not its triangles.
+            int nose = point[0] ? -1 : rings.Sum(r => r.pts.Length), tail = point[last] ? -1 : verts.Count - n - 1;
+            var inside = new List<List<int>> { new List<int>(), new List<int>() };
+            foreach (var (front, rim, deep) in new[] { (true, nose, spec.OpenNose), (false, tail, spec.OpenTail) })
+            {
+                if (rim < 0 || !(deep >= LeastOpen)) continue;
+                tris.RemoveAll(new HashSet<int>(Enumerable.Range(rim, n + 1)).Contains);
+                AddDuct(verts, inside, front ? rings : Enumerable.Reverse(rings).ToList(), rim + 1, front, deep);
+            }
+            int skin = tris.Count, lips = skin + inside[0].Count;
+            tris.AddRange(inside[0]); tris.AddRange(inside[1]);
 
             mesh.Vertices = new float[verts.Count * 3];
             for (int i = 0; i < verts.Count; i++)
@@ -257,8 +268,10 @@ namespace OpenPlane.Core.Builder
                 mesh.Vertices[i * 3 + 2] = (float)verts[i].Z;
             }
             mesh.Triangles = tris.ToArray();
-            mesh.TriangleMaterials = new int[tris.Count / 3];
-            return mesh;
+            // (The rim is skin like the rest; what lies deeper has a slot of its own.)
+            mesh.TriangleMaterials = Enumerable.Range(0, tris.Count / 3).Select(t => t * 3 >= lips ? 1 : 0).ToArray();
+            var area = spec.PaintArea?.Right;
+            return PaintUnwrap.IsArea(area) ? PaintUnwrap.Split(mesh, PaintUnwrap.Body(rings, tris, n, area!, skin)) : mesh;
         }
 
         private static void AddCap(List<Vec3> verts, List<int> tris, Vec3[] ring, bool front)
@@ -279,10 +292,62 @@ namespace OpenPlane.Core.Builder
             }
         }
 
+        /// <summary>The least depth (m) of an open end, and how thick its wall is.</summary>
+        public const double LeastOpen = 0.02, Wall = 0.03;
+
+        /// <summary>
+        /// The inside of an open end: a rim, a wall that follows the body inwards and a floor. <paramref name="rings"/> start at that
+        /// end and <paramref name="rim"/> is the first vertex of its edge; triangles go to the rim's list and the inside's.
+        /// </summary>
+        private static void AddDuct(List<Vec3> verts, List<List<int>> inside, List<(Vec3[] pts, bool point)> rings, int rim, bool front, double deep)
+        {
+            int n = rings[0].pts.Length;
+            Vec3 Middle(Vec3[] r) { var c = Vec3.Zero; foreach (var p in r) c += p; return c / r.Length; }
+            Vec3[] Whole((Vec3[] pts, bool point) r) => r.point ? Enumerable.Repeat(r.pts[0], n).ToArray() : r.pts;
+            Vec3[] Inset(Vec3[] r)
+            {
+                var c = Middle(r); double least = double.MaxValue;
+                foreach (var p in r) least = System.Math.Min(least, Vec3.Distance(p, c));
+                double k = 1 - System.Math.Min(0.3, Wall / System.Math.Max(1e-6, least));
+                return r.Select(p => c + (p - c) * k).ToArray();
+            }
+            var walls = new List<Vec3[]> { Inset(rings[0].pts) };
+            double gone = 0;
+            for (int i = 1; i < rings.Count && gone < deep; i++)
+            {
+                Vec3[] a = Whole(rings[i - 1]), b = Whole(rings[i]);
+                double step = Vec3.Distance(Middle(a), Middle(b)), t = step > 1e-9 ? System.Math.Min(1, (deep - gone) / step) : 1;
+                // Never into a tip: a duct ends where the body gets too thin for it.
+                if (rings[i].point) t = System.Math.Min(t, 0.8);
+                walls.Add(Inset(a.Select((p, k) => Vec3.Lerp(p, b[k], t)).ToArray()));
+                gone = rings[i].point ? deep : gone + step;
+            }
+            void Quad(List<int> to, int a, int a1, int b1, int b)
+            {
+                if (front) { to.Add(a); to.Add(b1); to.Add(a1); to.Add(a); to.Add(b); to.Add(b1); }
+                else { to.Add(a); to.Add(a1); to.Add(b1); to.Add(a); to.Add(b1); to.Add(b); }
+            }
+            int edge = verts.Count; verts.AddRange(walls[0]);
+            for (int k = 0; k < n; k++) Quad(inside[0], rim + k, rim + (k + 1) % n, edge + (k + 1) % n, edge + k);
+            int from = verts.Count; verts.AddRange(walls[0]);
+            for (int i = 1; i < walls.Count; i++)
+            {
+                int to = verts.Count; verts.AddRange(walls[i]);
+                for (int k = 0; k < n; k++) Quad(inside[1], from + k, from + (k + 1) % n, to + (k + 1) % n, to + k);
+                from = to;
+            }
+            int middle = verts.Count; verts.Add(Middle(walls[walls.Count - 1]));
+            for (int k = 0; k < n; k++)
+            {
+                int a = from + k, a1 = from + (k + 1) % n;
+                inside[1].Add(middle); inside[1].Add(front ? a1 : a); inside[1].Add(front ? a : a1);
+            }
+        }
+
         /// <summary>Bounds, wetted area and frontal area (largest ring seen front-on) of a lofted body.</summary>
         public static FuselageBody Measure(FuselageSpec spec, MeshData mesh, int meshIndex)
         {
-            var body = MeasureMesh(mesh, meshIndex);
+            var body = MeasureMesh(mesh, meshIndex, outside: true);
             body.Name = spec.Name;
             body.SkinThickness = spec.SkinThickness;
             double best = 0;
@@ -299,8 +364,8 @@ namespace OpenPlane.Core.Builder
             return body;
         }
 
-        /// <summary>Bounds and wetted area of any mesh (frontal area left at 0).</summary>
-        public static FuselageBody MeasureMesh(MeshData mesh, int meshIndex)
+        /// <summary>Bounds and wetted area of any mesh (frontal area left at 0); with <paramref name="outside"/> only its first slot, without the insides of open ends.</summary>
+        public static FuselageBody MeasureMesh(MeshData mesh, int meshIndex, bool outside = false)
         {
             var body = new FuselageBody { Name = mesh.Name, MeshIndex = meshIndex };
             var v = mesh.Vertices;
@@ -318,6 +383,7 @@ namespace OpenPlane.Core.Builder
             var t = mesh.Triangles;
             for (int i = 0; i + 2 < t.Length; i += 3)
             {
+                if (outside && mesh.TriangleMaterials[i / 3] != 0) continue;
                 var a = Vertex(v, t[i]); var b = Vertex(v, t[i + 1]); var c = Vertex(v, t[i + 2]);
                 wetted += Vec3.Cross(b - a, c - a).Length / 2;
             }
@@ -359,7 +425,7 @@ namespace OpenPlane.Core.Builder
             for (int i = 0; i < v.Length; i += 3) v[i] = -v[i];
             var t = (int[])m.Triangles.Clone();
             for (int i = 0; i + 2 < t.Length; i += 3) { int tmp = t[i + 1]; t[i + 1] = t[i + 2]; t[i + 2] = tmp; }
-            return new MeshData { Name = name, Vertices = v, Triangles = t, TriangleMaterials = (int[])m.TriangleMaterials.Clone(), Materials = (int[]?)m.Materials?.Clone(), Role = m.Role };
+            return new MeshData { Name = name, Vertices = v, Triangles = t, TriangleMaterials = (int[])m.TriangleMaterials.Clone(), Materials = (int[]?)m.Materials?.Clone(), Role = m.Role, Uvs = m.Uvs };
         }
 
         /// <summary>A copy of a mesh scaled about a pivot and moved.</summary>
@@ -375,7 +441,7 @@ namespace OpenPlane.Core.Builder
             {
                 Name = name, Vertices = v, Triangles = (int[])m.Triangles.Clone(),
                 TriangleMaterials = m.TriangleMaterials.Length == m.Triangles.Length / 3 ? (int[])m.TriangleMaterials.Clone() : new int[m.Triangles.Length / 3],
-                Materials = (int[]?)m.Materials?.Clone(), Role = m.Role,
+                Materials = (int[]?)m.Materials?.Clone(), Role = m.Role, Uvs = m.Uvs,
             };
         }
 
@@ -392,7 +458,7 @@ namespace OpenPlane.Core.Builder
             {
                 Name = name, Vertices = v, Triangles = (int[])m.Triangles.Clone(),
                 TriangleMaterials = m.TriangleMaterials.Length == m.Triangles.Length / 3 ? (int[])m.TriangleMaterials.Clone() : new int[m.Triangles.Length / 3],
-                Materials = (int[]?)m.Materials?.Clone(), Role = m.Role,
+                Materials = (int[]?)m.Materials?.Clone(), Role = m.Role, Uvs = m.Uvs,
             };
         }
 

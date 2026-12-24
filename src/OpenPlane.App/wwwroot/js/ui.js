@@ -176,22 +176,33 @@ export function openLink(url) {
   api.post('/api/open-link', { path: url }).catch(e => showError(e));
 }
 
-/** Friendly names for the stock planes OpenPlane builds on. */
+/** The stock planes OpenPlane builds on, by the names the game shows. */
 export const DONORS = {
-  COIN: 'Light propeller plane (COIN, the CI-22)',
-  Fighter1: 'Single-engine fighter (Fighter1)',
-  Multirole1: 'Twin-engine multirole jet (Multirole1)',
-  CAS1: 'Ground-attack jet (CAS1)',
-  FastBomber1: 'Fast bomber (FastBomber1)',
-  QuadVTOL1: 'Four-fan VTOL (QuadVTOL1)',
-  VTOLTrainer1: 'VTOL trainer (VTOLTrainer1)',
+  COIN: 'CI-22 Cricket (light propeller plane)',
+  Fighter1: 'FS-12 Revoker (single-engine fighter)',
+  Multirole1: 'KR-67 Ifrit (twin-engine multirole)',
+  CAS1: 'A-19 Brawler (ground attack)',
+  FastBomber1: 'Alkyon AB-4 (fast bomber)',
+  QuadVTOL1: 'VL-49 Tarantula (tilt-wing transport)',
+  VTOLTrainer1: 'VT-7 Vagrant (jump jet)',
 };
 /** The stock helicopters a helicopter is built on. */
 export const HELI_DONORS = {
-  AttackHelo1: 'Attack helicopter (SAH-46 Chicane)',
-  UtilityHelo1: 'Utility helicopter (UH-80 Ibis)',
+  AttackHelo1: 'SAH-46 Chicane (attack helicopter)',
+  UtilityHelo1: 'UH-90 Ibis (utility helicopter)',
 };
-export const donorLabel = key => DONORS[key] || HELI_DONORS[key] || key;
+/** The stock planes whose cockpit a design can bring over (the mod takes it from the player's own game). */
+export const STOCK_COCKPITS = {
+  Fighter1: 'FS-12 Revoker (fighter)', SmallFighter1: 'FS-20 Vortex (light fighter)', Multirole1: 'KR-67 Ifrit (heavy fighter)', trainer: 'T/A-30 Compass (trainer)',
+  COIN: 'CI-22 Cricket (propeller plane)', CAS1: 'A-19 Brawler (ground attack)',
+};
+/** The other stock planes. Their cockpits aren't offered yet: the Chicane's panel doesn't show, the Vagrant's looks for a jump jet's nozzles every frame, and those for two side by side haven't been flown. */
+const OTHER_STOCK = {
+  EW1: 'EW-25 Medusa (radar plane)', FastBomber1: 'Alkyon AB-4 (fast bomber)', Darkreach: 'SFB-81 Darkreach (stealth bomber)', QuadVTOL1: 'VL-49 Tarantula (tilt-wing transport)',
+};
+/** Just the name, for small places. */
+export const donorName = key => donorLabel(key).replace(/ \(.*$/, '');
+export const donorLabel = key => DONORS[key] || HELI_DONORS[key] || STOCK_COCKPITS[key] || OTHER_STOCK[key] || key;
 
 export function originText(origin, author) {
   if (!origin) return author ? `By ${author}` : '';

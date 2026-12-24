@@ -352,43 +352,6 @@ export function ringBetween(f, j, t) {
   return ring;
 }
 
-/** Cross-section presets: the offsets (or parametric numbers) for a ring of a given width and height. */
-export const PRESETS = [
-  { id: 'circle', label: 'Circle' },
-  { id: 'oval', label: 'Oval' },
-  { id: 'square', label: 'Rounded square' },
-  { id: 'teardrop', label: 'Teardrop' },
-  { id: 'flat', label: 'Flat bottom' },
-];
-
-export function applyPreset(ring, preset, sides) {
-  const n = clampSides(sides);
-  const off = ringOffsets(ring, n);
-  const xs = off.map(p => p[0]), ys = off.map(p => p[1]);
-  const w = Math.max(0.01, Math.max(...xs) - Math.min(...xs)), h = Math.max(0.01, Math.max(...ys) - Math.min(...ys));
-  const cy = (Math.max(...ys) + Math.min(...ys)) / 2;
-  const base = { ...ring, y: R5((+ring.y || 0) + cy), points: null };
-  delete base.points;
-  if (preset === 'circle') { const d = (w + h) / 2; return { ...base, width: R5(d), height: R5(d), roundness: 1 }; }
-  if (preset === 'oval') return { ...base, width: R5(w), height: R5(h), roundness: 1 };
-  if (preset === 'square') return { ...base, width: R5(w), height: R5(h), roundness: 0.2 };
-  const a = w / 2, b = h / 2, pts = [];
-  for (let k = 0; k < n; k++) {
-    const t = 2 * Math.PI * k / n, s = Math.sin(t), c = Math.cos(t);
-    if (preset === 'teardrop') {
-      // Round below, drawn to a soft point on top (a spine or canopy fairing).
-      const pinch = c > 0 ? 1 - 0.8 * Math.pow(c, 1.5) : 1;
-      pts.push([R5(a * s * pinch), R5(c > 0 ? b * c * 1.12 - b * 0.12 * (1 - c) : b * c), 0]);
-    } else {
-      // Flat bottom: round above, a flat floor below with small rounded corners.
-      const y = c >= 0 ? b * c : -b * Math.min(1, 0.92 * Math.pow(Math.abs(c), 0.15));
-      const x = c >= 0 ? a * s : a * Math.sign(s) * Math.min(1, Math.pow(Math.abs(s), 0.55));
-      pts.push([R5(x), R5(y), 0]);
-    }
-  }
-  return { ...base, width: R5(w), height: R5(h), roundness: 1, points: pts };
-}
-
 // ---------------------------------------------------------------- shape edge rings (loop cut preview)
 
 /** The edges crossed by a loop cut started on edge a–b: walks across quads both ways. Returns [[a, b], ...]. */

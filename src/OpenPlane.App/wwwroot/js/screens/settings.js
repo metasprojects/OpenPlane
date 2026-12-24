@@ -166,6 +166,7 @@ async function drawMultiplayer(ctx) {
          own settings. Everyone still needs the same planes to share a lobby.</p>
       ${r.available ? '' : `<div class="notice warn">${icon('warn')}<div>${esc(r.note || 'Install the OpenPlane mod first.')}</div></div>`}
       <label class="check"><input type="checkbox" id="mp-allow" ${r.allow ? 'checked' : ''} ${r.available ? '' : 'disabled'}><span>Let players fly OpenPlane planes in games I host</span></label>
+      <label class="check"><input type="checkbox" id="mp-ai" ${r.ai_flies ? 'checked' : ''} ${r.available ? '' : 'disabled'}><span>Computer pilots fly them too, on both sides</span></label>
       <div class="mp-limits">
         <label class="field"><span class="label">Most thrust for its weight</span>
           <input type="number" id="mp-tw" min="0" max="10" step="0.05" value="${r.max_thrust_to_weight || ''}" placeholder="No limit" ${r.available ? '' : 'disabled'}>
@@ -174,19 +175,20 @@ async function drawMultiplayer(ctx) {
           <input type="number" id="mp-hp" min="0" max="64" step="1" value="${r.max_hardpoints || ''}" placeholder="No limit" ${r.available ? '' : 'disabled'}>
           <span class="hint">Pylons a player can hang bombs and missiles on (guns don't count). Empty = no limit.</span></label>
       </div>
-      <p class="faint small">A plane's cost is its stock plane's, paid from the player's budget like any other, so missions keep controlling cost as usual.</p>
+      <p class="faint small">A plane's price follows its design, or is the one its builder set. Players pay it from their budget like any other.</p>
       <div class="btn-row"><button type="button" class="btn primary" id="mp-save" disabled>Save</button><span class="muted small" id="mp-msg"></span></div>
     </div>`);
   host.replaceChildren(el);
   const save = el.querySelector('#mp-save');
   el.querySelectorAll('input').forEach(i => i.addEventListener('input', () => { save.disabled = !r.available; el.querySelector('#mp-msg').textContent = ''; }));
-  el.querySelector('#mp-allow').addEventListener('change', () => { save.disabled = !r.available; });
+  el.querySelectorAll('#mp-allow, #mp-ai').forEach(i => i.addEventListener('change', () => { save.disabled = !r.available; }));
   save.onclick = async () => {
     const num = (v, int) => { const n = int ? parseInt(v, 10) : parseFloat(v); return isFinite(n) && n > 0 ? n : 0; };
     try {
       save.disabled = true;
       r = await api.put('/api/host-rules', {
         allow: el.querySelector('#mp-allow').checked,
+        ai_flies: el.querySelector('#mp-ai').checked,
         max_thrust_to_weight: num(el.querySelector('#mp-tw').value, false),
         max_hardpoints: num(el.querySelector('#mp-hp').value, true),
       });

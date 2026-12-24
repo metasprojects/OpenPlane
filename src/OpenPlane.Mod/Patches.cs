@@ -191,6 +191,17 @@ namespace OpenPlane.Mod
                     if (Logged.Add(p.Key + "|" + why)) Plugin.Log.LogInfo($"{p.Definition.unitName} ({p.Key}) can't be flown in games you host: {why}.");
                 }
                 if (list.Count != current.Count) __instance!.NetworkrestrictedAircraft = list;
+                HostRules.SupplyAi(__instance!, list);
+                // A mission that bans a weapon bans the ones planes built on it.
+                var weapons = new List<string>(__instance!.restrictedWeapons ?? new List<string>());
+                int banned = weapons.Count;
+                foreach (var rack in PlaneBuilder.OwnRacks())
+                    if (weapons.Contains(rack.From.name) && !weapons.Contains(rack.Mount.name)) weapons.Add(rack.Mount.name);
+                if (weapons.Count != banned)
+                {
+                    __instance!.NetworkrestrictedWeapons = weapons;
+                    Plugin.Log.LogInfo($"{weapons.Count - banned} racks of planes' own weapons aren't allowed in this mission, like the game's weapons they are built on.");
+                }
             }
             catch (Exception e) { Plugin.Log.LogWarning("Mission restrictions patch: " + e.Message); }
         }

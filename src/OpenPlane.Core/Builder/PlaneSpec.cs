@@ -42,13 +42,27 @@ namespace OpenPlane.Core.Builder
         public EditorState Editor { get; set; } = new EditorState();
         public CockpitDef? Cockpit { get; set; }
         public SensorSet Sensors { get; set; } = new SensorSet();
+        public StealthDef? Stealth { get; set; }
+        public bool ShouldSerializeStealth() => Stealth != null && Stealth.Any();
+        public ProtectionDef? Protection { get; set; }
+        public bool ShouldSerializeProtection() => Protection != null && Protection.Any();
+        public GameDef? Game { get; set; }
+        public bool ShouldSerializeGame() => Game != null && Game.Any();
         public HandlingDef Handling { get; set; } = new HandlingDef();
         public MassDef Mass { get; set; } = new MassDef();
         public PaintDef Paint { get; set; } = new PaintDef();
         public LoadoutDef? Loadout { get; set; }
         public bool ShouldSerializeLoadout() => Loadout != null && Loadout.HasRules();
+        /// <summary>The plane's own missiles and bombs; a hardpoint carries one by its id.</summary>
+        public List<MunitionDef> Munitions { get; set; } = new List<MunitionDef>();
+        public bool ShouldSerializeMunitions() => Munitions != null && Munitions.Count > 0;
         public List<DecalSpec> Decals { get; set; } = new List<DecalSpec>();
         public bool ShouldSerializeDecals() => Decals != null && Decals.Count > 0;
+        /// <summary>Windows and holes, cut out of the bodies' skin.</summary>
+        public List<OpeningSpec> Openings { get; set; } = new List<OpeningSpec>();
+        public bool ShouldSerializeOpenings() => Openings != null && Openings.Count > 0;
+        /// <summary>The picture with what was painted on the bodies (<see cref="AircraftDesign.PaintSheet"/>).</summary>
+        public string? PaintSheet { get; set; }
         /// <summary>The plane's palette: paints, glass and lights. Parts pick one by its id.</summary>
         public List<MaterialDef> Materials { get; set; } = new List<MaterialDef>();
         public List<InstrumentDef> Instruments { get; set; } = new List<InstrumentDef>();
@@ -76,6 +90,7 @@ namespace OpenPlane.Core.Builder
             s.Gear ??= new List<GearSpec>();
             s.Hardpoints ??= new List<HardpointSpec>();
             s.Guns ??= new List<GunSpec>();
+            s.Munitions ??= new List<MunitionDef>();
             s.Shapes ??= new List<ShapeSpec>();
             s.References ??= new List<ReferenceImageSpec>();
             s.Editor ??= new EditorState();
@@ -122,6 +137,17 @@ namespace OpenPlane.Core.Builder
         public double[] RotationDeg { get; set; } = new double[3];
         /// <summary>Loft only: smoothing along the body (0 to 3). Each level doubles the rings along a Catmull-Rom curve.</summary>
         public int Smooth { get; set; }
+        /// <summary>Loft only: how far (m) the nose end is open, for an air intake; 0 is closed.</summary>
+        public double OpenNose { get; set; }
+        /// <summary>Loft only: how far (m) the tail end is open, for a jet's nozzle; 0 is closed.</summary>
+        public double OpenTail { get; set; }
+        public bool ShouldSerializeOpenNose() => OpenNose > 0;
+        public bool ShouldSerializeOpenTail() => OpenTail > 0;
+        /// <summary>Tilts up with the propellers to hover (a tilting engine's nacelle).</summary>
+        public bool Tilts { get; set; }
+        /// <summary>A fixed body only: how it moves (<see cref="ShapeSpec.Motion"/>), kept from a finished plane.</summary>
+        public MotionDef? Motion { get; set; }
+        public bool ShouldSerializeTilts() => Tilts;
 
         /// <summary>Mesh kind: index into the plane's source meshes.</summary>
         public int MeshIndex { get; set; }
@@ -132,6 +158,8 @@ namespace OpenPlane.Core.Builder
         public double SkinThickness { get; set; }
         /// <summary>Palette material id; null keeps the plane's paint (or, for a converted body, its own materials).</summary>
         public string? MaterialId { get; set; }
+        /// <summary>Its place on the paint sheet, once painted (a fixed body that came with paint has places of its own instead).</summary>
+        public PaintArea? PaintArea { get; set; }
         /// <summary>A cockpit interior piece: seen from the cockpit, never counted as body for drag or weight.</summary>
         public bool Interior { get; set; }
         public bool ShouldSerializeInterior() => Interior;
@@ -184,11 +212,19 @@ namespace OpenPlane.Core.Builder
         /// <summary>True for a fin (the panel stands up instead of reaching sideways).</summary>
         public bool Vertical { get; set; }
         public double ThicknessRatio { get; set; } = 0.12;
+        /// <summary>The section's camber, nose and tip thickness; null is the plain symmetric one.</summary>
+        public WingSection? Section { get; set; }
         /// <summary>Twist of the tip against the root (degrees; positive turns the tip nose-up, negative is washout).</summary>
         public double TwistDeg { get; set; }
         public List<SurfaceSpec> Surfaces { get; set; } = new List<SurfaceSpec>();
         /// <summary>A swing wing (variable sweep); its pivot is on the right side, in aircraft space. Null for a fixed wing.</summary>
         public SwingDef? Swing { get; set; }
+        /// <summary>Wing kind: the outer part folds up when the plane is parked. Null for a wing in one piece; a swing wing or an all-moving one doesn't fold.</summary>
+        public FoldDef? Fold { get; set; }
+        public bool ShouldSerializeFold() => Fold != null;
+        /// <summary>Wing kind, with tilting propellers: the wing tilts up with them from this share of its span outwards (0: all of it). Null: it stays put.</summary>
+        public double? TiltFrom { get; set; }
+        public bool ShouldSerializeTiltFrom() => TiltFrom.HasValue;
         /// <summary>
         /// Wing kind: the whole panel turns (an all-moving tail or stabilator, an all-moving V-tail, a turning fin), driven like
         /// a control surface of this type, with its travel, speed and inputs. Its From, To, Chord and Edge are ignored. Null
@@ -198,6 +234,9 @@ namespace OpenPlane.Core.Builder
         public bool ShouldSerializeMoving() => Moving != null;
         /// <summary>Palette material id; null is the plane's paint.</summary>
         public string? MaterialId { get; set; }
+
+        /// <summary>Wing kind: its place on the paint sheet, once painted (panels kind keeps one for each panel).</summary>
+        public PaintArea? PaintArea { get; set; }
 
         /// <summary>Panels kind: exact panels in aircraft space (the right-hand side when mirrored).</summary>
         public List<WingPanel> Panels { get; set; } = new List<WingPanel>();
@@ -243,8 +282,7 @@ namespace OpenPlane.Core.Builder
         public string Type { get; set; } = Jet;
         /// <summary>The design's engine type for converted engines (turbofan, turbojet, ...); null picks one from Type.</summary>
         public string? SourceType { get; set; }
-        /// <summary>turbojet, turbofan, ramjet, piston or electric; null keeps <see cref="Type"/> and SourceType.
-        /// Ramjets are saved as turbojets (the game has no ramjet).</summary>
+        /// <summary>turbojet, turbofan, ramjet, piston or electric; null keeps <see cref="Type"/> and SourceType.</summary>
         public string? Variant { get; set; }
         public const string SizingThrust = "thrust";
         public const string SizingDesigned = "designed";
@@ -261,6 +299,12 @@ namespace OpenPlane.Core.Builder
         public double ThrustKn { get; set; } = 40;
         /// <summary>Jet: thrust with afterburner (kN); 0 means no afterburner.</summary>
         public double AfterburnerKn { get; set; }
+        /// <summary>Jet: how far the nozzle turns with the stick (degrees, 0 = fixed); null leaves the stock plane's.</summary>
+        public double? VectoringDeg { get; set; }
+        /// <summary>Jet: the nozzle turns sideways too.</summary>
+        public bool? VectoringYaw { get; set; }
+        /// <summary>Jet: its nozzles swing down to hover and take off short. Prop: it tilts up to hover.</summary>
+        public bool? Hover { get; set; }
         /// <summary>Jet: engine diameter (m).</summary>
         public double DiameterM { get; set; } = 0.9;
         /// <summary>Prop: engine power (kW).</summary>
@@ -331,6 +375,9 @@ namespace OpenPlane.Core.Builder
         public bool Mirror { get; set; } = true;
         /// <summary>missile-ir, missile-radar, missile-ground, bomb, rockets (also tank, gun-pod from conversions).</summary>
         public List<string> Allows { get; set; } = new List<string>();
+        /// <summary>The plane's own weapon it is loaded with from the start (a <see cref="MunitionDef.Id"/>); null for the game's.</summary>
+        public string? Carries { get; set; }
+        public bool ShouldSerializeCarries() => !string.IsNullOrEmpty(Carries);
         public bool Internal { get; set; }
         public string OriginalPayload { get; set; } = "empty";
         public int? SourcePartId { get; set; }
@@ -359,6 +406,53 @@ namespace OpenPlane.Core.Builder
         public bool FlipX { get; set; }
     }
 
+    /// <summary>
+    /// A window or a hole in the skin, or a row of them (<see cref="Skin.SkinOpenings"/>). It is cut out of every body and shape
+    /// it lies on, along its outline.
+    /// </summary>
+    public sealed class OpeningSpec
+    {
+        /// <summary>A dark pane, as a window looks from outside; see-through glass; or an opening.</summary>
+        public const string Window = "window", Glass = "glass", Hole = "hole";
+        public static readonly string[] Kinds = { Window, Glass, Hole };
+
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "Window";
+        public string Kind { get; set; } = Window;
+        /// <summary>Its middle, on or near the skin; the first of a row, which runs back from there.</summary>
+        public double[] Position { get; set; } = new double[3];
+        /// <summary>The way it faces, out of the skin.</summary>
+        public double[] Normal { get; set; } = new double[] { 1, 0, 0 };
+        /// <summary>Turned about its normal (degrees), as <see cref="DecalSpec.RotationDeg"/>.</summary>
+        public double RotationDeg { get; set; }
+        public double WidthM { get; set; } = 0.26;
+        public double HeightM { get; set; } = 0.36;
+        /// <summary>How round its corners are: 0 square, 1 as round as they go (a circle when it is as wide as it is high).</summary>
+        public double Corners { get; set; } = 0.7;
+        /// <summary>Narrower at the top (above 0, up to 0.7) or at the bottom (below 0).</summary>
+        public double Taper { get; set; }
+        /// <summary>Its top leaning to its right (above 0, up to 1: 45 degrees) or left.</summary>
+        public double Lean { get; set; }
+        /// <summary>How wide the raised frame round it is (m); 0 has none.</summary>
+        public double FrameM { get; set; } = 0.025;
+        /// <summary>A hole's depth (m). Glass: how far behind it a dark wall closes it off; 0 looks into the plane.</summary>
+        public double DepthM { get; set; }
+        /// <summary>How many in a row, and how far apart their middles are (m).</summary>
+        public int Count { get; set; } = 1;
+        public double SpacingM { get; set; } = 0.5;
+        /// <summary>The same on the other side of the plane.</summary>
+        public bool Mirror { get; set; }
+        /// <summary>Palette material of the pane, or of a hole's inside; null: dark glass, the palette's glass, or a dark inside.</summary>
+        public string? MaterialId { get; set; }
+        /// <summary>Palette material of the frame; null: the skin's own.</summary>
+        public string? FrameMaterialId { get; set; }
+        public bool ShouldSerializeTaper() => Taper != 0;
+        public bool ShouldSerializeLean() => Lean != 0;
+        public bool ShouldSerializeDepthM() => DepthM != 0;
+        public bool ShouldSerializeCount() => Count != 1;
+        public bool ShouldSerializeSpacingM() => Count != 1;
+    }
+
     public sealed class GunSpec
     {
         public string Id { get; set; } = "";
@@ -372,6 +466,8 @@ namespace OpenPlane.Core.Builder
         public int Barrels { get; set; } = 1;
         public bool HideBarrel { get; set; }
         public bool ShouldSerializeHideBarrel() => HideBarrel;
+        /// <summary>One of the game's turrets (<see cref="Turrets"/>) instead of a fixed gun; null: fixed.</summary>
+        public string? Turret { get; set; }
         public int? SourcePartId { get; set; }
     }
 
@@ -397,6 +493,10 @@ namespace OpenPlane.Core.Builder
         /// <summary>A cockpit interior piece (seat, panel, stick): seen from the cockpit, never counted as body for drag or weight.</summary>
         public bool Interior { get; set; }
         public bool ShouldSerializeInterior() => Interior;
+        /// <summary>Its place on the paint sheet, once painted.</summary>
+        public PaintArea? PaintArea { get; set; }
+        /// <summary>How it moves in flight (a gear door, an opening canopy, a radar dish); null for a shape that sits still.</summary>
+        public MotionDef? Motion { get; set; }
         /// <summary>Catmull-Clark smoothing levels (0 to 3), applied to the saved plane too.</summary>
         public int Subdivision { get; set; }
         /// <summary>Corners in the shape's own space.</summary>

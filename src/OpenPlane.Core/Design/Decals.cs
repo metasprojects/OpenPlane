@@ -71,7 +71,7 @@ namespace OpenPlane.Core.Design
         {
             foreach (var m in meshes ?? Enumerable.Empty<MeshData>())
             {
-                if (m == null || m.Role == MeshData.Interior) continue;
+                if (m == null || m.Role == MeshData.Interior || m.Motion != null) continue;   // (a moving piece would turn away from under it)
                 var v = m.Vertices;
                 for (int t = 0; t + 2 < m.Triangles.Length; t += 3)
                 {

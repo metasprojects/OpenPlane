@@ -10,7 +10,8 @@ const LABEL = { translate: 'Move', rotate: 'Rotate', scale: 'Scale', slide: 'Sli
 /**
  * ctx: { vp, type, pivot (plane), x, y (pointer start, client px), apply(op) -> note?, restore(), done(confirmed),
  *        readout (element), label?, snapStep?, slide?: { dir (plane), max? , mode: 'extrude' | 'inset' },
- *        param?: { label, unit, value, perPx, min, max, step, set(v) }, onWheel?(e) }
+ *        param?: { label, unit, value, perPx, min, max, step, set(v) }, onWheel?(e),
+ *        onto?: { to(): 'grid' | 'skin' | 'edge' | 'point', always, move(to, x, y), name(key), turn } }: what a move snaps to (snap.js) }
  */
 export class Modal {
   constructor(ctx) {
@@ -63,11 +64,22 @@ export class Modal {
       let d;
       if (typed !== null && Number.isFinite(typed)) d = vec.mul(AXES[this.axis || 'x'], typed);
       else {
+        const on = this.ctx.onto, to = on?.to();
+        this.on = null;
+        if (on && to !== 'grid' && !this.axis && (on.always ? !this.snapHeld : snap)) {
+          const m = on.move(to, this.mouse.x, this.mouse.y);
+          this.on = m || (on.always ? this.last : null);       // over empty space "Put on the skin" stays where it last was
+          if (on.always && !this.on) return { type: 'translate', d: [0, 0, 0] };
+          if (this.on) {
+            const { q, pivot, d } = this.last = this.on;
+            return q ? { type: 'snap', q, pivot, d } : { type: 'translate', d };
+          }
+        }
         const h0 = this.hit(this.start.x, this.start.y), h1 = this.hit(this.mouse.x, this.mouse.y);
         d = h0 && h1 ? vec.sub(h1, h0) : [0, 0, 0];
         if (this.axis && this.planeLock) d[{ x: 0, y: 1, z: 2 }[this.axis]] = 0;
         if (this.axis && !this.planeLock) { const a = AXES[this.axis]; const k = d[0] * a[0] + d[1] * a[1] + d[2] * a[2]; d = vec.mul(a, k); }
-        if (snap) { const g = this.ctx.snapStep || 0.1; d = d.map(v => Math.round(v / g) * g); }
+        if (snap && (!to || to === 'grid' || this.axis)) { const g = this.ctx.snapStep || 0.1; d = d.map(v => Math.round(v / g) * g); }
       }
       return { type: 'translate', d };
     }
@@ -142,7 +154,7 @@ export class Modal {
   update() {
     // Every apply works from the snapshot taken at the start, so nothing needs undoing between mouse moves.
     const op = this.op();
-    this.note = this.ctx.apply(op) || this.note;
+    this.note = this.ctx.apply(op, this.on) || this.note;
     this.render(op);
   }
 
@@ -152,14 +164,15 @@ export class Modal {
     const f = v => (Math.round(v * 1000) / 1000).toFixed(3);
     const ax = this.axis ? `<span class="ax-${this.axis}">${this.planeLock ? 'not ' : ''}${this.axis.toUpperCase()}</span>` : '';
     let vals = '';
-    if (op.type === 'translate') vals = `<span class="val"><span class="ax-x">X</span> ${f(op.d[0])} <span class="ax-y">Y</span> ${f(op.d[1])} <span class="ax-z">Z</span> ${f(op.d[2])} m</span>`;
+    if (this.on) vals = `<span class="val">on ${this.ctx.onto.name(this.on.key)}</span>`;
+    else if (op.type === 'translate') vals = `<span class="val"><span class="ax-x">X</span> ${f(op.d[0])} <span class="ax-y">Y</span> ${f(op.d[1])} <span class="ax-z">Z</span> ${f(op.d[2])} m</span>`;
     else if (op.type === 'rotate') vals = `<span class="val">${(Math.round(op.angle * 10) / 10).toFixed(1)}°</span>`;
     else if (op.type === 'scale') vals = `<span class="val">×${(Math.round(this.lastFactor * 1000) / 1000).toFixed(3)}</span>`;
     else if (op.type === 'slide') vals = `<span class="val">${f(op.amount)} m</span>`;
     else vals = `<span class="val">${(Math.round(op.value * 100) / 100).toFixed(2)} ${this.ctx.param.unit || ''}</span>`;
     const label = this.ctx.label || (this.type === 'param' ? this.ctx.param.label : LABEL[this.type]);
     el.innerHTML = `<b>${label}</b>${ax}${vals}${this.typed ? `<span class="typed">${this.typed}_</span>` : ''}
-      <span class="muted">${this.type === 'translate' || this.type === 'rotate' || this.type === 'scale' ? 'X Y Z axis · ' : ''}type a number · ${this.snapping ? '<b>snap on</b>' : 'Ctrl snap'} · Enter ok · Esc cancel</span>`;
+      <span class="muted">${this.type === 'translate' || this.type === 'rotate' || this.type === 'scale' ? 'X Y Z axis · ' : ''}type a number · ${this.ctx.onto?.always ? 'T turn to match · Ctrl move freely' : this.snapping ? '<b>snap on</b>' : 'Ctrl snap'} · Enter ok · Esc cancel</span>`;
     el.hidden = false;
   }
 
@@ -175,6 +188,7 @@ export class Modal {
     if (k === 'Enter' || k === 'NumpadEnter') { this.confirm(); return true; }
     if (k === 'Control') { this.snapHeld = true; this.update(); return true; }
     const lower = k.toLowerCase();
+    if (lower === 't' && this.ctx.onto && !e.ctrlKey) { this.ctx.onto.turn(); this.update(); return true; }
     if ((lower === 'x' || lower === 'y' || lower === 'z') && !e.ctrlKey && (this.type === 'translate' || this.type === 'rotate' || this.type === 'scale')) {
       const plane = e.shiftKey && this.type !== 'rotate';
       if (this.axis === lower && this.planeLock === plane) { this.axis = null; this.planeLock = false; }

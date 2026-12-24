@@ -9,7 +9,7 @@ using OpenPlane.Core.Math;
 namespace OpenPlane.Core.Preview
 {
     /// <summary>
-    /// Draws a plane as a three-view (top, side, front) PNG with no outside libraries. Used for thumbnails and for
+    /// Draws a plane as a three-view (top, side, front) PNG with no outside libraries, for
     /// checking conversions against the builder's screenshots.
     /// </summary>
     public static class ThreeView

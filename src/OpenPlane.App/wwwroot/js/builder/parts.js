@@ -7,15 +7,15 @@ import {
 
 export const LISTS = {
   fuselage: 'fuselages', shape: 'shapes', wing: 'wings', engine: 'engines', rotor: 'rotors', gear: 'gear', hardpoint: 'hardpoints', gun: 'guns',
-  instrument: 'instruments', light: 'lights', reference: 'references', decal: 'decals',
+  instrument: 'instruments', light: 'lights', reference: 'references', decal: 'decals', opening: 'openings',
 };
 export const KIND_LABEL = {
   plane: 'Plane', fuselage: 'Fuselage', shape: 'Shape', wing: 'Wing', engine: 'Engine', rotor: 'Rotor', gear: 'Landing gear', hardpoint: 'Hardpoint',
-  gun: 'Gun', cockpit: 'Cockpit', instrument: 'Instrument', light: 'Light', reference: 'Reference image', decal: 'Decal',
+  gun: 'Gun', cockpit: 'Cockpit', instrument: 'Instrument', light: 'Light', reference: 'Reference image', decal: 'Decal', opening: 'Window or hole',
 };
 export const KIND_ICON = {
   fuselage: 'body', shape: 'cube', wing: 'wing', engine: 'engine', rotor: 'prop', gear: 'gear', hardpoint: 'weapon', gun: 'weapon', cockpit: 'cockpit',
-  instrument: 'prop', light: 'magic', reference: 'image', decal: 'image', plane: 'plane',
+  instrument: 'prop', light: 'magic', reference: 'image', decal: 'image', opening: 'window', plane: 'plane',
 };
 
 export const keyOf = (kind, id) => `${kind}:${id}`;
@@ -78,6 +78,7 @@ export function allKeys(spec) {
   if (spec.cockpit) out.push('cockpit:cockpit');
   for (const kind of ['instrument', 'light'])
     for (const it of spec[LISTS[kind]] || []) out.push(keyOf(kind, it.id));
+  for (const o of spec.openings || []) out.push(keyOf('opening', o.id));
   for (const r of spec.references || []) out.push(keyOf('reference', r.id));
   return out;
 }
@@ -161,6 +162,12 @@ export function applyToPart(spec, key, orig, op, ctx) {
       if (op.type === 'rotate' && !ctx?.multi) return 'Turn a decal with "Turned" in its Properties; Rotate only moves it.';
       return null;
     }
+    case 'opening': {
+      it.position = r4(xfPoint(orig.position || [0, 0, 0], op));
+      if (op.type === 'rotate') it.normal = r4(vec.norm(xfDir(orig.normal || [1, 0, 0], op)));
+      if (op.type === 'scale') { const f = Math.abs(evenFactor(op.s)); for (const [k, d] of [['width_m', 0.26], ['height_m', 0.36]]) it[k] = R3(Math.max(0.02, (+orig[k] || d) * f)); }
+      return null;
+    }
     case 'engine': case 'rotor': case 'gear': case 'hardpoint': case 'gun': case 'cockpit': case 'instrument': case 'light': {
       it.position = r4(xfPoint(orig.position || [0, 0, 0], op));
       // The pilot's eye goes along with the seat.
@@ -181,6 +188,12 @@ export function applyToPart(spec, key, orig, op, ctx) {
       return null;
     }
     case 'shape': {
+      // Its hinge goes along with it.
+      if (orig.motion) {
+        const m = { ...orig.motion, pivot: r4(xfPoint(orig.motion.pivot || [0, 0, 0], op)) };
+        if (op.type === 'rotate') m.axis = r4(vec.norm(xfDir(orig.motion.axis || [1, 0, 0], op)));
+        it.motion = m;
+      }
       if (op.type === 'translate') it.position = r4(vec.add(orig.position || [0, 0, 0], op.d));
       else if (op.type === 'rotate') {
         it.position = r4(xfPoint(orig.position || [0, 0, 0], op));
@@ -321,6 +334,7 @@ export function removePart(spec, key) {
   const { kind, id } = parseKey(key);
   if (kind === 'cockpit') { spec.cockpit = null; return; }
   spec[LISTS[kind]] = (spec[LISTS[kind]] || []).filter(x => x.id !== id);
+  if (kind === 'shape') for (const s of spec.shapes) if (s.motion?.attached_to === id) s.motion = { ...s.motion, attached_to: undefined };
   if (spec.editor) {
     spec.editor.hidden = (spec.editor.hidden || []).filter(k => k !== key);
     spec.editor.locked = (spec.editor.locked || []).filter(k => k !== key);

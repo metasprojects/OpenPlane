@@ -26,6 +26,7 @@ const P = {
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
   back: '<path d="M15 18l-6-6 6-6"/>',
   chevron: '<path d="M9 6l6 6-6 6"/>',
+  down: '<path d="M6 9l6 6 6-6"/>',
   mirror: '<path d="M12 3v18M8 7L3 12l5 5zM16 7l5 5-5 5z"/>',
   gear: '<circle cx="12" cy="17" r="3.5"/><path d="M12 13.5V4M8 6h8"/>',
   engine: '<rect x="3" y="8" width="13" height="8" rx="3"/><path d="M16 10l5-2v8l-5-2"/>',
@@ -45,6 +46,7 @@ const P = {
   lock: '<rect x="5" y="11" width="14" height="9" rx="1.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
   unlock: '<rect x="5" y="11" width="14" height="9" rx="1.5"/><path d="M8 11V8a4 4 0 0 1 7.7-1.5"/>',
   cube: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>',
+  window: '<rect x="3" y="5" width="7.5" height="14" rx="3.5"/><rect x="13.5" y="5" width="7.5" height="14" rx="3.5"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>',
   pan: '<path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/>',
   grid: '<rect x="4" y="4" width="16" height="16"/><path d="M4 12h16M12 4v16"/>',
@@ -70,6 +72,12 @@ const P = {
   edge: '<rect x="4" y="4" width="16" height="16" stroke-opacity=".45"/><path d="M4 4h16" stroke-width="3"/>',
   face: '<rect x="4" y="4" width="16" height="16"/><rect x="7" y="7" width="10" height="10" fill="currentColor" stroke="none" opacity=".55"/>',
   smooth: '<path d="M3 17c4-10 14-10 18 0"/><path d="M3 17l4-6 5-3 5 3 4 6" stroke-dasharray="2 2"/>',
+  brush: '<path d="M20 4L10.5 13.5M20 4l-7 11.5-3-3L20 4z"/><path d="M9.5 13c-2.5 0-3.5 1.8-3.7 3.6-.1 1.3-.8 2.2-2.3 2.6 3.500 1.600 8.500.8 9-3.200z"/>',
+  band: '<path d="M3 9c5-2 13-2 18 0v6c-5 2-13 2-18 0z"/><path d="M10 7.600v8.800M14 7.600v8.800"/>',
+  fill: '<path d="M11 3l8.500 8.500-7 7a2 2 0 0 1-2.800 0L4 12.800a2 2 0 0 1 0-2.800z"/><path d="M4 11.500h15M20.500 15c1.200 1.700 1.500 2.500 1.500 3.300a1.500 1.500 0 0 1-3 0c0-.8.300-1.600 1.500-3.300z"/>',
+  camo: '<rect x="3" y="4" width="18" height="16" rx="1.500"/><path d="M3 10c4-3 5 2 9 0s3-5 6-6M8 20c-1-4 4-3 6-5s4-1 7-3"/>',
+  eraser: '<path d="M14 4l6 6-9 9H7l-3.500-3.500z"/><path d="M9 9l6 6M11 19h9"/>',
+  pick: '<path d="M13 7l4 4M4 20l1-4 8.500-8.500 3 3L8 19z"/><path d="M14.500 6.500l2-2a2.100 2.100 0 0 1 3 3l-2 2"/>',
   fix: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.2L3.5 17.3a1.8 1.8 0 0 0 2.6 2.6l5.8-5.8a4 4 0 0 0 5.2-5.4l-2.5 2.5-2.4-.6-.6-2.4 2.5-2.5z"/>',
 };
 

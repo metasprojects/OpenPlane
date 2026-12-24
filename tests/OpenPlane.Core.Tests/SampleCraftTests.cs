@@ -250,14 +250,16 @@ namespace OpenPlane.Core.Tests
         [Theory]
         [InlineData("Me-262A-1", 3795)]   // Messerschmitt Me 262 A-1a, empty
         [InlineData("He-162A-2", 1660)]   // Heinkel He 162 A-2, empty
+        [InlineData("Ta-183", 2380)]      // Focke-Wulf Ta 183, planned empty weight
         [InlineData("AB-4 Alkyon", 34100)] // the stock Alkyon in Nuclear Option
+        [InlineData("KR-67 Ifrit", 16040)] // the stock Ifrit in Nuclear Option
         public void WeightsAreRealistic(string name, double realEmptyKg)
         {
             var craft = Craft(name); if (craft == null) return;
             var r = FlyoutConverter.Convert(craft);
             var f = OpenPlane.Core.Physics.FlightModel.Analyze(r.Design, r.Meshes);
             _out.WriteLine($"{name}: {f.EmptyMassKg} kg empty (real {realEmptyKg})");
-            Assert.InRange(f.EmptyMassKg, realEmptyKg * 0.75, realEmptyKg * 1.3);
+            Assert.InRange(f.EmptyMassKg, realEmptyKg * 0.9, realEmptyKg * 1.25);
         }
     }
 }

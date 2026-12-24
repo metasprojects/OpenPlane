@@ -26,8 +26,22 @@ namespace OpenPlane.Core.Builder
                     Ring(3.0, 0.10, 3.30, 1.35, 0.4),
                     Ring(0.5, 0.10, 3.60, 1.30, 0.4),
                     Ring(-2.0, 0.05, 3.40, 1.00, 0.5),
-                    Ring(-4.0, 0.00, 2.80, 0.60, 0.6),
-                    Ring(-5.0, 0.00, 2.00, 0.25, 0.8),
+                    Ring(-4.0, 0.00, 3.20, 0.62, 0.6),
+                    Ring(-5.6, 0.00, 3.05, 0.34, 0.7),
+                    Ring(-7.0, 0.00, 2.95, 0.08, 0.9),
+                },
+            });
+            // One hump a side over its engine: a wide, flat intake on top of the body and the exhaust over the tail, hidden from below.
+            s.Fuselages.Add(new FuselageSpec
+            {
+                Id = "hump", Name = "Engine hump", Sides = 28, Mirror = true, Position = new[] { 0.95, 0, 0 }, OpenNose = 1.2, OpenTail = 0.5,
+                Rings = new List<FuselageRing>
+                {
+                    Ring(1.5, 0.64, 1.10, 0.52, 0.5),
+                    Ring(0.6, 0.54, 1.22, 0.86, 0.6),
+                    Ring(-0.6, 0.42, 1.24, 1.08, 0.75),
+                    Ring(-1.8, 0.36, 1.20, 1.06, 0.8),
+                    Ring(-3.0, 0.33, 1.06, 1.00, 1.0),
                 },
             });
             s.Wings.Add(new WingSpec
@@ -49,7 +63,7 @@ namespace OpenPlane.Core.Builder
             s.Hardpoints.Add(new HardpointSpec { Id = "bay2", Name = "Bay, right", Position = new[] { 0.75, -0.45, 0.6 }, Mirror = false, Internal = true, Allows = new List<string> { "missile-ground", "bomb", "missile-radar" } });
             s.Sensors = new SensorSet { Radar = true, RadarWarning = true, Countermeasures = true, TargetingPod = true };
             s.Handling = new HandlingDef { GLimit = 6, AoaLimitDeg = 20 };
-            AddCockpitKit(s);
+            AddCockpitKit(s, CockpitKits.Glass);
             s.Gear = GearPlacer.AutoPlace(s);
             return s;
         }

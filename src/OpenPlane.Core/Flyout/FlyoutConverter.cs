@@ -14,6 +14,8 @@ namespace OpenPlane.Core.Flyout
         public AircraftDesign Design { get; }
         public List<MeshData> Meshes { get; }
         public ImportReport Report { get; }
+        /// <summary>The pictures the design uses (its paint sheet), by name.</summary>
+        public Dictionary<string, byte[]> Images { get; } = new Dictionary<string, byte[]>(StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -68,8 +70,9 @@ namespace OpenPlane.Core.Flyout
             foreach (var w in craft.Warnings) report.Problem("Flyout file: " + w);
             report.Info($"Read {craft.Parts.Count} parts from Flyout save version {craft.SaveVersion ?? "unknown"}.");
 
-            ConvertWings(craft, design, report, handled, payload);
-            ConvertFuselages(craft, design, meshes, report, handled, payload);
+            var paint = new FlyoutPaint(craft.Folder);
+            ConvertWings(craft, design, report, handled, payload, paint);
+            ConvertFuselages(craft, design, meshes, report, handled, payload, paint);
             ConvertShapes(craft, design, meshes, report, handled, payload);
             ConvertEngines(craft, design, report, handled, payload);
             ConvertGear(craft, design, report, handled, payload);
@@ -82,21 +85,25 @@ namespace OpenPlane.Core.Flyout
             CentreOnCentreLine(design, meshes, report);
 
             design.Donor = Builder.DonorPicker.Pick(design, meshes);
-            report.Info($"In the game it is built on the stock plane \"{design.Donor}\": its landing gear, weapons, radar, HUD and sounds come from that plane, moved to fit this one." +
+            report.Info($"It is built on the game's {Builder.DonorPicker.NameOf(design.Donor)}: its landing gear, weapons, radar, HUD and sounds come from that plane, moved to fit this one." +
                         (design.Cockpit != null ? " You fly it from its own cockpit." : " It has no cockpit part, so you fly it from the stock plane's cockpit."));
             if (design.Mass.EmptyKg <= 0)
                 report.Approximated("Flyout files don't store the plane's weight; OpenPlane estimates it from the parts (wings, body, engines, guns, fuel) and lines its balance point up with the stock plane's in the game.");
 
             design.Stats = DesignStats.Compute(design, meshes);
-            return new ConversionResult(design, meshes, report);
+            var result = new ConversionResult(design, meshes, report);
+            if (paint.Finish(report) is (string sheet, byte[] png)) { design.PaintSheet = sheet; result.Images[sheet] = png; }
+            return result;
         }
 
         // ---------------------------------------------------------------- wings
 
-        private static void ConvertWings(FlyoutCraft craft, AircraftDesign design, ImportReport report, HashSet<int> handled, HashSet<int> payload)
+        private static void ConvertWings(FlyoutCraft craft, AircraftDesign design, ImportReport report, HashSet<int> handled, HashSet<int> payload, FlyoutPaint paint)
         {
             bool thicknessNoted = false;
             int movingPanels = 0;
+            double Span(double[] rl, double[] rt, double[] tl, double[] tt) => (Vec3.FromArray(rl) + Vec3.FromArray(rt) - Vec3.FromArray(tl) - Vec3.FromArray(tt)).Length / 2;
+            double Chord(double[] rl, double[] rt, double[] tl, double[] tt) => (Vec3.Distance(Vec3.FromArray(rl), Vec3.FromArray(rt)) + Vec3.Distance(Vec3.FromArray(tl), Vec3.FromArray(tt))) / 2;
             foreach (var part in craft.PartsOfKind("ProcWing2").Where(p => !payload.Contains(p.Id)))
             {
                 var w = part.Module("ProcWing2");
@@ -123,6 +130,9 @@ namespace OpenPlane.Core.Flyout
                 };
                 int wingMat = FlyoutDetail.MaterialOf(part, 0, design.Materials);
                 if (wingMat >= 0) panel.Material = wingMat;
+                double[] BaseOf(int mat) => mat >= 0 ? design.Materials[mat].Color : design.Paint.BaseColor;
+                paint.AddWing(part, "ProcWing2", Span(panel.RootLeading, panel.RootTrailing, panel.TipLeading, panel.TipTrailing),
+                    Chord(panel.RootLeading, panel.RootTrailing, panel.TipLeading, panel.TipTrailing), BaseOf(wingMat), x => panel.Paint = x);
                 // Lift direction from the panel's own corners: builders can tilt a panel (fins, dihedral) by moving its tip
                 // point instead of rotating the part. Keep the sign that agrees with the part's "up".
                 {
@@ -183,6 +193,8 @@ namespace OpenPlane.Core.Flyout
                     double rootDepth = Vec3.Distance(Vec3.FromArray(surface.RootLeading), Vec3.FromArray(surface.RootTrailing));
                     double tipDepth = Vec3.Distance(Vec3.FromArray(surface.TipLeading), Vec3.FromArray(surface.TipTrailing));
                     if (rootDepth < 0.01 && tipDepth < 0.01) continue;
+                    paint.AddWing(child, child.Kind, Span(surface.RootLeading, surface.RootTrailing, surface.TipLeading, surface.TipTrailing),
+                        Chord(surface.RootLeading, surface.RootTrailing, surface.TipLeading, surface.TipTrailing), BaseOf(surfMat >= 0 ? surfMat : wingMat), x => surface.Paint = x);
                     panel.Surfaces.Add(surface);
                 }
 
@@ -329,10 +341,10 @@ namespace OpenPlane.Core.Flyout
 
         // ---------------------------------------------------------------- fuselages
 
-        private static void ConvertFuselages(FlyoutCraft craft, AircraftDesign design, List<MeshData> meshes, ImportReport report, HashSet<int> handled, HashSet<int> payload)
+        private static void ConvertFuselages(FlyoutCraft craft, AircraftDesign design, List<MeshData> meshes, ImportReport report, HashSet<int> handled, HashSet<int> payload, FlyoutPaint paint)
         {
             int holes = 0;
-            try { ConvertFuselagesInner(craft, design, meshes, report, handled, payload, ref holes); }
+            try { ConvertFuselagesInner(craft, design, meshes, report, handled, payload, paint, ref holes); }
             finally
             {
                 if (holes > 0) report.Info($"{Count(holes, "cut-out face")} (Flyout's \"Hole\" material) {(holes == 1 ? "is" : "are")} left open, as in Flyout.");
@@ -343,7 +355,7 @@ namespace OpenPlane.Core.Flyout
             }
         }
 
-        private static void ConvertFuselagesInner(FlyoutCraft craft, AircraftDesign design, List<MeshData> meshes, ImportReport report, HashSet<int> handled, HashSet<int> payload, ref int holes)
+        private static void ConvertFuselagesInner(FlyoutCraft craft, AircraftDesign design, List<MeshData> meshes, ImportReport report, HashSet<int> handled, HashSet<int> payload, FlyoutPaint paint, ref int holes)
         {
             foreach (var part in craft.Parts)
             {
@@ -367,18 +379,19 @@ namespace OpenPlane.Core.Flyout
 
                 var ringBlocks = ef.ChildrenNamed("segment").ToList();
                 int mirrorVotes = ringBlocks.Count(r => r.GetBool("xmirror"));
-                bool xmirror = ringBlocks.Count > 0 && mirrorVotes * 2 > ringBlocks.Count;
-                var ringCenters = new List<Vec3>();
-                for (int r = 0; r < rings; r++)
-                    ringCenters.Add(r < ringBlocks.Count ? ringBlocks[r].GetVec3("offset") : Centroid(local, r * points, points));
+                // Flyout's mirror switch only makes both sides of a ring move together while editing: the saved points already go
+                // round both. Only a body whose points stay on one side gets its other half added. (Up to 0.2.3 every mirrored
+                // body was drawn twice, one copy on top of the other, and its skin counted twice in the drag.)
+                bool oneSide = local.All(p => p.X > -0.01) || local.All(p => p.X < 0.01);
+                bool xmirror = ringBlocks.Count > 0 && mirrorVotes * 2 > ringBlocks.Count && oneSide && local.Max(p => System.Math.Abs(p.X)) > 0.02;
 
                 var mesh = new MeshData { Name = part.Title ?? $"Fuselage {part.Id}" };
                 var verts = new List<float>();
                 var tris = new List<int>();
                 var mats = new List<int>();
-                AddFuselageHalf(part, local, ringCenters, ringBlocks, rings, points, mirrorHalf: false, verts, tris, mats);
+                AddFuselageHalf(part, local, ringBlocks, rings, points, mirrorHalf: false, verts, tris, mats);
                 if (xmirror)
-                    AddFuselageHalf(part, local, ringCenters, ringBlocks, rings, points, mirrorHalf: true, verts, tris, mats);
+                    AddFuselageHalf(part, local, ringBlocks, rings, points, mirrorHalf: true, verts, tris, mats);
                 // Each face's material slot through the part's own materials into the plane's palette; cut-outs ("Hole")
                 // aren't drawn, so canopy openings and intakes really are open.
                 int slots = mats.Count == 0 ? 1 : mats.Max() + 1;
@@ -405,6 +418,8 @@ namespace OpenPlane.Core.Flyout
                     SkinThickness = ef.GetDouble("thickness"),
                 };
                 MeasureBody(mesh, local, part, rings, points, xmirror, body);
+                int skinMat = FlyoutDetail.MaterialOf(part, 0, design.Materials);
+                paint.AddBody(part, local, mesh, rings, points, skinMat >= 0 ? design.Materials[skinMat].Color : design.Paint.BaseColor);
                 meshes.Add(mesh);
                 design.Fuselages.Add(body);
             }
@@ -418,40 +433,21 @@ namespace OpenPlane.Core.Flyout
 
         private static string Count(int n, string thing) => n == 1 ? $"1 {thing}" : $"{n:N0} {thing}s";
 
-        private static Vec3 Centroid(List<Vec3> pts, int start, int count)
-        {
-            var sum = Vec3.Zero;
-            for (int i = 0; i < count; i++) sum += pts[start + i];
-            return sum / count;
-        }
-
-        private static void AddFuselageHalf(FlyoutPart part, List<Vec3> local, List<Vec3> ringCenters, List<FlyoutBlock> ringBlocks,
+        private static void AddFuselageHalf(FlyoutPart part, List<Vec3> local, List<FlyoutBlock> ringBlocks,
             int rings, int points, bool mirrorHalf, List<float> verts, List<int> tris, List<int> mats)
         {
             int baseIndex = verts.Count / 3;
-            Vec3 ToWorld(Vec3 p) => part.ShapePointToWorld(mirrorHalf ? p.MirrorX : p);
-
-            var world = new Vec3[local.Count];
-            for (int i = 0; i < local.Count; i++)
+            foreach (var p in local)
             {
-                world[i] = ToWorld(local[i]);
-                verts.Add((float)world[i].X); verts.Add((float)world[i].Y); verts.Add((float)world[i].Z);
+                var w = part.ShapePointToWorld(mirrorHalf ? p.MirrorX : p);
+                verts.Add((float)w.X); verts.Add((float)w.Y); verts.Add((float)w.Z);
             }
 
-            // Decide winding so normals point away from each ring's centre line.
-            double outward = 0;
-            for (int r = 0; r < rings - 1; r++)
-            {
-                var c = ToWorld(Vec3.Lerp(ringCenters[r], ringCenters[r + 1], 0.5));
-                for (int s = 0; s < points - 1; s++)
-                {
-                    int a = r * points + s, b = a + 1, d = a + points, e = d + 1;
-                    var n = Vec3.Cross(world[b] - world[a], world[e] - world[a]);
-                    var mid = (world[a] + world[b] + world[d] + world[e]) / 4;
-                    outward += Vec3.Dot(n, mid - c);
-                }
-            }
-            bool flip = outward < 0;
+            // Flyout draws a body from one side, always in the same order round its rings, and so does this: builders turn a piece
+            // inside out on purpose for a cockpit tub, a weapon bay or an intake duct, and a flat screen has no outside to guess.
+            // (Up to 0.2.3 the side was guessed from the shape.) A mirrored piece runs round the other way.
+            var size = part.ShapeScale;
+            bool flip = (part.Mirrored != mirrorHalf) == (size.X * size.Y * size.Z < 0);
 
             for (int r = 0; r < rings - 1; r++)
             {
@@ -460,8 +456,10 @@ namespace OpenPlane.Core.Flyout
                 {
                     int a = baseIndex + r * points + s, b = a + 1, d = a + points, e = d + 1;
                     int mat = s < sub.Length ? (int)sub[s] : 0;
-                    if (!flip) { tris.Add(a); tris.Add(b); tris.Add(e); tris.Add(a); tris.Add(e); tris.Add(d); }
-                    else { tris.Add(a); tris.Add(e); tris.Add(b); tris.Add(a); tris.Add(d); tris.Add(e); }
+                    // Flyout cuts each patch from b to d. It shows where a ring is drawn together to a point: a painted screen
+                    // cut the other way comes out scrambled.
+                    if (!flip) { tris.Add(a); tris.Add(b); tris.Add(d); tris.Add(b); tris.Add(e); tris.Add(d); }
+                    else { tris.Add(a); tris.Add(d); tris.Add(b); tris.Add(b); tris.Add(d); tris.Add(e); }
                     mats.Add(mat); mats.Add(mat);
                 }
             }

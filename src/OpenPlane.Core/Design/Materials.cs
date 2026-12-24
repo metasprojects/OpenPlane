@@ -49,8 +49,10 @@ namespace OpenPlane.Core.Design
         public static readonly string[] Kinds = { "gauge", "attitude", "compass", "screen", "hud", "mirror", "lever", "warning" };
         /// <summary>What a gauge shows: airspeed, altitude, radar-altitude, vertical-speed, rpm, throttle, fuel, g, aoa, heading, clock.</summary>
         public static readonly string[] Readings = { "airspeed", "altitude", "radar-altitude", "vertical-speed", "rpm", "throttle", "fuel", "g", "aoa", "heading", "clock" };
+        /// <summary>A screen page the player lays out (<see cref="Readouts"/>).</summary>
+        public const string OwnPage = "own";
         /// <summary>What a screen shows: a flight page (attitude, speed, altitude, heading, g), an engine page or a navigation page.</summary>
-        public static readonly string[] ScreenPages = { "flight", "engine", "nav", "tactical", "camera", "fuel", "weapons", "threat" };
+        public static readonly string[] ScreenPages = { "flight", "engine", "nav", "tactical", "camera", "fuel", "weapons", "threat", OwnPage };
         /// <summary>What lights a warning light: a missile coming (the game's own missile warning), low fuel, a stall, the
         /// landing gear down (green), damage, or any of them (master caution).</summary>
         public static readonly string[] WarningReads = { "missile", "fuel-low", "stall", "gear", "damage", "master" };
@@ -87,6 +89,9 @@ namespace OpenPlane.Core.Design
         /// page: just <see cref="Reads"/>.</summary>
         public List<string>? Pages { get; set; }
         public bool ShouldSerializePages() => Pages != null && Pages.Count > 1;
+        /// <summary>What a screen's own page, or a head-up display's glass, shows and where.</summary>
+        public List<ReadoutDef>? Readouts { get; set; }
+        public bool ShouldSerializeReadouts() => Readouts != null && Readouts.Count > 0;
 
         /// <summary>The pages a screen shows: its <see cref="Pages"/> (known ones, without repeats), else its one page.</summary>
         public List<string> AllPages()

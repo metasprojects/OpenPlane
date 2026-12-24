@@ -47,7 +47,7 @@ namespace OpenPlane.Mod
         public static bool Ready { get; private set; }
 
         /// <summary>Folder the app saves planes to: Nuclear Option's user folder + OpenPlane/Aircraft.</summary>
-        public static string AircraftFolder => Path.Combine(Application.persistentDataPath, "OpenPlane", "Aircraft");
+        public static string AircraftFolder { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)] get => Path.Combine(Application.persistentDataPath, "OpenPlane", "Aircraft"); }
 
         private bool _registered;
 
@@ -73,7 +73,7 @@ namespace OpenPlane.Mod
             SelfTestOnly = Config.Bind("Developer", "SelfTestOnly", "",
                 "Comma-separated parts of plane names: the self-test covers only OpenPlane planes whose name contains one (empty: all).");
             SelfTestPhases = Config.Bind("Developer", "SelfTestPhases", "air,runway",
-                "Comma-separated self-test phases: air (air start), runway (AI takeoff), landing (AI lands at an airbase), weapons (fires every store and the guns at targets).");
+                "Comma-separated self-test phases: air (air start), runway (AI takeoff), landing (AI lands at an airbase), weapons (fires every store and the guns at targets), systems (sensors, defences, swing and folding wings, doors), damage.");
             TestFlyShot = Config.Bind("Developer", "TestFlyShot", false,
                 "After a test flight starts, save a screenshot to BepInEx/OpenPlane-testfly.png and log who flies the plane.");
             ScreenPageKey = Config.Bind("Cockpit", "ScreenPageKey", new BepInEx.Configuration.KeyboardShortcut(KeyCode.RightBracket),
@@ -83,6 +83,7 @@ namespace OpenPlane.Mod
             OwnAirframe = Config.Bind("Experimental", "OwnAirframe", "",
                 "OpenPlane 0.2 preview: planes (parts of their names, comma-separated, or all) that fly on their own wings, tail and control surfaces instead of the stock plane's. Empty: off.");
             HostRules.Bind(Config);
+            Welcome.Bind(Config, gameObject);
             var harmony = PatchAll();
             if (SelfTest.Value) SelfTestHooks.Install(harmony);   // developer diagnostics only
             gameObject.AddComponent<SelfTest>();

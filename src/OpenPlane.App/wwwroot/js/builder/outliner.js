@@ -41,13 +41,15 @@ export function renderOutliner(host, ctx) {
   const engines = (s.engines || []).map(e => row(keyOf('engine', e.id), e.name || 'Engine', 'engine', `${e.variant || e.type} ${pointTag(e)}`.trim())).join('');
   const gear = (s.gear || []).map(g => row(keyOf('gear', g.id), g.name || 'Gear', 'gear', pointTag(g))).join('');
   const weapons = [...(s.hardpoints || []).map(h => row(keyOf('hardpoint', h.id), h.name || 'Hardpoint', 'weapon', pointTag(h))),
-    ...(s.guns || []).map(g => row(keyOf('gun', g.id), g.name || 'Gun', 'weapon', `${+g.caliber_mm || 0} mm ${pointTag(g)}`.trim()))].join('');
+    ...(s.guns || []).map(g => row(keyOf('gun', g.id), g.name || 'Gun', 'weapon', `${g.turret ? 'turret' : `${+g.caliber_mm || 0} mm`} ${pointTag(g)}`.trim()))].join('');
   const cockpit = s.cockpit ? row('cockpit:cockpit', 'Cockpit', 'cockpit', s.cockpit.own_view === false ? 'stock view' : '') : '';
   const INSTRUMENT_TAG = { gauge: 'gauge', attitude: 'horizon', compass: 'compass', screen: 'screen', hud: 'HUD', mirror: 'mirror', lever: 'lever' };
   const instruments = (s.instruments || []).map(n => row(keyOf('instrument', n.id), n.name || 'Instrument', KIND_ICON.instrument, tags(INSTRUMENT_TAG[n.kind] || 'gauge', pointTag(n)))).join('');
   const LIGHT_TAG = { nav: 'nav', strobe: 'strobe', beacon: 'beacon', landing: 'landing', strip: 'strip' };
   const lights = (s.lights || []).map(l => row(keyOf('light', l.id), l.name || 'Light', KIND_ICON.light, tags(LIGHT_TAG[l.kind] || 'nav', pointTag(l)))).join('');
   const decals = (s.decals || []).map(d => row(keyOf('decal', d.id), d.name || 'Decal', 'image', d.mirror ? '×2' : '')).join('');
+  const KIND_TAG = { glass: 'glass', hole: 'hole' };
+  const openings = (s.openings || []).map(o => row(keyOf('opening', o.id), o.name || 'Window', 'window', tags(KIND_TAG[o.kind], +o.count > 1 ? `row of ${o.count}` : '', pointTag(o)))).join('');
   const refs = (s.references || []).map(r => {
     const key = keyOf('reference', r.id);
     return row(key, r.name || 'Reference', 'image', r.view || 'top');
@@ -57,7 +59,7 @@ export function renderOutliner(host, ctx) {
     ${sec('Bodies', 'bodies', bodies)}${sec('Wings and tails', 'wings', wings)}${sec('Engines', 'engines', engines)}
     ${sec('Landing gear', 'gear', gear)}${sec('Weapons', 'weapons', weapons)}${sec('Cockpit', s.cockpit ? '' : 'cockpit', cockpit)}
     ${sec('Instruments', 'instruments', instruments)}${sec('Lights', 'lights', lights)}
-    ${sec('Decals', 'decals', decals)}${sec('Reference images', 'references', refs)}</div>`;
+    ${sec('Windows and holes', 'openings', openings)}${sec('Decals', 'decals', decals)}${sec('Reference images', 'references', refs)}</div>`;
   host.scrollTop = scroll;
 
   // Reference images use their own "visible" and "locked" flags; show them on the toggles.

@@ -59,13 +59,13 @@ namespace OpenPlane.Core.Design
                 Name = p.Name, SourcePartId = p.SourcePartId,
                 RootLeading = T(p.RootLeading), RootTrailing = T(p.RootTrailing), TipLeading = T(p.TipLeading), TipTrailing = T(p.TipTrailing),
                 Up = (double[])p.Up.Clone(), RootTwistDeg = p.RootTwistDeg, TipTwistDeg = p.TipTwistDeg, ThicknessRaw = p.ThicknessRaw,
-                ThicknessRatio = p.ThicknessRatio, FuelTank = p.FuelTank, Material = p.Material, Inputs = p.Inputs, MinDeg = p.MinDeg, MaxDeg = p.MaxDeg,
-                ServoDegPerSec = p.ServoDegPerSec, Swing = s,
+                ThicknessRatio = p.ThicknessRatio, Section = p.Section, FuelTank = p.FuelTank, Material = p.Material, Inputs = p.Inputs, MinDeg = p.MinDeg, MaxDeg = p.MaxDeg,
+                ServoDegPerSec = p.ServoDegPerSec, Swing = s, Paint = p.Paint,
                 Surfaces = p.Surfaces.Select(x => new SurfaceDef
                 {
                     SourcePartId = x.SourcePartId, Role = x.Role, Edge = x.Edge, RootLeading = T(x.RootLeading), RootTrailing = T(x.RootTrailing),
                     TipLeading = T(x.TipLeading), TipTrailing = T(x.TipTrailing), MinDeg = x.MinDeg, MaxDeg = x.MaxDeg, ServoDegPerSec = x.ServoDegPerSec,
-                    Inputs = x.Inputs, Material = x.Material,
+                    Inputs = x.Inputs, Material = x.Material, Paint = x.Paint,
                 }).ToList(),
             };
         }

@@ -52,7 +52,7 @@ namespace OpenPlane.Core.Physics
         }
 
         /// <summary>Distance along the ray to the triangle (either side), or -1 (Moller-Trumbore).</summary>
-        private static double Hit(Vec3 o, Vec3 dir, Vec3 a, Vec3 b, Vec3 c)
+        internal static double Hit(Vec3 o, Vec3 dir, Vec3 a, Vec3 b, Vec3 c)
         {
             var e1 = b - a; var e2 = c - a;
             var p = Vec3.Cross(dir, e2);

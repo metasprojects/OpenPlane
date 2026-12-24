@@ -44,14 +44,19 @@ namespace OpenPlane.Core.Tests
                 Assert.InRange(h.HoverCeilingM, 1000, 9000);
                 Assert.DoesNotContain(f.Checks, c => c.Level == CheckLevel.Problem);
                 Assert.Contains(f.MassBreakdown, m => m.Name == "Transmission");
+                // It hangs under its mast, not metres behind it.
+                Assert.InRange(f.CenterOfMass[2] - g.Design.Rotors.First(r => r.Role == RotorDef.Main).Position[2], -0.35, 0.35);
             }
         }
 
         [Fact]
         public void DonorsAndFormat()
         {
-            Assert.Equal("UtilityHelo1", Build(Templates.UtilityHelicopter()).g.Design.Donor);   // ducted fan
-            Assert.Equal("AttackHelo1", Build(Templates.AttackHelicopter()).g.Design.Donor);     // armed, tail rotor
+            // One main rotor needs a stock helicopter with a tail rotor, whatever its own tail is; two main rotors the one with two.
+            Assert.Equal("AttackHelo1", Build(Templates.LightHelicopter()).g.Design.Donor);
+            Assert.Equal("AttackHelo1", Build(Templates.UtilityHelicopter()).g.Design.Donor);
+            Assert.Equal("AttackHelo1", Build(Templates.AttackHelicopter()).g.Design.Donor);
+            Assert.Equal("UtilityHelo1", DonorPicker.PickHelicopter(new AircraftDesign { Rotors = { new RotorDef(), new RotorDef() } }));
             var (g, _) = Build(Templates.LightHelicopter());
             var json = OplanePackage.ToJson(g.Design);
             Assert.Contains("\"rotors\"", json);
@@ -86,7 +91,7 @@ namespace OpenPlane.Core.Tests
             Assert.Equal("coaxial", coax.Hover!.Layout);
             Assert.Equal("rotors", coax.Hover.AntiTorque);
             Assert.DoesNotContain(coax.Checks, c => c.Level == CheckLevel.Problem);
-            Assert.Contains(coax.Checks, c => c.Level == CheckLevel.Note && c.Message.Contains("own rotor system"));
+            Assert.Contains(coax.Checks, c => c.Level == CheckLevel.Note && c.Message.Contains("where you placed them"));
             s.Rotors.Last().Direction = "ccw";
             Assert.Contains(Build(s).f.Checks, c => c.Level == CheckLevel.Problem && c.Message.Contains("same way"));
 
@@ -101,6 +106,14 @@ namespace OpenPlane.Core.Tests
             var (g, _) = Build(s);
             Assert.Equal(20, g.Design.Rotors[0].RadiusM);
             Assert.Contains(g.Notes, n => n.Message.Contains("radius"));
+        }
+
+        [Fact]
+        public void AMastFarFromTheBalancePointIsCaught()
+        {
+            var s = Templates.LightHelicopter();
+            s.Rotors.First(r => r.Role == RotorDef.Main).Position[2] = 1.6;
+            Assert.Contains(Build(s).f.Checks, c => c.Level == CheckLevel.Warning && c.Message.Contains("mast") && c.Message.Contains("nose up"));
         }
 
         [Fact]

@@ -20,66 +20,76 @@ namespace OpenPlane.Core.Builder
             var spec = new PlaneSpec
             {
                 Id = d.Id, Name = d.Name, Author = d.Author, Description = d.Description, Origin = d.Origin,
-                Cockpit = d.Cockpit != null ? new CockpitDef { Position = DesignGenerator.Copy(d.Cockpit.Position), Eye = d.Cockpit.Eye != null ? DesignGenerator.Copy(d.Cockpit.Eye) : null, OwnView = d.Cockpit.OwnView, Hud = d.Cockpit.Hud, Hmd = d.Cockpit.Hmd } : null,
-                Sensors = d.Sensors ?? new SensorSet(), Handling = d.Handling ?? new HandlingDef(),
-                Mass = d.Mass ?? new MassDef(), Paint = d.Paint ?? new PaintDef(),
+                Cockpit = d.Cockpit?.Clone(),
+                Sensors = d.Sensors ?? new SensorSet(), Stealth = d.Stealth, Protection = d.Protection, Game = d.Game, Handling = d.Handling ?? new HandlingDef(),
+                Mass = d.Mass ?? new MassDef(), Paint = d.Paint ?? new PaintDef(), PaintSheet = d.PaintSheet,
                 Loadout = d.Loadout != null && d.Loadout.HasRules() ? new LoadoutDef { Never = d.Loadout.Never.ToList() } : null,
+                Munitions = d.Munitions.Select(m => m.Clone()).ToList(),
             };
             spec.Donor = d.Donor == DonorPicker.Pick(d, meshes) ? DonorPicker.Auto : d.Donor;
             // The palette keeps its order (meshes and panels point at it by index); each entry gets an id the builder can use.
             spec.Materials = (d.Materials ?? new List<MaterialDef>()).Select((m, i) => { var c = m.Clone(); c.Id = string.IsNullOrEmpty(c.Id) ? "m" + i : c.Id; return c; }).ToList();
             int ni = 0, nl = 0;
-            spec.Instruments = (d.Instruments ?? new List<InstrumentDef>()).Select(x => new InstrumentDef { Id = x.Id ?? "inst" + ++ni, Name = x.Name, Kind = x.Kind, Reads = x.Reads, Position = DesignGenerator.Copy(x.Position), Rotation = DesignGenerator.Copy(x.Rotation, 4), Size = x.Size, Min = x.Min, Max = x.Max, MinDeg = x.MinDeg, MaxDeg = x.MaxDeg, SourcePartId = x.SourcePartId }).ToList();
+            spec.Instruments = (d.Instruments ?? new List<InstrumentDef>()).Select(x => new InstrumentDef { Id = x.Id ?? "inst" + ++ni, Name = x.Name, Kind = x.Kind, Reads = x.Reads, Position = DesignGenerator.Copy(x.Position), Rotation = DesignGenerator.Copy(x.Rotation, 4), Size = x.Size, Min = x.Min, Max = x.Max, MinDeg = x.MinDeg, MaxDeg = x.MaxDeg, SourcePartId = x.SourcePartId, Pages = x.Pages?.ToList(), Readouts = x.Readouts?.Select(r => r.Clone()).ToList() }).ToList();
             spec.Lights = (d.Lights ?? new List<LightDef>()).Select(x => new LightDef { Id = x.Id ?? "light" + ++nl, Name = x.Name, Kind = x.Kind, Position = DesignGenerator.Copy(x.Position), Rotation = DesignGenerator.Copy(x.Rotation, 4), Color = (double[])x.Color.Clone(), Size = x.Size, SourcePartId = x.SourcePartId }).ToList();
 
             AddFuselages(d, meshes, spec);
             AddWings(d, spec);
 
             int n = 0;
-            foreach (var (e, twin) in Pair(d.Engines, e => e.Position, (a, b) => a.Type == b.Type && Near(a.MaxThrustN, b.MaxThrustN, 1) && Near(a.AfterburnerThrustN, b.AfterburnerThrustN, 1)))
+            foreach (var (e, twin) in Pair(d.Engines, e => e.Position, (a, b) => a.Type == b.Type && Near(a.MaxThrustN, b.MaxThrustN, 1) && Near(a.AfterburnerThrustN, b.AfterburnerThrustN, 1) && a.Hover == b.Hover))
             {
                 bool prop = e.Type.EndsWith("prop", System.StringComparison.Ordinal);
                 spec.Engines.Add(new EngineSpec
                 {
                     Id = "eng" + ++n, Name = string.IsNullOrWhiteSpace(e.Title) ? (prop ? "Propeller engine" : "Jet engine") : e.Title!,
-                    Type = prop ? EngineSpec.Prop : EngineSpec.Jet, SourceType = e.Type, Title = e.Title,
+                    Type = prop ? EngineSpec.Prop : e.Type == "turboshaft" ? EngineSpec.Shaft : EngineSpec.Jet, SourceType = e.Type, Variant = VariantOf(e.Type), Title = e.Title,
                     Position = DesignGenerator.Copy(e.Position), Mirror = twin,
-                    ThrustKn = e.MaxThrustN / 1000, AfterburnerKn = e.AfterburnerThrustN / 1000, DiameterM = e.DiameterM,
+                    ThrustKn = e.MaxThrustN / 1000, AfterburnerKn = e.AfterburnerThrustN / 1000, DiameterM = e.DiameterM, VectoringDeg = e.VectoringDeg, VectoringYaw = e.VectoringYaw, Hover = e.Hover,
                     PowerKw = e.PowerKw ?? 0, PropDiameterM = e.PropDiameterM ?? 0, Estimated = e.Estimated, SourcePartId = e.SourcePartId,
                 });
             }
 
             n = 0;
             double frontZ = d.Gear.Count > 0 ? d.Gear.Max(g => g.Position[2]) : 0, backZ = d.Gear.Count > 0 ? d.Gear.Min(g => g.Position[2]) : 0;
-            foreach (var (g, twin) in Pair(d.Gear, g => g.Position, (a, b) => Near(a.StrutLength, b.StrutLength, 1e-3) && Near(a.WheelRadius, b.WheelRadius, 1e-3)))
+            foreach (var (g, twin) in Pair(d.Gear, g => g.Position, (a, b) => Near(a.StrutLength, b.StrutLength, 1e-3) && Near(a.WheelRadius, b.WheelRadius, 1e-3) && a.Skid == b.Skid))
             {
                 bool centred = System.Math.Abs(g.Position[0]) <= DesignGenerator.CentreTolerance;
-                string kind = !centred ? "main" : g.Position[2] >= frontZ - 1e-6 && d.Gear.Count > 1 ? "nose" : g.Position[2] <= backZ + 1e-6 && d.Gear.Count > 1 ? "tail" : "other";
+                string kind = g.Skid ? "skid" : !centred ? "main" : g.Position[2] >= frontZ - 1e-6 && d.Gear.Count > 1 ? "nose" : g.Position[2] <= backZ + 1e-6 && d.Gear.Count > 1 ? "tail" : "other";
                 spec.Gear.Add(new GearSpec
                 {
-                    Id = "gear" + ++n, Name = kind == "nose" ? "Nose gear" : kind == "main" ? "Main gear" : kind == "tail" ? "Tail wheel" : "Landing gear",
+                    Id = "gear" + ++n, Name = kind == "nose" ? "Nose gear" : kind == "main" ? "Main gear" : kind == "tail" ? "Tail wheel" : g.Skid ? "Skids" : "Landing gear",
                     Kind = kind, Position = DesignGenerator.Copy(g.Position), Mirror = twin, StrutLength = g.StrutLength,
-                    WheelRadius = g.WheelRadius, Travel = g.Travel, Steerable = g.Steerable, Brakes = g.Brakes, Retractable = g.Retractable,
+                    WheelRadius = g.WheelRadius, Travel = g.Travel, Steerable = g.Steerable, Brakes = g.Brakes, Retractable = g.Retractable, SkidLengthM = g.Skid ? g.SkidLengthM : 3,
                     SourcePartId = g.SourcePartId,
                 });
             }
 
             n = 0;
-            foreach (var (h, twin) in Pair(d.Hardpoints, h => h.Position, (a, b) => a.OriginalPayload == b.OriginalPayload && a.Allows.SequenceEqual(b.Allows) && a.Internal == b.Internal
+            foreach (var r in d.Rotors)
+                spec.Rotors.Add(new RotorSpec
+                {
+                    Id = "rotor" + ++n, Name = r.Title ?? (r.Role == RotorDef.Main ? "Main rotor" : "Tail rotor"), Role = r.Role, Position = DesignGenerator.Copy(r.Position),
+                    TiltDeg = r.Role == RotorDef.Main ? System.Math.Atan2(r.Axis[2], r.Axis[1]) * 180 / System.Math.PI : 0, PushLeft = r.Role != RotorDef.Main && r.Axis[0] < 0,
+                    RadiusM = r.RadiusM, Blades = r.Blades, ChordM = r.ChordM, Rpm = r.Rpm, Direction = r.Direction, CollectiveMaxDeg = r.CollectiveMaxDeg, CyclicDeg = r.CyclicDeg,
+                });
+
+            n = 0;
+            foreach (var (h, twin) in Pair(d.Hardpoints, h => h.Position, (a, b) => a.OriginalPayload == b.OriginalPayload && a.Allows.SequenceEqual(b.Allows) && a.Internal == b.Internal && a.Carries == b.Carries
                                                                               && SameRotation(DesignGenerator.MirrorRotation(a.Rotation), b.Rotation)))
                 spec.Hardpoints.Add(new HardpointSpec
                 {
                     Id = "hp" + ++n, Name = "Hardpoint " + n, Position = DesignGenerator.Copy(h.Position), Rotation = DesignGenerator.Copy(h.Rotation, 4),
-                    Mirror = twin, Allows = h.Allows.ToList(), Internal = h.Internal, OriginalPayload = h.OriginalPayload, SourcePartId = h.SourcePartId,
+                    Mirror = twin, Allows = h.Allows.ToList(), Internal = h.Internal, Carries = h.Carries, OriginalPayload = h.OriginalPayload, SourcePartId = h.SourcePartId,
                 });
 
             n = 0;
-            foreach (var (g, twin) in Pair(d.Guns, g => g.Position, (a, b) => Near(a.CaliberMm, b.CaliberMm, 1e-3) && a.HideBarrel == b.HideBarrel))
+            foreach (var (g, twin) in Pair(d.Guns, g => g.Position, (a, b) => Near(a.CaliberMm, b.CaliberMm, 1e-3) && a.HideBarrel == b.HideBarrel && a.Turret == b.Turret))
                 spec.Guns.Add(new GunSpec
                 {
-                    Id = "gun" + ++n, Name = $"Gun ({g.CaliberMm:0.#} mm)", Position = DesignGenerator.Copy(g.Position), Direction = DesignGenerator.Copy(g.Direction),
+                    Id = "gun" + ++n, Name = Turrets.Find(g.Turret)?.Label ?? $"Gun ({g.CaliberMm:0.#} mm)", Position = DesignGenerator.Copy(g.Position), Direction = DesignGenerator.Copy(g.Direction),
                     Mirror = twin, CaliberMm = g.CaliberMm, RoundsPerMinute = g.RoundsPerMinute, MuzzleVelocity = g.MuzzleVelocity, Barrels = g.Barrels,
-                    HideBarrel = g.HideBarrel, SourcePartId = g.SourcePartId,
+                    HideBarrel = g.HideBarrel, Turret = g.Turret, SourcePartId = g.SourcePartId,
                 });
             return spec;
         }
@@ -87,6 +97,7 @@ namespace OpenPlane.Core.Builder
         private static void AddFuselages(AircraftDesign d, IList<MeshData> meshes, PlaneSpec spec)
         {
             var used = new HashSet<int>();
+            var idByMesh = new Dictionary<int, string>();
             int n = 0;
             for (int i = 0; i < d.Fuselages.Count; i++)
             {
@@ -104,7 +115,7 @@ namespace OpenPlane.Core.Builder
                     if (used.Contains(j)) continue;
                     var other = d.Fuselages[j];
                     if (other.MeshIndex < 0 || other.MeshIndex >= meshes.Count) continue;
-                    if (IsMirrorMesh(mesh, meshes[other.MeshIndex])) twin = j;
+                    if ((mesh.Motion == null) == (meshes[other.MeshIndex].Motion == null) && IsMirrorMesh(mesh, meshes[other.MeshIndex])) twin = j;
                 }
                 int keep = i;
                 if (twin >= 0)
@@ -120,8 +131,18 @@ namespace OpenPlane.Core.Builder
                     MeshIndex = kept.MeshIndex, Mirror = twin >= 0, Scale = 1, SourceFrontalArea = kept.FrontalArea,
                     SkinThickness = kept.SkinThickness, SourcePartId = kept.SourcePartId,
                     Interior = meshes[kept.MeshIndex].Role == MeshData.Interior,
+                    Tilts = meshes[kept.MeshIndex].Motion?.Driver == MotionDef.Tilt,
+                    Motion = meshes[kept.MeshIndex].Motion is MotionDef move && move.Driver != MotionDef.Tilt ? BuilderJson.Clone(move) : null,
                 });
+                idByMesh[body.MeshIndex] = idByMesh[kept.MeshIndex] = "fus" + n;
+                if (twin >= 0) idByMesh[d.Fuselages[twin].MeshIndex] = "fus" + n;
             }
+            foreach (var f in spec.Fuselages)
+                if (f.Motion?.ParentMesh is int on)
+                {
+                    f.Motion.AttachedTo = idByMesh.TryGetValue(on, out var id) ? id : null;
+                    f.Motion.ParentMesh = null;
+                }
         }
 
         public static bool IsMirrorMesh(MeshData a, MeshData b)
@@ -134,7 +155,9 @@ namespace OpenPlane.Core.Builder
                     || System.Math.Abs(a.Vertices[i + 2] - b.Vertices[i + 2]) > Tolerance) return false;
                 if (System.Math.Abs(a.Vertices[i]) > Tolerance) centred = false;
             }
-            return !centred;
+            if (centred) return false;
+            // Different paint on the two sides (a number, a name): they stay two parts, so each keeps its own.
+            return a.Uvs == null || b.Uvs == null ? a.Uvs == b.Uvs : a.Uvs.SequenceEqual(b.Uvs);
         }
 
         private static void AddWings(AircraftDesign d, PlaneSpec spec)
@@ -172,7 +195,7 @@ namespace OpenPlane.Core.Builder
             bool M(double[] x, double[] y) => System.Math.Abs(x[0] + y[0]) < Tolerance && System.Math.Abs(x[1] - y[1]) < Tolerance && System.Math.Abs(x[2] - y[2]) < Tolerance;
             if (!(M(a.RootLeading, b.RootLeading) && M(a.RootTrailing, b.RootTrailing) && M(a.TipLeading, b.TipLeading) && M(a.TipTrailing, b.TipTrailing))) return false;
             if (System.Math.Abs(a.RootLeading[0]) < Tolerance && System.Math.Abs(a.TipLeading[0]) < Tolerance && System.Math.Abs(a.TipTrailing[0]) < Tolerance) return false;
-            if (a.Surfaces.Count != b.Surfaces.Count) return false;
+            if (a.Surfaces.Count != b.Surfaces.Count || !PaintPatch.Same(a.Paint, b.Paint) || a.Surfaces.Where((s, k) => !PaintPatch.Same(s.Paint, b.Surfaces[k].Paint)).Any()) return false;
             var ai = a.Inputs ?? new List<InputLink>(); var bi = b.Inputs ?? new List<InputLink>();
             if (ai.Count != bi.Count) return false;
             for (int q = 0; q < ai.Count; q++)
@@ -232,5 +255,13 @@ namespace OpenPlane.Core.Builder
             double dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
             return System.Math.Abs(System.Math.Abs(dot) - 1) < 1e-3;
         }
+
+        private static string? VariantOf(string type) => type switch
+        {
+            "turbofan" or "turbojet" or "ramjet" or "turboprop" or "turboshaft" => type,
+            "piston-prop" => "piston",
+            "electric-prop" => "electric",
+            _ => null,
+        };
     }
 }

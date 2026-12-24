@@ -76,7 +76,6 @@ namespace OpenPlane.Core.Builder
         {
             var baked = Bake(spec, plane);
             baked.Id = plane.Design.Id;
-            baked.DesignHash = BuilderJson.Sha1(OplanePackage.ToJson(plane.Design));
             var kept = new HashSet<string>(StringComparer.Ordinal);
             long total = 0;
             foreach (var image in baked.References.Where(r => r != null && IsImageName(r.Image) && referenceImages != null && referenceImages.ContainsKey(r.Image)).Select(r => r.Image).Distinct())
@@ -93,6 +92,8 @@ namespace OpenPlane.Core.Builder
             try
             {
                 OplanePackage.Write(temp, plane.Design, plane.Meshes, report, thumbnailPng, decalImages);
+                // Taken after writing: that brings numbers out of range back in, and the file must still count as the builder's own.
+                baked.DesignHash = BuilderJson.Sha1(OplanePackage.ToJson(plane.Design));
                 using (var zip = ZipFile.Open(temp, ZipArchiveMode.Update))
                 {
                     WriteBytes(zip, SpecEntry, new UTF8Encoding(false).GetBytes(OplanePackage.ToJson(baked)), CompressionLevel.Optimal);

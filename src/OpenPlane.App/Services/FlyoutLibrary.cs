@@ -115,7 +115,7 @@ public sealed class FlyoutLibrary
         catch (Exception) { return null; }
     }
 
-    /// <summary>A three-view PNG of the craft as OpenPlane converts it (cached on disk by data.txt's date).</summary>
+    /// <summary>A picture of the craft as OpenPlane converts it (cached on disk by data.txt's date).</summary>
     public async Task<byte[]> Thumbnail(CraftInfo craft)
     {
         var stamp = File.GetLastWriteTimeUtc(Path.Combine(craft.Folder, "data.txt")).Ticks;
@@ -131,7 +131,7 @@ public sealed class FlyoutLibrary
             var png = await Task.Run(() =>
             {
                 var result = FlyoutConverter.Convert(FlyoutCraft.Load(craft.Folder));
-                return ThreeView.RenderPng(result.Design, result.Meshes, 220);
+                return PlanePicture.RenderPng(result.Design, result.Meshes, result.Images);
             });
             Directory.CreateDirectory(dir);
             await File.WriteAllBytesAsync(cacheFile, png);

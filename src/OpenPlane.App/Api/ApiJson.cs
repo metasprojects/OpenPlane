@@ -3,6 +3,7 @@ using Newtonsoft.Json;
 using OpenPlane.Core.Builder;
 using OpenPlane.Core.Design;
 using OpenPlane.Core.Physics;
+using OpenPlane.Core.Skin;
 
 namespace OpenPlane.App.Api;
 
@@ -59,6 +60,15 @@ public static class ApiJson
     public static object Report(ImportReport? report)
         => (report?.Items ?? new List<ReportItem>()).Select(i => new { level = i.Level.ToString().ToLowerInvariant(), message = i.Message }).ToList();
 
+    public static object Game((double priceM, int rank) g) => new { price_m = g.priceM, rank = g.rank };
+
+    public static object Seen(SignatureEstimate s) => new
+    {
+        front_m2 = s.FrontM2, side_m2 = s.SideM2, rear_m2 = s.RearM2, mean_m2 = s.MeanM2,
+        front_km = s.FrontRangeKm, side_km = s.SideRangeKm, rear_km = s.RearRangeKm,
+        level_m2 = s.ByDirection[1], front_causes = s.FrontCauses, heat = s.HeatFactor, visible_m = s.VisibleRangeM,
+    };
+
     public static object Flight(FlightReport f) => new
     {
         empty_mass_kg = f.EmptyMassKg,
@@ -86,7 +96,95 @@ public static class ApiJson
         // Top speed, climb, ceiling and turns (estimates; the builder's readouts and flight check show them).
         wetted_area_m2 = f.WettedAreaM2,
         performance = f.Performance,
+        area = f.Area,
         hover = f.Hover,
+        hover_nozzles = f.HoverNozzles,
+        tilt_pivots = f.TiltPivots,
+        sight = f.Sight is { } see ? new
+        {
+            over_nose_deg = see.OverNoseDeg, hud_clear = System.Math.Round(see.HudClear, 2), hud_behind = see.HudBehind, headroom_m = see.HeadroomM,
+            instruments = see.Instruments.Select(i => new { id = i.Id, name = i.Name, seen = i.Seen, why = i.Why }).ToList(),
+        } : null,
+        stock_cockpit = f.StockCockpit is { } sc ? new
+        {
+            rim = sc.Rim, screens = sc.Screens, sticks = sc.Sticks, out_m = System.Math.Round(sc.OutM, 3), fit_scale = sc.FitScale, panel_in_the_open = sc.PanelInTheOpen,
+        } : null,
+        cockpit_opening = f.CockpitOpening is { } o ? new
+        {
+            min = new[] { o.X0, o.Floor, o.Z0 }, max = new[] { o.X1, o.Top, o.Z1 },
+            tub = new { vertices = o.Tub.Vertices, triangles = o.Tub.Triangles }, sill = new { vertices = o.Sill.Vertices, triangles = o.Sill.Triangles },
+        } : null,
+    };
+
+    /// <summary>
+    /// The weapon bays as the game cuts them (<see cref="WeaponBay.Cut"/>), for the builder's picture: which stations are in
+    /// each, the opening, and its doors' seams, hinges and skin (corner by corner, a list for each colour; no material: the
+    /// plane's paint; "places" are the corners' spots on the paint sheet, -1 where bare). "doors" is false where there is too little skin under the stations to cut doors from.
+    /// </summary>
+    public static object? Bays(AircraftDesign d, List<MeshData> meshes)
+    {
+        if (!d.Hardpoints.Any(h => h.Internal)) return null;
+        var skin = meshes.Where(m => m.Role != MeshData.Hover).ToList();
+        return WeaponBay.Cut(d, skin).bays.Select(b => b.HasDoors ? new
+        {
+            stations = b.Stations, doors = true,
+            min = new[] { b.X0, b.LeftHingeA[1] - 100, b.Z0 }, max = new[] { b.X1, b.Top, b.Z1 },
+            outline = b.Outline(skin), middle = b.MiddleSeam(skin),
+            left = Door(b.Left, b.LeftInside, b.LeftHingeA, b.LeftHingeB), right = Door(b.Right, b.RightInside, b.RightHingeA, b.RightHingeB),
+            inside = Corners(b.Inside, null),
+        } : (object)new { stations = b.Stations, doors = false }).ToList();
+
+        object Door(List<MeshData> parts, MeshData inner, double[] a, double[] b)
+        {
+            var colours = new SortedDictionary<int, (List<double> corners, List<double> places)>();
+            foreach (var m in parts)
+                foreach (var slot in m.TriangleMaterials.Distinct())
+                {
+                    int key = m.Materials != null && slot >= 0 && slot < m.Materials.Length ? m.Materials[slot] : -1;
+                    if (!colours.TryGetValue(key, out var list)) colours[key] = list = (new List<double>(), new List<double>());
+                    list.corners.AddRange(Corners(m, slot));
+                    for (int i = 0; i < m.Triangles.Length; i++)
+                        if (m.TriangleMaterials[i / 3] == slot)
+                            for (int k = 0; k < 2; k++) list.places.Add(m.Uvs == null ? -1 : Math.Round(m.Uvs[m.Triangles[i] * 2 + k], 5));
+                }
+            return new
+            {
+                hinge = new[] { a, b }, inner = Corners(inner, null),
+                skin = colours.Select(c => new { material = c.Key >= 0 && c.Key < d.Materials.Count ? d.Materials[c.Key] : null, c.Value.corners, places = c.Value.places.Any(x => x >= 0) ? c.Value.places : null }),
+            };
+        }
+    }
+
+    /// <summary>The corners of a mesh's triangles one after the other (of one material slot, or all of them).</summary>
+    private static List<double> Corners(MeshData m, int? slot)
+    {
+        var list = new List<double>();
+        for (int i = 0; i < m.Triangles.Length; i++)
+        {
+            if (slot.HasValue && m.TriangleMaterials[i / 3] != slot) continue;
+            for (int k = 0; k < 3; k++) list.Add(Math.Round(m.Vertices[m.Triangles[i] * 3 + k], 4));
+        }
+        return list;
+    }
+
+    /// <summary>The pylons as the game makes them (<see cref="Pylon.For"/>): the station's place and the pylon round it, corner by corner, from that place.</summary>
+    public static object Pylons(AircraftDesign d, List<MeshData> meshes) =>
+        Pylon.For(d, meshes).Select((m, i) => (m, at: d.Hardpoints[i].Position)).Where(p => p.m != null)
+            .Select(p => new { at = p.at, corners = Corners(p.m!, null).Select((v, k) => Math.Round(v - p.at[k % 3], 4)).ToList() }).ToList();
+
+    /// <summary>Where each skid's two legs meet the body (<see cref="Skids.Tops"/>), as the game draws them.</summary>
+    public static object SkidLegs(AircraftDesign d, List<MeshData> meshes) =>
+        Skids.Tops(d, meshes).Select((t, i) => (t, at: d.Gear[i].Position)).Where(p => p.t != null)
+            .Select(p => new { at = p.at, tops = p.t!.Select(v => v.Select(c => Math.Round(c, 4)).ToList()).ToList() }).ToList();
+
+    /// <summary>Where the main rotors' masts, the turrets and a helicopter's wheel legs meet the skin (<see cref="Seats"/>), as the game has them.</summary>
+    public static object OnSkin(AircraftDesign d, List<MeshData> meshes) => new
+    {
+        masts = d.Rotors.Where(r => r != null && r.Role == RotorDef.Main).Zip(Seats.Masts(d, meshes), (r, m) => (r, m)).Where(p => p.m != null)
+            .Select(p => new { at = p.r.Position, foot = Math.Round(p.m!.FootY, 4), fairing = Math.Round(p.m.FairingM, 4) }).ToList(),
+        turrets = Seats.Turrets(d, meshes).Select((y, i) => (y, at: d.Guns[i].Position)).Where(p => p.y != null).Select(p => new { p.at, y = Math.Round(p.y!.Value, 4) }).ToList(),
+        legs = d.IsHelicopter() ? d.Gear.Where(g => !g.Skid).Select(g => (at: g.Position, top: Seats.LegTop(g, meshes))).Where(p => p.top != null)
+            .Select(p => new { p.at, top = p.top!.Select(c => Math.Round(c, 4)).ToList() }).ToList() : [],
     };
 
     /// <summary>Request body for analyse/save: the editable plane and the id of its fixed meshes.</summary>

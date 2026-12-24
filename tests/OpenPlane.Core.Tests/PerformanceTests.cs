@@ -77,9 +77,32 @@ namespace OpenPlane.Core.Tests
         [Fact]
         public void TheDragRisesPastMachPointEightFive()
         {
-            Assert.Equal(0, Performance.WaveDrag(0.8, 0.02));
-            Assert.True(Performance.WaveDrag(1.0, 0.02) > Performance.WaveDrag(0.9, 0.02));
-            Assert.True(Performance.WaveDrag(1.05, 0.02) >= Performance.WaveDrag(1.6, 0.02));
+            Assert.Equal(0, Performance.ShockShare(0.8));
+            Assert.True(Performance.ShockShare(1.0) > Performance.ShockShare(0.9));
+            Assert.Equal(1, Performance.ShockShare(1.05), 6);
+            Assert.True(Performance.ShockShare(1.6) < 1);
+            // Without a body to slice it is a share of the skin's drag; a wildly lumpy plane stops at six times that.
+            Assert.Equal(0.026, Performance.ShockPeak(null, 30, 0.02), 6);
+        }
+
+        [Fact]
+        public void ASmootherPlaneIsFaster()
+        {
+            var g = DesignGenerator.Generate(Templates.Find("fighter")!.Create());
+            var before = FlightModel.Analyze(g.Design, g.Meshes);
+            // A fat drum round the middle of the body, where the wing already is.
+            var spec = Templates.Find("fighter")!.Create();
+            double mid = before.Area!.BumpZ != 0 ? before.Area.BumpZ : 0;
+            spec.Fuselages.Add(new FuselageSpec
+            {
+                Id = "drum", Name = "Drum", Sides = 24,
+                Rings = { new FuselageRing { Z = mid + 0.8, Width = 0.3, Height = 0.3 }, new FuselageRing { Z = mid + 0.4, Width = 2.6, Height = 2.6 }, new FuselageRing { Z = mid - 0.4, Width = 2.6, Height = 2.6 }, new FuselageRing { Z = mid - 0.8, Width = 0.3, Height = 0.3 } },
+            });
+            var h = DesignGenerator.Generate(spec);
+            var after = FlightModel.Analyze(h.Design, h.Meshes);
+            _out.WriteLine($"smooth: shock {before.Performance!.ShockDragPeak}, top {before.Performance.TopSpeedMs}; with a drum: {after.Performance!.ShockDragPeak}, top {after.Performance.TopSpeedMs}");
+            Assert.True(after.Performance.ShockDragPeak > 1.5 * before.Performance.ShockDragPeak);
+            Assert.True(after.Performance.TopSpeedMs < before.Performance.TopSpeedMs);
         }
     }
 }

@@ -254,7 +254,7 @@ public class ApiSmokeTests : IAsyncLifetime
     public async Task TemplatesBuildSaveAutoGearAndDraft()
     {
         var templates = await Get("/api/templates");
-        Assert.Equal(new[] { "trainer", "fighter", "bomber", "flyingwing", "strike", "blank" }, templates.Where(t => (string)t["group"]! == "plane").Select(t => (string)t["id"]!));
+        Assert.Equal(new[] { "trainer", "fighter", "bomber", "flyingwing", "strike", "tiltrotor", "blank" }, templates.Where(t => (string)t["group"]! == "plane").Select(t => (string)t["id"]!));
         Assert.Equal(new[] { "heli-scout", "heli-utility", "heli-attack" }, templates.Where(t => (string)t["group"]! == "helicopter").Select(t => (string)t["id"]!));
         Assert.Equal(HttpStatusCode.OK, (await _http.GetAsync("/api/templates/fighter/thumb")).StatusCode);
         // A helicopter template opens as a spec with its rotors, and its analysis carries the hover estimate.
@@ -314,6 +314,56 @@ public class ApiSmokeTests : IAsyncLifetime
         await Send(HttpMethod.Delete, "/api/drafts/new-test1");
         Assert.Equal(JTokenType.Null, (await Get("/api/drafts/new-test1"))["draft"]!.Type);
         Assert.Single((await Get("/api/drafts"))["drafts"]!);
+    }
+
+    /// <summary>"My parts": what the player keeps is there for the next plane, without the cockpit and pictures of the plane it came from.</summary>
+    [Fact]
+    public async Task PartsAreKeptForOtherPlanes()
+    {
+        Assert.Empty((await Get("/api/parts"))["parts"]!);
+        var plane = JObject.Parse(OplanePackage.ToJson(Templates.Fighter()));
+        var wing = (JObject)plane["wings"]![0]!; var engine = (JObject)plane["engines"]![0]!;
+        wing["material_id"] = "m-red";
+        var spec = new JObject
+        {
+            ["wings"] = new JArray(wing), ["engines"] = new JArray(engine), ["cockpit"] = plane["cockpit"],
+            ["fuselages"] = new JArray(new JObject { ["id"] = "f", ["kind"] = "mesh" }),
+            ["materials"] = new JArray(new JObject { ["id"] = "m-red", ["name"] = "Red", ["kind"] = "paint", ["color"] = new JArray(0.8, 0.1, 0.1, 1) }),
+        };
+        var kept = (await Send(HttpMethod.Post, "/api/parts", new JObject { ["name"] = "  Wing   with engine ", ["lead"] = "engine:" + engine["id"], ["spec"] = spec }))["part"]!;
+        Assert.Equal("Wing with engine", (string)kept["name"]!);
+        Assert.Equal(2, (int)kept["count"]!);
+        var id = (string)kept["id"]!;
+
+        var one = Assert.Single((await Get("/api/parts"))["parts"]!);
+        Assert.Equal(id, (string)one["id"]!);
+        var part = (await Get("/api/parts/" + id))["part"]!;
+        Assert.Equal("engine:" + engine["id"], (string)part["lead"]!);
+        Assert.Equal((double)wing["span"]!, (double)part["spec"]!["wings"]![0]!["span"]!);
+        Assert.Equal("m-red", (string)part["spec"]!["materials"]![0]!["id"]!);
+        Assert.True(part["spec"]!["cockpit"] == null || part["spec"]!["cockpit"]!.Type == JTokenType.Null);
+        Assert.Empty(part["spec"]!["fuselages"]!);
+
+        await Send(HttpMethod.Post, "/api/parts", new JObject { ["name"] = " ", ["spec"] = spec }, HttpStatusCode.BadRequest);
+        await Send(HttpMethod.Post, "/api/parts", new JObject { ["name"] = "Nothing", ["spec"] = new JObject() }, HttpStatusCode.BadRequest);
+        await Get("/api/parts/..%2F..%2Fsettings", HttpStatusCode.NotFound);
+
+        // A body's cross-section can be kept by itself.
+        var shape = new JArray(new[] { (0.0, 1.0), (1, 0), (0, -1), (-1, 0) }.Select(p => new JArray(p.Item1, p.Item2)));
+        var section = (await Send(HttpMethod.Post, "/api/parts", new JObject { ["name"] = "Diamond", ["section"] = shape }))["part"]!;
+        Assert.Equal(0, (int)section["count"]!);
+        Assert.True(JToken.DeepEquals(shape, (await Get("/api/parts"))["parts"]!.Single(p => (string)p["name"]! == "Diamond")["section"]));
+        Assert.True(JToken.DeepEquals(shape, (await Get("/api/parts/" + section["id"]))["part"]!["section"]));
+        foreach (var bad in new[] { new JArray(), new JArray(new JArray(0, 1), new JArray(1, 0)), new JArray(new JArray(0, 1), new JArray(9, 0), new JArray(0, -1)), new JArray(new JArray(0), new JArray(1, 0), new JArray(0, -1)) })
+            await Send(HttpMethod.Post, "/api/parts", new JObject { ["name"] = "Bad", ["section"] = bad }, HttpStatusCode.BadRequest);
+        await Send(HttpMethod.Delete, "/api/parts/" + section["id"]);
+
+        // A damaged file doesn't hide the others.
+        File.WriteAllText(Path.Combine(_dir, "data", "Parts", "0123456789abcdef.json"), "{ not json");
+        Assert.Single((await Get("/api/parts"))["parts"]!);
+        await Send(HttpMethod.Delete, "/api/parts/" + id);
+        Assert.Empty((await Get("/api/parts"))["parts"]!);
+        await Get("/api/parts/" + id, HttpStatusCode.NotFound);
     }
 
     [Fact]
@@ -928,6 +978,26 @@ public class ApiSmokeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task EnginesAndOwnWeaponsCanBeLookedAt()
+    {
+        foreach (var kind in OpenPlane.Core.Design.MunitionDef.Kinds)
+        {
+            var m = (JObject)(await Get("/api/munitions/start/" + kind))["munition"]!;
+            var look = await Send(HttpMethod.Post, "/api/munitions/look", new JObject { ["munition"] = m });
+            Assert.True(((JArray)look["triangles"]!).Count > 90, kind);
+            Assert.True((double)look["numbers"]!["mass_kg"]! > 5 && (double)look["numbers"]!["range_km"]! > 0.5, kind);
+        }
+        await Send(HttpMethod.Post, "/api/munitions/look", new JObject(), HttpStatusCode.BadRequest);
+        foreach (var engine in new object[] { new { type = "jet", diameter_m = 1.0, thrust_kn = 70 }, new { type = "prop", power_kw = 900, prop_diameter_m = 3.1 } })
+        {
+            var parts = (JArray)(await Send(HttpMethod.Post, "/api/engines/look", new { engine }))["parts"]!;
+            Assert.NotEmpty(parts);
+            Assert.All(parts, p => Assert.True(((JArray)p["triangles"]!).Count > 30));
+        }
+        await Send(HttpMethod.Post, "/api/engines/look", new JObject(), HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
     public async Task HostRulesAreWrittenToTheModConfig()
     {
         var none = await Get("/api/host-rules");
@@ -940,9 +1010,12 @@ public class ApiSmokeTests : IAsyncLifetime
         var r = await Get("/api/host-rules");
         Assert.True((bool)r["available"]!);
         Assert.True((bool)r["allow"]!);
+        Assert.False((bool)r["ai_flies"]!);
         Assert.Equal(0, (double)r["max_thrust_to_weight"]!);
 
-        r = await Send(HttpMethod.Put, "/api/host-rules", new { allow = false, max_thrust_to_weight = 1.25, max_hardpoints = 4 });
+        r = await Send(HttpMethod.Put, "/api/host-rules", new { allow = false, max_thrust_to_weight = 1.25, max_hardpoints = 4, ai_flies = true });
+        Assert.True((bool)r["ai_flies"]!);
+        Assert.Equal("true", ModConfig.Read(config, "Multiplayer", "AiFliesOpenPlanePlanes"));
         Assert.False((bool)r["allow"]!);
         Assert.Equal(1.25, (double)r["max_thrust_to_weight"]!);
         Assert.Equal(4, (int)r["max_hardpoints"]!);

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using HarmonyLib;
 using OpenPlane.Core.Design;
 using OpenPlane.Core.Physics;
 using UnityEngine;
@@ -18,7 +19,11 @@ namespace OpenPlane.Mod
     internal static partial class PlaneBuilder
     {
         /// <summary>Bumped when what an own airframe is changes, so players on different builds don't share a lobby.</summary>
-        internal const int OwnAirframeVersion = 11;
+        internal const int OwnAirframeVersion = 13;
+
+        /// <summary>What a part's joint asks for to be a fixed one, as stiff as the solver goes: from 20 on the game makes a sprung
+        /// hinge of it instead (its flexing wings), which twists and lets go.</summary>
+        internal const int FixedJointSteps = 19;
 
         /// <summary>Longest wing piece (m along the span): longer panels become segments chained root to tip, as the game's
         /// own wings are (one 13 m, 1.4 t piece on a light body part shook the Heron apart on the ground).</summary>
@@ -67,6 +72,14 @@ namespace OpenPlane.Mod
             public double FuelKg;
             /// <summary>The heaviest stores its weapon stations may carry (kg): its joint holds them too.</summary>
             public double StoresKg;
+            /// <summary>A swing wing's inner piece: it turns on <see cref="SwingAnchor"/>, which sits on <see cref="SwingHolder"/>.</summary>
+            public bool SwingRoot;
+            /// <summary>A folding wing's outer part: its first piece, on a hinge of the same kind.</summary>
+            public bool FoldRoot;
+            public Transform? SwingAnchor;
+            public AeroPart? SwingHolder;
+            /// <summary>What its joint must hold (N and Nm).</summary>
+            public double JointForce, JointTorque;
             public OwnPart? Parent;
             public readonly Dictionary<string, double> Gains = new Dictionary<string, double>();
             public double Travel, Servo;
@@ -79,6 +92,7 @@ namespace OpenPlane.Mod
             public int Group = -1;
             public bool Main;
             public double AspectRatio, LiftSlope, Efficiency = 1, ThicknessRatio = 0.1;
+            public WingSection? Section;
             public AeroPart? Part;
             public Transform? Lift, Hinge, Hinge2, Downwash;
         }
@@ -113,6 +127,15 @@ namespace OpenPlane.Mod
         {
             var plan = new OwnPlan();
             bool Supported(string axis) => axis == "pitch" || axis == "roll" || axis == "yaw" || axis == "flaps";
+            // The two lengths of a cut wing (folding, or tilting outside): the mean chord of the wing in one piece.
+            var wholeChord = new Dictionary<int, float>();
+            foreach (var (inner, outer, one) in WingFold.Cuts(design.Wings))
+            {
+                Vector3 rl = V3(one.RootLeading), rt = V3(one.RootTrailing), tl = V3(one.TipLeading), tt = V3(one.TipTrailing);
+                double all = QuadAreaCentroid(new[] { rl, rt, tt, tl }).area
+                    + one.Surfaces.Sum(s => QuadAreaCentroid(new[] { V3(s.RootLeading), V3(s.RootTrailing), V3(s.TipTrailing), V3(s.TipLeading) }).area);
+                wholeChord[inner] = wholeChord[outer] = (float)(all / Mathf.Max(0.05f, Vector3.Distance((rl + rt) / 2, (tl + tt) / 2)));
+            }
             for (int wi = 0; wi < design.Wings.Count; wi++)
             {
                 var w = design.Wings[wi];
@@ -189,6 +212,7 @@ namespace OpenPlane.Mod
                 foreach (var p in pieces)
                 {
                     p.ThicknessRatio = w.ThicknessRatio > 0 ? w.ThicknessRatio : 0.1;
+                    if (!vertical) p.Section = w.Section;
                     if (wa == null) continue;
                     p.Group = wa.Group; p.Main = wa.Main; p.AspectRatio = wa.AspectRatio; p.LiftSlope = wa.LiftSlope; p.Efficiency = wa.Efficiency;
                 }
@@ -215,8 +239,9 @@ namespace OpenPlane.Mod
                 foreach (var p in pieces)
                 {
                     // Every piece lifts a quarter of its whole wing's mean chord ahead of its own centre, so together they lift at
-                    // the wing's quarter chord, as the app's flight model has it (FlightModel: centroid + a quarter chord).
-                    p.LiftPoint = p.Centroid + new Vector3(0, 0, 0.25f * meanChord);
+                    // the wing's quarter chord, as the app's flight model has it (FlightModel: centroid + a quarter chord). The two
+                    // lengths of a cut wing use the mean chord of the wing in one piece.
+                    p.LiftPoint = p.Centroid + new Vector3(0, 0, 0.25f * (wholeChord.TryGetValue(wi, out float all) ? all : meanChord));
                     p.Thickness = p.Surface >= 0 ? Mathf.Max(0.03f, thick * 0.5f) : thick;
                     p.LiftArea = p.Area;
                 }
@@ -276,6 +301,9 @@ namespace OpenPlane.Mod
                     break;
                 }
             }
+
+            FindSwingRoots(plan, design);
+            FindFoldRoots(plan, design);
 
             // Weight: the app's estimate for the wings (kg per m2 of each kind), where each piece is.
             double hArea = plan.Parts.Where(p => !p.Vertical).Sum(p => p.Area), vArea = plan.Parts.Where(p => p.Vertical).Sum(p => p.Area);
@@ -340,7 +368,8 @@ namespace OpenPlane.Mod
                     if (c == null || c.GetComponentInParent<UnitPart>(true) != p) continue;
                     if (c is LandingGear || c is Turbojet || c is TurbineEngine || c is Turbofan || c is JetNozzle || c is ConstantSpeedProp || c is PropFan
                         || c is Pilot || c is Cockpit || c is WeaponManager || c is TargetDetector || c is Canopy || c is ControlsFilter || c is Autopilot
-                        || c is Weapon || c is RadarJammer || c is LaserDesignator || c is TargetCam || c is FuelTank)
+                        || c is Weapon || c is RadarJammer || c is LaserDesignator || c is TargetCam || c is FuelTank
+                        || c is FlareEjector || c is PowerSupply || c is NavLights || c is VaporEffect || c is Airbrake)
                         return true;
                     if (c is Transform t && stations.Contains(t)) return true;
                 }
@@ -475,7 +504,8 @@ namespace OpenPlane.Mod
                     double area = g.Sum(p => p.Area);
                     double t = g.Sum(p => p.ThicknessRatio * p.Area) / Math.Max(1e-6, area);
                     var first = g.First();
-                    var foil = OwnAirfoil($"OpenPlane {design.Name} wing {g.Key}", first.LiftSlope, Math.Max(0.5, first.AspectRatio), t);
+                    var foil = OwnAirfoil($"OpenPlane {design.Name} wing {g.Key}", first.LiftSlope, Math.Max(0.5, first.AspectRatio), t,
+                        g.Sum(p => (p.Section?.ZeroLiftAngle() ?? 0) * p.Area) / Math.Max(1e-6, area), g.Sum(p => (p.Section?.MoreLift() ?? 0) * p.Area) / Math.Max(1e-6, area));
                     airfoilOf[g.Key] = list.Count;
                     airfoilCurve[g.Key] = foil.liftCoef;
                     list.Add(foil);
@@ -532,7 +562,23 @@ namespace OpenPlane.Mod
                     ap.airfoil = airfoilOf.TryGetValue(op.Group, out var foilIndex) ? foilIndex : wingTemplate.airfoil;
                     ap.buoyancy = wingTemplate.buoyancy;
                     ap.airflowChanneling = 0;
-                    ap.joints = new[] { new PartJoint { connectedPart = parentPart, solverIterations = 20, breakSound = jointSound } };
+                    ap.joints = new[] { new PartJoint { connectedPart = parentPart, solverIterations = FixedJointSteps, breakSound = jointSound } };
+                    if (op.SwingRoot)
+                    {
+                        // A swing wing hangs on its hinge alone (FitSwingWings).
+                        var pivot = V3(design.Wings[op.Wing].Swing!.Pivot);
+                        ap.joints = new PartJoint[0];
+                        op.SwingHolder = parentPart;
+                        op.SwingAnchor = SwingMount(parentPart, root, W(new Vector3(pivot.x, op.Origin.y, pivot.z)), pivot.x >= 0);
+                    }
+
+                    if (op.FoldRoot)
+                    {
+                        // So does a folding wing's outer part (FitFoldingWings).
+                        ap.joints = new PartJoint[0];
+                        op.SwingHolder = parentPart;
+                        op.SwingAnchor = FoldMount(parentPart, root, design.Wings[op.Wing], W);
+                    }
 
                     // Its lift frame: the part itself, or the hinge a control turns (two nested hinges for a flap that also
                     // takes the controls, a flaperon: each control surface turns its own). A tail in the main wing's downwash
@@ -614,6 +660,8 @@ namespace OpenPlane.Mod
                         force += l;
                         torque += l * Math.Max(0.3, (W(q.LiftPoint) - origin).magnitude);
                     }
+                    op.JointForce = force; op.JointTorque = torque;
+                    if (op.SwingRoot || op.FoldRoot) continue;
                     var j = op.Part.joints[0];
                     // The game multiplies both by 10 when it makes the joint (AeroPart.CreateJoints).
                     j.breakForce = (float)(force / 10);
@@ -666,14 +714,19 @@ namespace OpenPlane.Mod
                 return foils != null && a.airfoil >= 0 && a.airfoil < foils.Length && foils[a.airfoil]?.dragCoef != null
                     ? Mathf.Max(0, foils[a.airfoil].dragCoef.Evaluate(0)) : 0f;
             }
-            float dragBefore = donorParts.Sum(p => Mathf.Max(0, p.dragArea) + Mathf.Max(0, p.wingArea) * Cd0(p));
+            // The game counts a square metre of drag area as half a square metre of wing times its drag coefficient.
+            float Body(AeroPart p) => 0.5f * Mathf.Max(0, p.dragArea);
+            float dragBefore = donorParts.Sum(p => Body(p) + Mathf.Max(0, p.wingArea) * Cd0(p));
             float stockLift = 0;
             foreach (var p in donorParts) { stockLift += Mathf.Max(0, p.wingArea); p.wingArea = 0; }
-            float ownDrag = built.Where(b => b.Part != null).Sum(b => Mathf.Max(0, b.Part!.wingArea) * Cd0(b.Part!) + Mathf.Max(0, b.Part!.dragArea));
-            float bodyDrag = donorParts.Sum(p => Mathf.Max(0, p.dragArea));
+            float ownDrag = built.Where(b => b.Part != null).Sum(b => Mathf.Max(0, b.Part!.wingArea) * Cd0(b.Part!) + Body(b.Part!));
+            float bodyDrag = donorParts.Sum(Body);
             if (bodyDrag > 0.01f && dragBefore > ownDrag + bodyDrag)
             {
                 float f = Mathf.Min(6f, (dragBefore - ownDrag) / bodyDrag);
+                // A leg that comes down sets its part's drag to a figure of its own: it keeps adding what it added.
+                foreach (var g in prefab.GetComponentsInChildren<LandingGear>(true))
+                    if (g.attachedPart is AeroPart on && donorParts.Contains(on)) PlaneSystems.Set(g, "extendedDrag", (float)PlaneSystems.Get(g, "extendedDrag")! + on.dragArea * (f - 1f));
                 foreach (var p in donorParts) p.dragArea *= f;
                 notes.Add($"own airframe drag: body drag x{f:0.00} to keep the plane's {dragBefore:0.00} m2 (own wings {ownDrag:0.00} m2)");
             }
@@ -754,6 +807,11 @@ namespace OpenPlane.Mod
                     mr.sharedMaterials = g.Keys.Select(key => _drawn.Materials.For(design, key, _drawn.StockLivery, false)).ToArray();
                     go.transform.SetParent(b.Part!.transform, true);
                     if (_drawn.Skin != null && mr.sharedMaterials.All(m => m == _drawn.Skin)) b.Part.damageMaterial.renderers.Add(mr);
+                    if (_drawn.Paint != null)
+                    {
+                        var painted = PaintOn(DesignVisuals.WingPiecePaint(design.Wings[b.Wing], b.Wing, b.Quads), Vector3.zero);
+                        foreach (var layer in PaintLayers(b.Name, painted, _drawn.Visual, _drawn.Paint, _drawn.PaintLines, true)) layer.transform.SetParent(b.Part.transform, true);
+                    }
                     drawnPieces++;
                 }
                 if (drawnPieces > 0) foreach (var r in _drawn.Wings) if (r != null) r.enabled = false;
@@ -773,42 +831,12 @@ namespace OpenPlane.Mod
                 if (decalsOn > 0) notes.Add($"own airframe: {decalsOn} decals ride on their wing pieces");
             }
 
+            RideOnWings(prefab, built, offset, notes);
+
             // The design's body gets hit boxes of its own: slices along its length, each on the nearest stock body part (hits near
             // the cockpit damage the cockpit's part, near the engines the engines'). Stock body hit boxes that stick out of the
             // design's shape go.
-            int slices = 0, bodyOff = 0;
-            if (_drawn?.Body != null && _drawn.Body.isReadable)
-            {
-                var verts = _drawn.Body.vertices.Select(v => R(v)).ToArray();
-                if (verts.Length >= 8)
-                {
-                    float zMin = verts.Min(v => v.z), zMax = verts.Max(v => v.z);
-                    int n = Mathf.Clamp(Mathf.CeilToInt((zMax - zMin) / 2.5f), 1, 10);
-                    for (int i = 0; i < n; i++)
-                    {
-                        float z0 = zMin + (zMax - zMin) * i / n, z1 = zMin + (zMax - zMin) * (i + 1) / n;
-                        var slice = verts.Where(v => v.z >= z0 - 0.05f && v.z <= z1 + 0.05f).ToList();
-                        if (slice.Count < 6) continue;
-                        var hull = SliceHull(slice, z0, z1);
-                        var centre = hull.Aggregate(Vector3.zero, (a, v) => a + v) / hull.Count;
-                        var holder = bodyParts.OrderBy(p => (PartCentre(root, p) - centre).sqrMagnitude).FirstOrDefault();
-                        if (holder == null) continue;
-                        var mesh = new Mesh { name = "OpenPlane body hit box" };
-                        var local = hull.Select(v => holder.transform.InverseTransformPoint(root.TransformPoint(v))).ToArray();
-                        mesh.vertices = local;
-                        var tris = new List<int>();
-                        for (int t = 1; t + 1 < local.Length; t++) { tris.Add(0); tris.Add(t); tris.Add(t + 1); }
-                        mesh.triangles = tris.ToArray();
-                        mesh.RecalculateBounds();
-                        try { Physics.BakeMesh(mesh.GetInstanceID(), true); } catch { }
-                        var mc = holder.gameObject.AddComponent<MeshCollider>();
-                        mc.sharedMesh = mesh;
-                        mc.convex = true;
-                        slices++;
-                    }
-                }
-
-            }
+            int slices = BodyHitBoxes(root, offset, bodyParts);
 
             var rt = prefab.GetComponent<OwnAirframeRuntime>() ?? prefab.AddComponent<OwnAirframeRuntime>();
             rt.BodyParts = touched.ToArray();
@@ -847,15 +875,18 @@ namespace OpenPlane.Mod
             try { NormalizeControlPower(def, prefab, built, R, airfoilCurve, notes); }
             catch (Exception e) { notes.Add("control tuning FAILED: " + e.Message); Plugin.Log.LogWarning($"PlaneBuilder control tuning: {e}"); }
 
+            FitSwingWings(def, prefab, aircraft, design, flight, built, W, jointSound, notes);
+            FitFoldingWings(prefab, design, built, W, jointSound, notes);
+
             notes.Add($"own fuel: {stockFuel:0} kg in {tanks} tanks of its own (the {stockTanks.Count} stock tanks emptied)");
             notes.Add($"own airframe structure: {dead.Count} stock lifting parts dead, {deadColliders} stock hit boxes off, {bodyParts.Count} body parts x{k:0.00}, " +
-                      $"{drawnPieces} wing pieces drawn on their parts, {slices} body hit boxes, {bodyOff} stock body hit boxes outside the design off");
+                      $"{drawnPieces} wing pieces drawn on their parts, {slices} body hit boxes");
             notes.Add($"own airframe: {airfoilOf.Count} own airfoils, {tails.Count} tail pieces in downwash (main aspect ratio {rt.MainAspectRatio:0.0}, arm {rt.TailArm:0.0} m); {built.Count} parts ({built.Sum(b => b.Area):0.0} m2, {own:0} kg; stock lift {stockLift:0.0} m2 switched off, stock parts x{k:0.00}), " +
                       $"{linked} drawn surfaces on their hinges ({splitDrawn} split), templates {wingTemplate.name}/{surfaceTemplate.name} (airfoil {wingTemplate.airfoil}), " +
                       $"stock axes pitch {Fmt(axes["pitch"])} roll {Fmt(axes["roll"])} yaw {Fmt(axes["yaw"])}; controls [{string.Join("; ", controlLog.Where(s => s.Length > 0))}]");
             foreach (var b in built)
                 Plugin.Log.LogInfo($"  {design.Name} part {b.Name}: {b.Area:0.00} m2, {b.Mass:0} kg, wing {b.Group}{(b.Main ? " main" : "")} AR {b.AspectRatio:0.0} slope {b.LiftSlope:0.00}/rad{(b.Downwash != null ? " in downwash" : "")}, lifts with {b.LiftArea:0.00} m2 at {Fmt(R(b.LiftPoint))}, pivot {Fmt(R(b.Origin))}, " +
-                                   $"joint {b.Part!.joints[0].breakForce * 10 / 1000:0} kN / {b.Part.joints[0].breakTorque * 10 / 1000:0} kNm to {b.Part.joints[0].connectedPart.name}");
+                                   $"joint {b.JointForce / 1000:0} kN / {b.JointTorque / 1000:0} kNm to {(b.SwingRoot || b.FoldRoot ? b.SwingHolder!.name + (b.FoldRoot ? " (fold)" : " (swing)") : b.Part!.joints[0].connectedPart.name)}");
             Change($"It flies on its own wings, tail and control surfaces (OpenPlane 0.2 preview): {built.Count} parts, each with its own lift, weight, hit box and joint; the {_donorName} only lends its body and systems.");
         }
 
@@ -907,20 +938,26 @@ namespace OpenPlane.Mod
         /// the game's angle is negative when the wing lifts, and lift has the coefficient's sign). Attached flow: lift slope from
         /// the whole wing's aspect ratio (Helmbold), easing into a stall at a lift coefficient set by thickness (thin wings stall
         /// earlier); past the stall it falls to about three quarters and then follows a flat plate. Drag: skin and form drag from
-        /// thickness plus induced drag CL^2 / (pi e AR); a flat plate's drag once stalled.
+        /// thickness plus induced drag CL^2 / (pi e AR); a flat plate's drag once stalled. A cambered wing lifts nothing at
+        /// <paramref name="zeroLift"/> (radians, below zero) and lifts more before it stalls, upside down less.
         /// </summary>
-        private static Airfoil OwnAirfoil(string name, double liftSlope, double aspectRatio, double thickness)
+        private static Airfoil OwnAirfoil(string name, double liftSlope, double aspectRatio, double thickness, double zeroLift = 0, double moreLift = 0)
         {
             double a0 = Math.Max(1.5, Math.Min(2 * Math.PI, liftSlope));
             double clMax = Math.Max(0.85, Math.Min(1.5, 0.75 + 4.5 * thickness));
             // Short, broad wings (aspect ratio under 4: deltas, strakes) stall later and higher, on their vortex lift.
             clMax = Math.Min(1.6, clMax * (1 + 0.15 * Math.Max(0, 4 - aspectRatio)));
-            double stall = clMax / a0;
+            double clUp = Math.Max(0.5, clMax + moreLift), clDown = Math.Max(0.4, clMax - Math.Max(0, moreLift) * 0.5 + Math.Min(0, moreLift));
+            if (zeroLift > 0) (clUp, clDown) = (clDown, clUp);
             double cd0 = 0.006 + 0.04 * Math.Max(0, Math.Min(0.3, thickness));
             double k = 1 / (Math.PI * 0.8 * aspectRatio);
             double Flat(double x) => 1.05 * Math.Sin(2 * x);
+            // Its own angle: from where it stops lifting (the game's angle is negative when the wing lifts).
+            double From(double x) => Math.Abs(x) > Math.PI / 2 ? x : x + zeroLift * Math.Cos(x);
             double Cl(double x)
             {
+                x = From(x);
+                double clMax = x < 0 ? clUp : clDown, stall = clMax / a0;
                 double ax = Math.Abs(x), s = Math.Sign(x), v;
                 double knee = 0.8 * stall;
                 if (ax <= knee) v = a0 * ax;
@@ -941,8 +978,9 @@ namespace OpenPlane.Mod
             }
             double Cd(double x)
             {
-                double ax = Math.Abs(x);
-                double attached = cd0 + k * Math.Pow(Cl(Math.Min(ax, stall)), 2);
+                double own = From(x), ax = Math.Abs(own), clMax = own < 0 ? clUp : clDown, stall = clMax / a0;
+                double cl = ax <= stall ? Cl(x) : clMax;
+                double attached = cd0 + k * cl * cl;
                 double plate = cd0 + 1.25 * Math.Pow(Math.Sin(ax), 2);
                 return ax <= stall ? attached : Math.Max(attached + (ax - stall) * 0.5, plate);
             }
@@ -1071,6 +1109,70 @@ namespace OpenPlane.Mod
             }
             notes.Add($"control tuning (stock/design control power over inertia): pitch x{ratio["pitch"]:0.00}, roll x{ratio["roll"]:0.00}, yaw x{ratio["yaw"]:0.00}" +
                       $"{(fbw == null ? " (no fly-by-wire)" : "")}{(ffc == null ? " (no autopilot)" : "")}");
+        }
+
+        /// <summary>Hit boxes in the shape of the design's body: slices along its length, each on the nearest of the given parts. Returns how many.</summary>
+        private static int BodyHitBoxes(Transform root, Vector3 offset, List<AeroPart> holders)
+        {
+            if (_drawn?.Body == null || !_drawn.Body.isReadable || holders.Count == 0) return 0;
+            var verts = _drawn.Body.vertices.Select(v => v + offset).ToArray();
+            if (verts.Length < 8) return 0;
+            float zMin = verts.Min(v => v.z), zMax = verts.Max(v => v.z);
+            int n = Mathf.Clamp(Mathf.CeilToInt((zMax - zMin) / 2.5f), 1, 10), slices = 0;
+            var centres = holders.Select(p => PartCentre(root, p)).ToList();
+            for (int i = 0; i < n; i++)
+            {
+                float z0 = zMin + (zMax - zMin) * i / n, z1 = zMin + (zMax - zMin) * (i + 1) / n;
+                var slice = verts.Where(v => v.z >= z0 - 0.05f && v.z <= z1 + 0.05f).ToList();
+                if (slice.Count < 6) continue;
+                var hull = SliceHull(slice, z0, z1);
+                var centre = hull.Aggregate(Vector3.zero, (a, v) => a + v) / hull.Count;
+                var holder = holders[Enumerable.Range(0, holders.Count).OrderBy(k => (centres[k] - centre).sqrMagnitude).First()];
+                var mesh = new Mesh { name = "OpenPlane body hit box" };
+                var local = hull.Select(v => holder.transform.InverseTransformPoint(root.TransformPoint(v))).ToArray();
+                mesh.vertices = local;
+                var tris = new List<int>();
+                for (int t = 1; t + 1 < local.Length; t++) { tris.Add(0); tris.Add(t); tris.Add(t + 1); }
+                mesh.triangles = tris.ToArray();
+                mesh.RecalculateBounds();
+                try { Physics.BakeMesh(mesh.GetInstanceID(), true); } catch { }
+                var mc = holder.gameObject.AddComponent<MeshCollider>();
+                mc.sharedMesh = mesh;
+                mc.convex = true;
+                slices++;
+            }
+            return slices;
+        }
+
+        /// <summary>
+        /// A helicopter's hit boxes in its own shape. The stock helicopter's stayed at their size and place: a 0.8 t helicopter on the 7.5 t
+        /// SAH-46 stood with an unseen belly on the ground, and its AI pilot, who bails out at any damage before take-off, left it there. The
+        /// parts keep their weight, centre and inertia (<see cref="OwnAirframeRuntime"/>); wheels, rotors, crew and canopies keep their boxes.
+        /// </summary>
+        private static void HelicopterHitBoxes(GameObject prefab, Vector3 offset, List<string> notes)
+        {
+            var root = prefab.transform;
+            var parts = prefab.GetComponentsInChildren<AeroPart>(true).ToList();
+            var holders = parts.Where(p => p.GetComponentInParent<RotorShaft>(true) == null && p.GetComponent<LandingGear>() == null).ToList();
+            if (_drawn?.Body == null || !_drawn.Body.isReadable || holders.Count == 0) { notes.Add("hit boxes: the stock ones kept (no body drawn)"); return; }
+            var com = parts.Select(p => p.transform.InverseTransformPoint(PartCentreWorld(p))).ToArray();
+            var box = parts.Select(LocalBox).ToArray();
+            for (int i = 0; i < parts.Count; i++) MarkCentre(parts[i], parts[i].transform.TransformPoint(com[i]));
+            var turning = new HashSet<Transform>(prefab.GetComponentsInChildren<RotorShaft>(true).Where(s => s.hubRotator != null).Select(s => s.hubRotator));
+            float before = float.MaxValue;
+            var off = new List<Collider>();
+            foreach (var p in parts)
+                foreach (var c in p.GetComponentsInChildren<Collider>(true))
+                    if (c != null && c.enabled && !c.isTrigger && c.GetComponentInParent<UnitPart>(true) == p && c.GetComponentInParent<LandingGear>(true) == null
+                        && c.GetComponentInParent<Pilot>(true) == null && c.GetComponentInParent<Canopy>(true) == null && !turning.Any(t => c.transform.IsChildOf(t)))
+                        off.Add(c);
+            foreach (var p in parts) { var b = p.transform.TransformVector(LocalBox(p)) * 0.5f; before = Mathf.Min(before, PartCentre(root, p).y - Mathf.Abs(root.InverseTransformVector(b).y)); }
+            int slices = BodyHitBoxes(root, offset, holders);
+            if (slices == 0) { notes.Add("hit boxes: the stock ones kept (none could be made)"); return; }
+            foreach (var c in off) c.enabled = false;
+            var rt = prefab.GetComponent<OwnAirframeRuntime>() ?? prefab.AddComponent<OwnAirframeRuntime>();
+            rt.BodyParts = parts.ToArray(); rt.BodyCom = com; rt.BodyBox = box;
+            notes.Add($"hit boxes: {slices} in its own shape down to y {_drawn.Body.bounds.min.y + offset.y:0.00}, {off.Count} stock ones off (down to about {before:0.00})");
         }
 
         /// <summary>
@@ -1203,6 +1305,53 @@ namespace OpenPlane.Mod
             return true;
         }
 
+        /// <summary>
+        /// Lamps, the game's navigation lights and the wingtip vapour hang on the wing piece they sit on: they fold, sweep, bend
+        /// and break off with it. (They hung on the body, or on a stock wing that is gone, and stayed in the air when a wing folded.)
+        /// </summary>
+        private static void RideOnWings(GameObject prefab, List<OwnPart> built, Vector3 offset, List<string> notes)
+        {
+            const float reach = 0.6f;
+            var root = prefab.transform;
+            var things = prefab.GetComponentsInChildren<Transform>(true)
+                .Where(t => t.name.StartsWith("OpenPlane light ", StringComparison.Ordinal) || t.name == "OpenPlane tip vapour").ToList();
+            foreach (var nav in prefab.GetComponentsInChildren<NavLights>(true))
+                if (PlaneSystems.Get(nav, "navLights") is Array lights)
+                    things.AddRange(lights.Cast<object>().Where(l => l != null).SelectMany(l => PlaneSystems.Get(l, "objects") as GameObject[] ?? new GameObject[0])
+                                          .Where(o => o != null && o.GetComponentInParent<LandingGear>(true) == null && o.GetComponent<UnitPart>() == null && o != prefab).Select(o => o.transform));
+            int on = 0;
+            foreach (var t in things.Distinct())
+            {
+                if (t.GetComponentInChildren<UnitPart>(true) != null) continue;
+                var at = root.InverseTransformPoint(t.position) - offset;   // design space
+                OwnPart? best = null; float near = reach;
+                foreach (var b in built)
+                {
+                    if (b.Moving || b.Part == null || (Mathf.Abs(at.x) < 0.3f && !b.Vertical)) continue;   // a lamp on the back or belly stays on the body
+                    float d = b.Quads.Min(q => QuadDistance(q, b.Up, at));
+                    if (d < near) { near = d; best = b; }
+                }
+                if (best == null) continue;
+                t.SetParent(best.Part!.transform, true);
+                on++;
+            }
+            if (on > 0) notes.Add($"own airframe: {on} of {things.Distinct().Count()} lights and vapour points ride on their wing pieces");
+        }
+
+        /// <summary>How far a point is from a flat quad (m).</summary>
+        private static float QuadDistance(Vector3[] q, Vector3 up, Vector3 p)
+        {
+            var n = up.sqrMagnitude > 1e-6f ? up.normalized : Vector3.up;
+            if (OnQuad(q, up, p, 1000f)) return Mathf.Abs(Vector3.Dot(p - q[0], n));
+            float d = float.MaxValue;
+            for (int i = 0; i < 4; i++)
+            {
+                var a = q[i]; var e = q[(i + 1) % 4] - a;
+                d = Mathf.Min(d, (p - a - e * Mathf.Clamp01(Vector3.Dot(p - a, e) / Mathf.Max(1e-6f, e.sqrMagnitude))).magnitude);
+            }
+            return d;
+        }
+
         /// <summary>Is a point on a flat quad: within <paramref name="reach"/> of its plane and inside its outline?</summary>
         private static bool OnQuad(Vector3[] q, Vector3 up, Vector3 p, float reach)
         {
@@ -1282,6 +1431,13 @@ namespace OpenPlane.Mod
     /// </summary>
     internal sealed class OwnAirframeRuntime : MonoBehaviour
     {
+        /// <summary>Half the size of a stock body part (its own hit boxes are off, so the game can't measure it).</summary>
+        internal Vector3 HalfSize(UnitPart part)
+        {
+            int i = System.Array.IndexOf(BodyParts, part as AeroPart);
+            return i >= 0 && i < BodyBox.Length ? Vector3.Max(BodyBox[i] / 2, Vector3.one * 0.3f) : Vector3.one * 0.3f;
+        }
+
         public AeroPart[] Parts = new AeroPart[0];
         public Vector3[] LocalCom = new Vector3[0];
         /// <summary>The stock body parts and their centres of mass before the design's body hit boxes went on them.</summary>
@@ -1432,6 +1588,26 @@ namespace OpenPlane.Mod
                 _nextCheck = Time.time + (Time.time - _born < 3f ? 0f : 1f);
                 Ignore(newRb);
             }
+        }
+    }
+
+    /// <summary>
+    /// The game measures each part by its first hit box and gets nothing from one that is switched off, as the stock body's are on
+    /// a plane with its own airframe. With no height, its air and water forces come out as "not a number" and are dropped: the
+    /// body had no drag at all (the Lanner ran to 535 m/s where the stock plane does 380).
+    /// </summary>
+    [HarmonyPatch(typeof(UnitPart), "Awake")]
+    internal static class PartSizePatch
+    {
+        private static void Postfix(UnitPart __instance)
+        {
+            try
+            {
+                if (__instance.collisionExtents.y > 0.01f) return;
+                var own = __instance.GetComponentInParent<OwnAirframeRuntime>(true);
+                if (own != null) __instance.collisionExtents = own.HalfSize(__instance);
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("part size skipped: " + e.Message); }
         }
     }
 }

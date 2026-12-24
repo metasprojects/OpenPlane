@@ -16,12 +16,18 @@ namespace OpenPlane.Mod
         /// of the weight at half travel, dampers at 45 % of critical, and the design's steering and brakes. Stock legs left over
         /// (a nose leg under a tail-dragger) stop touching the ground and are hidden; the plane spawns on its own wheels.
         /// </summary>
-        private static void FitOwnGear(AircraftDefinition def, GameObject prefab, AircraftDesign design, FlightReport flight,
+        private static void FitOwnGear(AircraftDefinition def, GameObject prefab, AircraftDesign design, List<MeshData> meshes, FlightReport flight,
                                        Func<double[], Vector3> toRoot, Vector3 cg, Vector3 stockCg, List<string> notes)
         {
             var root = prefab.transform;
             var legs = prefab.GetComponentsInChildren<LandingGear>(true).Where(g => g != null).ToList();
-            var gearDefs = design.Gear.Where(g => g?.Position != null && Finite(toRoot(g.Position))).ToList();
+            // Legs are known by where their wheel meets the ground (the cast point): a leg's own transform can sit anywhere in its
+            // rig (the CI-22's left main leg sits on the centre line, and was taken for a nose leg).
+            Vector3 Foot(LandingGear g) => root.InverseTransformPoint((g.castPoint != null ? g.castPoint : g.bumpStop != null ? g.bumpStop.transform : g.transform).position);
+            // Skids stand on three of the stock legs, unseen.
+            bool skids = design.Gear.Any(g => g != null && g.Skid);
+            var gearDefs = GearMatch.Stands(design.Gear, legs.Any(g => Mathf.Abs(Foot(g).x) < (float)GearMatch.Centre && Foot(g).z < stockCg.z))
+                                    .Where(g => g?.Position != null && Finite(toRoot(g.Position))).ToList();
             if (legs.Count == 0 || gearDefs.Count == 0) { notes.Add("own gear: no stock legs or no design wheels; the stock gear kept"); return; }
 
             var contact = gearDefs.Select(g =>
@@ -44,55 +50,36 @@ namespace OpenPlane.Mod
                 float limit = Mathf.Min(cg.z, real.z) - tipBack;
                 if (contact[k].z > limit) { contact[k] = new Vector3(contact[k].x, contact[k].y, limit); movedBack++; }
             }
-            var loads = StaticLoads(contact, real, weight);
 
             // Which stock leg goes to which wheel: legs on the centre line take centre wheels, side legs wheels on their side;
             // nearest first, keeping fore and aft of the centre of gravity where it can.
             bool converted = string.Equals(design.Origin?.Source, "flyout", StringComparison.OrdinalIgnoreCase);
-            var taken = new bool[contact.Count];
-            var matched = new List<(LandingGear leg, int wheel)>();
+            var feet = legs.Select(Foot).ToList();
+            var picks = GearMatch.Match(feet.Select(f => ((double)f.x, (double)f.z)).ToList(), contact.Select(c => ((double)c.x, (double)c.z)).ToList(), cg.z, keepEnds: false);
+            // Where each of them stands, and what it carries there.
+            var stands = picks.Select(p => new Vector3((float)p.X, contact[p.Wheel].y, contact[p.Wheel].z)).ToList();
+            var loads = StaticLoads(stands, real, weight);
             var armTargets = prefab.GetComponentsInChildren<Transform>(true).Where(t => t.name.IndexOf("armtarget", StringComparison.OrdinalIgnoreCase) >= 0).ToList();
-            // Legs are known by where their wheel meets the ground (the cast point): a leg's own transform can sit anywhere in its
-            // rig (the CI-22's left main leg sits on the centre line, and was taken for a nose leg).
-            Vector3 Foot(LandingGear g) => root.InverseTransformPoint((g.castPoint != null ? g.castPoint : g.bumpStop != null ? g.bumpStop.transform : g.transform).position);
-            foreach (var g in legs.OrderBy(g => Mathf.Abs(Foot(g).x)))
-            {
-                var cur = Foot(g);
-                bool centre = Mathf.Abs(cur.x) < 0.35f;
-                int best = -1; float bestD = float.MaxValue;
-                for (int pass = 0; pass < 2 && best < 0; pass++)
-                    for (int k = 0; k < contact.Count; k++)
-                    {
-                        if (taken[k]) continue;
-                        var w = contact[k];
-                        bool wCentre = Mathf.Abs(w.x) < 0.35f;
-                        if (wCentre != centre || (!centre && Mathf.Sign(w.x) != Mathf.Sign(cur.x))) continue;
-                        if (pass == 0 && Mathf.Sign(w.z - cg.z) != Mathf.Sign(cur.z - cg.z)) continue;
-                        float d = new Vector2(w.x - cur.x, w.z - cur.z).sqrMagnitude;
-                        if (d < bestD) { bestD = d; best = k; }
-                    }
-                if (best < 0) continue;
-                taken[best] = true;
-                matched.Add((g, best));
-            }
 
             // Each stock leg's load as the stock plane stands (its feet, its balance point, this weight): the springs as they are now
             // hold that load with the sag the game was tuned for. Each keeps that sag under the design's load (spring and damper
             // scaled by the load), and its stroke and breaking point. (A stock leg's travel is the whole reach from a cast point high
             // in the leg, 0.9 m on the CI-22: setting the sag to a quarter of that made springs so soft the Wren sat on its nose.)
-            var stockLoads = StaticLoads(legs.Select(Foot).ToList(), stockCg, weight);
+            var stockLoads = StaticLoads(feet, stockCg, weight);
             var log = new List<string>();
-            foreach (var (g, k) in matched)
+            int fixedLegs = 0;
+            for (int n = 0; n < picks.Count; n++)
             {
-                int li = legs.IndexOf(g);
-                var gd = gearDefs[k];
+                int li = picks[n].Leg;
+                var g = legs[li];
+                var gd = gearDefs[picks[n].Wheel];
                 var cast = g.castPoint != null ? g.castPoint : g.bumpStop != null ? g.bumpStop.transform : g.transform;
                 float travel = Mathf.Max(0.05f, g.suspensionTravel);
-                double load = Math.Max(0.02 * weight, loads[k]);
+                double load = Math.Max(0.02 * weight, loads[n]);
                 double stockLoad = Math.Max(0.02 * weight, stockLoads[li]);
                 float sag = g.springRate > 0 ? Mathf.Clamp((float)(stockLoad / g.springRate), 0.04f * travel, 0.6f * travel) : 0.2f * travel;
                 // At rest the cast point is the stroke less the sag above the ground: so the wheel stands on the design's ground line.
-                var target = contact[k] + new Vector3(0, travel - sag, 0);
+                var target = stands[n] + new Vector3(0, travel - sag, 0);
                 var delta = target - root.InverseTransformPoint(cast.position);
                 if (delta.magnitude > 15f) continue;
                 var leg = LegRoot(root, g.transform);
@@ -114,31 +101,76 @@ namespace OpenPlane.Mod
                     foreach (var w in g.wheels) if (w != null) w.localScale *= radius / stockRadius;
                 if (!converted && gearDefs.Any(x => x.Steerable)) g.steering = gd.Steerable;
                 if (!converted && gearDefs.Any(x => x.Brakes)) g.braked = gd.Brakes;
-                log.Add($"{g.name} -> ({contact[k].x:0.0},{contact[k].y:0.00},{contact[k].z:0.0}) {load / 9.81:0} kg (stock {stockLoad / 9.81:0}), sag {sag:0.00} of {travel:0.00} m, spring {g.springRate / 1000:0} kN/m, wheel {radius:0.00} m");
+                if (!converted && !gd.Retractable) { g.gameObject.AddComponent<FixedLeg>(); fixedLegs++; }
+                log.Add($"{g.name} -> ({stands[n].x:0.0},{stands[n].y:0.00},{stands[n].z:0.0}) {load / 9.81:0} kg (stock {stockLoad / 9.81:0}), sag {sag:0.00} of {travel:0.00} m, spring {g.springRate / 1000:0} kN/m, wheel {radius:0.00} m");
             }
 
             // Stock legs no design wheel needs: they no longer reach the ground, and don't show.
             int off = 0;
-            foreach (var g in legs.Where(g => matched.All(m => m.leg != g)))
+            foreach (var g in legs.Where((_, i) => picks.All(p => p.Leg != i)))
             {
                 g.suspensionTravel = 0.001f;
                 if (g.gearCollider != null) g.gearCollider.enabled = false;
                 foreach (var r in LegRoot(root, g.transform).GetComponentsInChildren<Renderer>(true)) r.enabled = false;
                 off++;
             }
-            int missing = taken.Count(t => !t);
+            if (skids)
+                foreach (var p in picks) foreach (var r in LegRoot(root, legs[p.Leg].transform).GetComponentsInChildren<Renderer>(true)) r.enabled = false;
+            else if (design.IsHelicopter())
+                ReachBody(prefab, meshes, picks.Select(p => (LegRoot(root, legs[p.Leg].transform), gearDefs[p.Wheel])), toRoot, notes);
+            int missing = contact.Count - picks.Select(p => p.Wheel).Distinct().Count();
 
             // It spawns standing on its lowest wheel (the others settle onto the ground).
-            float lowest = matched.Count > 0 ? matched.Min(m => contact[m.wheel].y) : contact.Min(c => c.y);
+            float lowest = stands.Count > 0 ? stands.Min(s => s.y) : contact.Min(c => c.y);
             def.spawnOffset = new Vector3(def.spawnOffset.x, -lowest + 0.03f, def.spawnOffset.z);
 
             if (movedBack > 0)
                 Warn($"In the game it balances {cg.z - real.z:0.00} m further back than in the builder (its fuel sits in the {_donorName}'s tanks), so {movedBack} of its main wheels stand further back to keep it off its tail.");
-            notes.Add($"own gear: real centre of gravity z {real.z:0.00} (design {cg.z:0.00}), {movedBack} main wheels moved back; {matched.Count} of {legs.Count} stock legs under the design's {contact.Count} wheels, {off} switched off, {missing} wheels without a leg; " +
+            notes.Add($"own gear: real centre of gravity z {real.z:0.00} (design {cg.z:0.00}), {movedBack} main wheels moved back; {picks.Count} of {legs.Count} stock legs under the design's {contact.Count} wheels, {off} switched off, {missing} wheels without a leg; " +
                       $"spawn height {def.spawnOffset.y:0.00} m; [{string.Join("; ", log)}]");
-            Change($"It stands on its own landing gear: wheels where you placed them, their size, strut travel, steering and brakes ({matched.Count} of the {_donorName}'s legs moved there).");
+            Change(skids ? "It stands on its skids, where you placed them."
+                : $"It stands on its own landing gear: wheels where you placed them, their size, strut travel, steering and brakes ({picks.Count} of the {_donorName}'s legs moved there).");
+            if (fixedLegs > 0 && !skids)
+            {
+                notes.Add($"{fixedLegs} legs stay down in flight");
+                Change($"Its landing gear is fixed: {(fixedLegs == picks.Count ? "the wheels stay down" : fixedLegs + " of its wheels stay down")} in flight, with their drag.");
+            }
             if (missing > 0)
                 Warn($"{missing} of its wheels have no landing-gear leg in the game (the {_donorName} has {legs.Count}); it stands on the others.");
+        }
+
+        /// <summary>A strut from each wheel leg to the body where the stock leg, at its stock length, ends short of it.</summary>
+        private static void ReachBody(GameObject prefab, List<MeshData> meshes, IEnumerable<(Transform leg, GearDef wheel)> legs, Func<double[], Vector3> toRoot, List<string> notes)
+        {
+            var root = prefab.transform;
+            Material? metal = null; var log = new List<string>();
+            foreach (var (leg, wheel) in legs)
+            {
+                if (!(OpenPlane.Core.Skin.Seats.LegTop(wheel, meshes) is double[] top)) continue;
+                var to = toRoot(top);
+                var b = new Bounds(); bool any = false;
+                foreach (var r in leg.GetComponentsInChildren<Renderer>(true))
+                {
+                    var mesh = r is SkinnedMeshRenderer sk ? sk.sharedMesh : r.GetComponent<MeshFilter>()?.sharedMesh;
+                    if (!r.enabled || r.forceRenderingOff || mesh == null) continue;
+                    for (int i = 0; i < 8; i++)
+                    {
+                        var corner = mesh.bounds.center + Vector3.Scale(mesh.bounds.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+                        var q = root.InverseTransformPoint(r.transform.TransformPoint(corner));
+                        if (!any) { b = new Bounds(q, Vector3.zero); any = true; } else b.Encapsulate(q);
+                    }
+                }
+                if (!any || b.SqrDistance(to) < 0.0025f) continue;
+                var from = new Vector3(b.center.x, Mathf.Max(b.center.y, b.max.y - 0.12f), b.center.z);
+                metal ??= new DesignVisuals.MaterialFactory(prefab, null).Solid(new Color(0.55f, 0.56f, 0.57f), 0.4f, 0.4f);
+                var go = new GameObject("OpenPlane leg strut");
+                go.transform.SetPositionAndRotation(root.position, root.rotation);
+                go.AddComponent<MeshFilter>().sharedMesh = HelicopterVisuals.Rods((from, to, Mathf.Clamp((float)wheel.WheelRadius * 0.2f, 0.035f, 0.08f)));
+                go.AddComponent<MeshRenderer>().sharedMaterial = metal;
+                go.transform.SetParent(leg, true);
+                log.Add($"{Vector3.Distance(from, to):0.00} m at z {to.z:0.0}");
+            }
+            if (log.Count > 0) notes.Add("struts from the wheels up to the body: " + string.Join(", ", log));
         }
 
         /// <summary>The plane's centre of gravity as built (root space): every part's weight at its centre, plus fuel at its tanks.</summary>

@@ -30,6 +30,7 @@ namespace OpenPlane.Core.Builder
             new PlaneTemplate("bomber", "Bomber", "A large twin-jet bomber with a long, slightly swept wing and lots of hardpoints.", Bomber),
             new PlaneTemplate("flyingwing", "Flying wing", "Experimental: a tailless flying wing with split rudders at its wingtips, two buried jets and internal bays. Flies on the stock plane's tail; lands poorly.", FlyingWing),
             new PlaneTemplate("strike", "Strike fighter", "A twin-jet multirole strike fighter with an all-moving V-tail, internal bays, wing pylons and a full cockpit. Built on the KR-67 Ifrit.", StrikeFighter),
+            new PlaneTemplate("tiltrotor", "Tilt-rotor", "Takes off straight up like a helicopter, then tilts its propellers forward and flies like a plane. Built on the game's tilt-wing, the VL-49 Tarantula.", TiltRotor),
             new PlaneTemplate("blank", "Blank", "An empty plane. Add a fuselage, wings, an engine and a cockpit yourself.", Blank),
         };
 
@@ -63,11 +64,11 @@ namespace OpenPlane.Core.Builder
         public static PlaneSpec Blank() => new PlaneSpec { Name = "New plane" };
 
         /// <summary>
-        /// A starter cockpit so every template shows what the builder can do: glass and a dark cockpit colour in the
-        /// palette, a glass canopy, a seat and an instrument panel (interior pieces), four working instruments, navigation
-        /// lights on the wingtips and a strobe on the fin. Everything sits relative to the cockpit eye.
+        /// The cockpit every template starts with: a glass canopy with its bows, a full interior (CockpitKits: seat, panel, consoles,
+        /// working instruments, the body opened under the glass), navigation lights on the wingtips and a strobe on the fin.
+        /// Everything sits relative to the cockpit eye.
         /// </summary>
-        private static void AddCockpitKit(PlaneSpec s)
+        private static void AddCockpitKit(PlaneSpec s, string kit)
         {
             if (s.Cockpit == null) return;
             // The kit sits on top of the body: the eye clear of the skin and the panel's top above it, or the cockpit view
@@ -108,16 +109,8 @@ namespace OpenPlane.Core.Builder
                 return sh;
             }
             s.Shapes.Add(Shape("canopy", "Canopy", "capsule", new[] { 0.72, 0.62, 1.7 }, At(0, -0.05, 0.05), "glass", false));
-            s.Shapes.Add(Shape("seat", "Seat", "box", new[] { 0.46, 0.12, 0.46 }, At(0, -0.82, -0.1), "cockpit", true));
-            s.Shapes.Add(Shape("seat-back", "Seat back", "box", new[] { 0.46, 0.72, 0.1 }, At(0, -0.45, -0.36), "cockpit", true));
-            s.Shapes.Add(Shape("panel", "Instrument panel", "box", new[] { 0.62, 0.26, 0.05 }, At(0, -0.3, 0.62), "cockpit", true));
-
-            // Facing the pilot: the face's +y turned to -z.
-            var facing = new[] { -0.7071, 0, 0, 0.7071 };
-            s.Instruments.Add(new InstrumentDef { Id = "airspeed", Name = "Airspeed", Kind = "gauge", Reads = "airspeed", Position = At(-0.17, -0.27, 0.59), Rotation = facing, Size = 0.075, Min = 0, Max = 1000, MinDeg = 30, MaxDeg = 330 });
-            s.Instruments.Add(new InstrumentDef { Id = "horizon", Name = "Artificial horizon", Kind = "attitude", Position = At(0, -0.27, 0.59), Rotation = facing, Size = 0.09 });
-            s.Instruments.Add(new InstrumentDef { Id = "altimeter", Name = "Altimeter", Kind = "gauge", Reads = "altitude", Position = At(0.17, -0.27, 0.59), Rotation = facing, Size = 0.075, Min = 0, Max = 10000, MinDeg = 30, MaxDeg = 330 });
-            s.Instruments.Add(new InstrumentDef { Id = "compass", Name = "Compass", Kind = "compass", Reads = "heading", Position = At(0, -0.38, 0.59), Rotation = facing, Size = 0.06 });
+            if (CanopyFit.Apply(s)) CanopyFit.Hinge(s);
+            CockpitKits.Apply(s, kit);
 
             // Navigation lights on the main wingtips (green on the right; the mirrored copy is red), a strobe on top of the fin.
             var wing = s.Wings.Where(w => !w.Vertical).OrderByDescending(w => w.Span * (w.RootChord + w.TipChord)).FirstOrDefault();
@@ -186,7 +179,7 @@ namespace OpenPlane.Core.Builder
                 Id = "hp1", Name = "Wing station", Position = new[] { 2.3, -0.35, 1.6 }, Mirror = true,
                 Allows = new List<string> { "rockets", "bomb", "missile-ground" },
             });
-            AddCockpitKit(s);
+            AddCockpitKit(s, CockpitKits.AnalogJet);
             RedTail(s, "wing2", "wing3");
             s.Gear = GearPlacer.AutoPlace(s);
             return s;
@@ -197,7 +190,7 @@ namespace OpenPlane.Core.Builder
             var s = new PlaneSpec { Name = "Fighter", Paint = new PaintDef { BaseColor = new[] { 0.55, 0.58, 0.62, 1 }, Smoothness = 0.4 } };
             s.Fuselages.Add(new FuselageSpec
             {
-                Id = "fus1", Name = "Fuselage", Sides = 28,
+                Id = "fus1", Name = "Fuselage", Sides = 28, OpenTail = 1.2,
                 Rings = new List<FuselageRing>
                 {
                     Ring(7.6, -0.05, 0.00, 0.00, 1.0),
@@ -207,7 +200,7 @@ namespace OpenPlane.Core.Builder
                     Ring(0.0, 0.05, 1.55, 1.25, 0.5),
                     Ring(-3.0, 0.05, 1.40, 1.15, 0.6),
                     Ring(-5.4, 0.05, 1.10, 1.00, 0.9),
-                    Ring(-6.6, 0.05, 0.95, 0.95, 1.0),
+                    Ring(-6.6, 0.05, 1.00, 1.00, 1.0),
                 },
             });
             s.Wings.Add(new WingSpec
@@ -232,7 +225,7 @@ namespace OpenPlane.Core.Builder
                 SweepDeg = 45, Vertical = true, Mirror = false, ThicknessRatio = 0.05,
                 Surfaces = new List<SurfaceSpec> { new SurfaceSpec { Type = "rudder", FromPct = 5, ToPct = 95, ChordPct = 30 } },
             });
-            s.Engines.Add(new EngineSpec { Id = "eng1", Name = "Jet engine", Type = EngineSpec.Jet, ThrustKn = 49, AfterburnerKn = 79, DiameterM = 0.89, Position = new[] { 0, 0.05, -5.27 } });   // its nozzle at the tail
+            s.Engines.Add(new EngineSpec { Id = "eng1", Name = "Jet engine", Type = EngineSpec.Jet, ThrustKn = 49, AfterburnerKn = 79, DiameterM = 0.89, Position = new[] { 0, 0.05, -5.42 } });   // its nozzle just out of the open tail
             s.Cockpit = new CockpitDef { Position = new[] { 0, 0.75, 3.9 } };
             s.Guns.Add(new GunSpec { Id = "gun1", Name = "Cannon", CaliberMm = 20, Position = new[] { 0.55, 0.35, 3.2 }, Mirror = false });
             s.Hardpoints.Add(new HardpointSpec
@@ -251,7 +244,7 @@ namespace OpenPlane.Core.Builder
                 Allows = new List<string> { "missile-radar", "missile-ground", "bomb" },
             });
             s.Sensors = new SensorSet { Radar = true, RadarWarning = true, Countermeasures = true };
-            AddCockpitKit(s);
+            AddCockpitKit(s, CockpitKits.Glass);
             RedTail(s, "wing3");
             s.Gear = GearPlacer.AutoPlace(s);
             return s;
@@ -296,13 +289,14 @@ namespace OpenPlane.Core.Builder
                 SweepDeg = 35, Vertical = true, Mirror = false,
                 Surfaces = new List<SurfaceSpec> { new SurfaceSpec { Type = "rudder", FromPct = 0, ToPct = 100, ChordPct = 32 } },
             });
+            s.Handling = new HandlingDef { GLimit = 5 };
             s.Engines.Add(new EngineSpec { Id = "eng1", Name = "Jet engine", Type = EngineSpec.Jet, ThrustKn = 70, AfterburnerKn = 0, DiameterM = 1.3, Position = new[] { 5.2, 0.05, 1.2 }, Mirror = true });
             s.Cockpit = new CockpitDef { Position = new[] { 0, 1.0, 10.4 } };
             s.Hardpoints.Add(new HardpointSpec { Id = "hp1", Name = "Bomb bay front", Position = new[] { 0, -0.8, 3.0 }, Mirror = false, Internal = true, Allows = new List<string> { "bomb", "missile-ground" } });
             s.Hardpoints.Add(new HardpointSpec { Id = "hp2", Name = "Bomb bay rear", Position = new[] { 0, -0.8, -0.2 }, Mirror = false, Internal = true, Allows = new List<string> { "bomb", "missile-ground" } });
             s.Hardpoints.Add(new HardpointSpec { Id = "hp3", Name = "Wing pylon", Position = new[] { 8.2, 0.6, 0.1 }, Mirror = true, Allows = new List<string> { "bomb", "missile-ground", "missile-radar" } });
             s.Sensors = new SensorSet { Radar = true, RadarWarning = true, Countermeasures = true, Jammer = true };
-            AddCockpitKit(s);
+            AddCockpitKit(s, CockpitKits.Glass);
             RedTail(s, "wing3");
             s.Gear = GearPlacer.AutoPlace(s);
             return s;

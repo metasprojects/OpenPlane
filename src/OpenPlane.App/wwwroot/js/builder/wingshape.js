@@ -1,6 +1,7 @@
 // The solid shape of wing panels and their strips, exactly as OpenPlane.Core's Skin/WingShape.cs makes them for the game
 // (the tests compare the two): one wing section of the panel's thickness, cut where the pieces meet.
 import { vec } from './geometry.js';
+import { wingSection, camberLine, camberSlope } from './wingsection.js';
 
 const { add, sub, mul, dot, len, lerp } = vec;
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -11,11 +12,11 @@ const mid = (a, b) => mul(add(a, b), 0.5);
 const NOSE_TOL = 0.012, END_TOL = 0.985;
 
 /** Half the thickness of the section (as a share of its chord) for a thickness ratio of 1. */
-export const halfThickness = x => 5 * (0.2969 * Math.sqrt(x) - 0.1260 * x - 0.3516 * x * x + 0.2843 * x * x * x - 0.1036 * x * x * x * x);
+export const halfThickness = (x, sharp = false) => sharp ? 2 * x * (1 - x) : 5 * (0.2969 * Math.sqrt(x) - 0.1260 * x - 0.3516 * x * x + 0.2843 * x * x * x - 0.1036 * x * x * x * x);
 
 class SkinMesh {
-  constructor() { this.positions = []; this.normals = []; this.uvs = []; this.indices = []; }
-  add(p, n, u, v) { const f = Math.fround; this.positions.push(f(p[0]), f(p[1]), f(p[2])); this.normals.push(f(n[0]), f(n[1]), f(n[2])); this.uvs.push(f(u), f(v)); return this.positions.length / 3 - 1; }
+  constructor() { this.positions = []; this.normals = []; this.uvs = []; this.indices = []; this.places = []; }
+  add(p, n, u, v) { const f = Math.fround; this.positions.push(f(p[0]), f(p[1]), f(p[2])); this.normals.push(f(n[0]), f(n[1]), f(n[2])); this.uvs.push(f(u), f(v)); this.places.push(0, 0, 0); return this.positions.length / 3 - 1; }
   p(i) { return this.positions.slice(i * 3, i * 3 + 3); }
   n(i) { return this.normals.slice(i * 3, i * 3 + 3); }
   tri(a, b, c) {
@@ -26,11 +27,18 @@ class SkinMesh {
   quad(a, b, c, d) { this.tri(a, b, c); this.tri(a, c, d); }
 }
 
+/** The side of the faces that close a piece: they take the colour of the edge they touch (SkinMesh.End). */
+export const END = 2;
+/** Notes where a corner lies on the piece: along its span, back along its chord, and the side (for the paint sheet). */
+const place = (m, id, r, i, side) => { m.places.splice(id * 3, 3, r.t, r.us[i - (r.mid.length - r.us.length)] ?? 0, side); return id; };
+
 export class WingShape {
   constructor(w, freeTip) {
     this.rl = w.root_leading; this.rt = w.root_trailing; this.tl = w.tip_leading; this.tt = w.tip_trailing;
     this.up = len2(w.up || [0, 1, 0]) > 1e-9 ? unit(w.up || [0, 1, 0]) : [0, 1, 0];
     this.tc = w.thickness_ratio > 0 ? Math.max(0.02, Math.min(0.3, w.thickness_ratio)) : 0.1;
+    this.sec = wingSection(w.section);
+    this.tcTip = this.sec?.tip_thickness ?? this.tc;
     this.freeTip = freeTip;
     this.rootMid = mid(this.rl, this.rt);
     const span = sub(mid(this.tl, this.tt), this.rootMid);
@@ -118,7 +126,7 @@ export class WingShape {
     const n = nose ? (cover > 0.5 ? 14 : 9) : (cover > 0.5 ? 8 : 4);
     const us = Array.from({ length: n + 1 }, (_, i) => { const q = i / n; return nose ? q * q * (0.35 + 0.65 * q) : q; });
     us[n] = 1;
-    const rows = stations.map(t => this.row(lerp(rl, tl, t), lerp(rt, tt, t), us, moving && !leading && !nose));
+    const rows = stations.map(t => ({ ...this.row(lerp(rl, tl, t), lerp(rt, tt, t), us, moving && !leading && !nose), t, us }));
     for (const side of [1, -1]) {
       const grid = rows.map(r => this.emitRow(m, r, side));
       for (let r = 0; r + 1 < rows.length; r++) {
@@ -141,26 +149,29 @@ export class WingShape {
     const c = l > 1e-9 ? mul(chord, 1 / l) : [0, 0, -1];
     let up = sub(this.up, mul(c, dot(this.up, c)));
     up = len2(up) > 1e-9 ? unit(up) : this.up;
+    const tc = this.tcTip === this.tc ? this.tc : this.tc + (this.tcTip - this.tc) * clamp01(this.spanOf(mid(a, b))), sharp = !!this.sec?.sharp;
+    const rise = u => (this.sec ? mul(up, camberLine(this.sec, xa + (xb - xa) * u) * (ca + (cb - ca) * u)) : [0, 0, 0]);
+    const leanAt = u => (this.sec ? camberSlope(this.sec, xa + (xb - xa) * u) : 0);
     const halfAt = u => {
       const x = xa + (xb - xa) * u, full = ca + (cb - ca) * u;
-      return Math.max(x <= 0 ? 0 : Math.min(0.004, 0.0015 * full), halfThickness(x) * this.tc * full);
+      return Math.max(x <= 0 ? 0 : Math.min(0.004, 0.0015 * full), halfThickness(x, sharp) * tc * full);
     };
-    const mids = [], half = [], slope = [];
+    const mids = [], half = [], slope = [], lean = [];
     if (rounded) {
       const h0 = halfAt(0);
       for (const deg of [90, 65, 40, 18]) {
         const r = deg * Math.PI / 180;
-        mids.push(sub(a, mul(c, h0 * Math.sin(r)))); half.push(h0 * Math.cos(r)); slope.push(deg >= 90 ? 1e6 : Math.tan(r));
+        mids.push(add(sub(a, mul(c, h0 * Math.sin(r))), rise(0))); lean.push(leanAt(0)); half.push(h0 * Math.cos(r)); slope.push(deg >= 90 ? 1e6 : Math.tan(r));
       }
     }
     for (const u of us) {
-      mids.push(lerp(a, b, u)); half.push(halfAt(u));
+      mids.push(add(lerp(a, b, u), rise(u))); lean.push(leanAt(u)); half.push(halfAt(u));
       const x = xa + (xb - xa) * u;
-      if (x <= 1e-6 && xa <= 1e-6) { slope.push(1e6); continue; }
+      if (x <= 1e-6 && xa <= 1e-6 && !sharp) { slope.push(1e6); continue; }
       const u0 = Math.max(0, u - 1e-3), u1 = Math.min(1, u + 1e-3);
       slope.push(l > 1e-9 ? (halfAt(u1) - halfAt(u0)) / ((u1 - u0) * l) : 0);
     }
-    return { mid: mids, half, slope, up, chord: c, rounded };
+    return { mid: mids, half, slope, lean, up, chord: c, rounded };
   }
 
   uv(p, side) {
@@ -171,14 +182,14 @@ export class WingShape {
   emitRow(m, r, side) {
     return r.mid.map((q, i) => {
       const p = add(q, mul(r.up, side * r.half[i]));
-      return m.add(p, unit(sub(mul(r.up, side), mul(r.chord, r.slope[i]))), ...this.uv(p, side));
+      return place(m, m.add(p, unit(sub(mul(r.up, side), mul(r.chord, r.slope[i] + side * r.lean[i]))), ...this.uv(p, side)), r, i, side);
     });
   }
 
   wall(m, a, b, i, facing) {
     if (a.half[i] + b.half[i] < 1e-5) return;
     const n = mul(a.chord, facing);
-    const at = (r, side) => { const p = add(r.mid[i], mul(r.up, side * r.half[i])); return m.add(p, n, ...this.uv(p, 1)); };
+    const at = (r, side) => { const p = add(r.mid[i], mul(r.up, side * r.half[i])); return place(m, m.add(p, n, ...this.uv(p, 1)), r, i, END); };
     m.quad(at(a, 1), at(b, 1), at(b, -1), at(a, -1));
   }
 
@@ -190,7 +201,7 @@ export class WingShape {
         rings.push(r.mid.map((q, i) => {
           const p = add(add(q, mul(r.up, side * r.half[i] * cos)), mul(outward, r.half[i] * sin));
           const n = round ? unit(add(sub(mul(r.up, side * cos), mul(r.chord, Math.min(4, r.slope[i]) * cos * 0.5)), mul(outward, Math.max(0.02, sin)))) : outward;
-          return m.add(p, n, ...this.uv(p, side));
+          return place(m, m.add(p, n, ...this.uv(p, side)), r, i, END);
         }));
       }
     const last = r.mid.length - 1;

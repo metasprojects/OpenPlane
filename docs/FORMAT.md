@@ -25,7 +25,8 @@ x right, y up, z forward. Points are `[x, y, z]` arrays in the plane's own space
   "description": "optional text",
   "origin": {                         // optional: where it came from; keep the original builder's credit
     "source": "flyout",               // "flyout" or "openplane"
-    "craft_name": "Kestrel", "builder": "someone", "source_version": "0.2504", "converted_with": "OpenPlane 0.1.0"
+    "craft_name": "Kestrel", "builder": "someone", "source_version": "0.2504", "converted_with": "OpenPlane 0.1.0",
+    "variant_of": null, "family": null, "variant_label": null   // a variant: the first plane's id, the family's name, and its own label ("B")
   },
   "donor": "Multirole1",              // stock Nuclear Option plane whose cockpit, systems and weapons are reused
   "wings": [{
@@ -33,7 +34,11 @@ x right, y up, z forward. Points are `[x, y, z]` arrays in the plane's own space
     "up": [0, 1, 0],                  // lift direction (unit vector)
     "root_twist_deg": 0, "tip_twist_deg": 0,   // informational: the corners already include any twist
     "thickness_ratio": 0.1, "fuel_tank": false,
+    "thickness_raw": null,            // converted planes: Flyout's own four thickness numbers (unit not confirmed; not used)
+    "swing": null,                    // optional: a swing wing, as in builder.json
     "material": 2,                    // optional: palette index; absent = the plane's paint (surfaces too)
+    "section": { "camber": 0.02, "camber_at": 0.4, "reflex": 0, "sharp": false, "tip_thickness": 0.08 },   // optional: absent = plain symmetric
+    "paint": { "top": [..], "under": [..] },   // optional, surfaces too: its place on "paint_sheet": [root across, front up, tip across, back up], 0 to 1
     "surfaces": [{
       "role": "aileron",              // aileron, elevator, rudder, flap, elevon, ruddervator, flaperon, airbrake, slat, fixed, other
       "edge": "trailing",             // or "leading"
@@ -49,25 +54,49 @@ x right, y up, z forward. Points are `[x, y, z]` arrays in the plane's own space
                   "frontal_area": 1.2, "wetted_area": 30.5, "skin_thickness": 0.006 }],
   "engines": [{ "type": "turbofan", "title": "KRT-100", "position": [..], "thrust_direction": [0, 0, 1],
                 "diameter_m": 1.08, "max_thrust_n": 63000, "afterburner_thrust_n": 97700,
-                "power_kw": null, "prop_diameter_m": null, "estimated": true }],
+                "power_kw": null, "prop_diameter_m": null, "estimated": true,
+                "vectoring_deg": 15, "vectoring_yaw": false,   // optional: a nozzle that turns with the stick (and rudder)
+                "hover": true }],         // optional: a jump jet's engine (nozzles in "hover_nozzles") or a propeller that tilts
   "gear": [{ "position": [..], "strut_length": 0.36, "travel": 0.17, "wheel_radius": 0.2,
              "steerable": true, "brakes": true, "retractable": true }],
   "hardpoints": [{ "position": [..], "rotation": [0, 0, 0, 1], "original_payload": "missile",
-                   "allows": ["missile-ir", "missile-radar", "missile-ground", "bomb", "rockets"], "internal": false }],
+                   "allows": ["missile-ir", "missile-radar", "missile-ground", "bomb", "rockets"], "internal": false,
+                   "carries": "mun-1a2b3c" }],   // optional: the plane's own weapon (an id in "munitions") it is loaded with
+  "munitions": [{                     // optional: up to 8 missiles and bombs of the plane's own
+    "id": "mun-1a2b3c", "name": "Lance", "kind": "radar",   // ir, radar, antiradar, ground, cruise, glide, bomb: which seeker it gets
+    "length_m": 3.7, "diameter_m": 0.18, "nose": "ogive", "nose_length": 2.6,   // ogive, cone, dome or flat; nose_length in diameters
+    "fin_span_m": 0.6, "fin_chord_m": 0.3, "fin_sweep_deg": 35, "canard_span_m": 0, "canard_chord_m": 0.1,
+    "wing_span_m": 0, "wing_chord_m": 0.2, "warhead_kg": 20, "piercing": false,
+    "fuel_kg": 50, "burn_s": 4, "sustain_share": 0.4, "sustain_s": 8,   // the second, longer burn's share of the fuel
+    "g_limit": 35, "color": [0.8, 0.8, 0.8], "bands": true }],
   "guns": [{ "position": [..], "direction": [0, 0, 1], "caliber_mm": 27, "rounds_per_minute": 1730,
              "muzzle_velocity": 1115, "barrels": 1,
-             "hide_barrel": false }],     // optional: true hides the gun's barrel in the game (it still fires)
+             "hide_barrel": false,        // optional: true hides the gun's barrel in the game (it still fires)
+             "turret": null }],           // optional: one of the game's own turrets here instead of a fixed gun
   "loadout": { "never": ["missile-ir", "nuclear"] },   // optional: weapon kinds kept off every station
   "cockpit": { "position": [..],
                "eye": [..],                 // optional: the pilot's eye; default 0.7 m above position
-               "own_view": true },           // optional: fly from this cockpit in the game (default true)
-  "sensors": { "radar": true, "irst": false, "targeting_pod": false, "radar_warning": true, "countermeasures": true, "jammer": false },
-  "handling": { "g_limit": 9, "aoa_limit_deg": 25 },   // 0 means "use the donor's value"
+               "own_view": true,             // optional: fly from this cockpit in the game (default true)
+               "hud": "none", "hmd": false,  // optional: hide the game's head-up display ("game" keeps it) or its helmet display
+               "open": true,                 // optional: the skin round the seat is cut away and a tub built in
+               "stock": {                    // optional: a stock plane's cockpit brought in by the mod, from the player's own game
+                 "plane": "Fighter1",        // which one
+                 "scale": 1, "shift": [0, 0, 0],   // optional: its size (0.5 to 1.6, about the eye) and metres right, up, ahead
+                 "interior": true, "dials": true } },   // optional: false leaves out its panel, seat and stick, or its head-up dials
+  "sensors": { "radar": true, "irst": false, "targeting_pod": false, "radar_warning": true, "countermeasures": true, "jammer": false,
+               "own": true,                  // optional: use these; absent or false = the stock plane's sensors
+               "radar_range_km": 50, "radar_angle_deg": 60, "flares": 60 },   // optional
+  "stealth": { "coating": "partial", "hidden_intakes": true, "shielded_exhaust": false },   // optional; coating: partial or full
+  "protection": { "armor": "light", "self_sealing": true },   // optional; armor: none, light, medium or heavy
+  "game": { "price_m": 80, "rank": 3 },    // optional: price in millions and rank 0 to 6; absent = worked out from the plane
+  "handling": { "g_limit": 9, "aoa_limit_deg": 25,   // 0 means "use the donor's value"
+                "flyout_gain": null, "flyout_rate_damp": null },   // converted planes: Flyout's own numbers, not used
   "mass": { "empty_kg": 0, "fuel_kg": 0, "center_of_mass": null },   // 0/null means "estimate it"
   "paint": { "base_color": [0.6, 0.62, 0.64, 1], "metallic": 0, "smoothness": 0.3,
              "stock_livery": false,        // optional: true = the stock plane's livery in the game instead of these colours
              "skin": "panels",             // optional: "smooth", "panels" (default), "riveted" or "stealth": detail drawn over the paint
              "wear": 1 },                  // optional: 0 factory new, 1 in service (default), 2 worn
+  "paint_sheet": "<sha1>.png",        // optional: one picture with everything painted on the bodies, kept with the decals' pictures
   "materials": [{                     // optional palette; meshes, panels and surfaces point at it by index
     "id": "m0", "name": "Paint", "kind": "paint",   // "paint", "glass" (see-through: alpha is opacity) or "light" (glows)
     "color": [0.7, 0.7, 0.7, 1], "metallic": 1, "smoothness": 0.15, "finish": null,      // finish: an original textured finish, drawn as colour
@@ -75,8 +104,15 @@ x right, y up, z forward. Points are `[x, y, z]` arrays in the plane's own space
   "instruments": [{                   // optional: cockpit instruments OpenPlane draws and animates
     "name": "Speed", "kind": "gauge", // gauge, attitude, compass, screen, hud, mirror, lever
     "reads": "airspeed",               // gauges: airspeed (km/h), altitude (m), radar-altitude, vertical-speed (m/s), rpm (%), throttle, fuel (0-1), g, aoa (deg), heading, clock;
-                                       // screens: the live page they show (flight, engine or nav; absent: a plain display);
+                                       // screens: the live page they show (flight, engine, nav, tactical, camera, fuel, weapons, threat or own; absent: a plain display);
                                        // levers: what moves them (throttle, gear or stick; absent: they stay still)
+    "pages": ["flight", "engine"],     // optional: a screen's pages, changed in the game with the screen-page key
+    "readouts": [{                     // optional: what the page "own" of a screen, or the glass of a hud, shows (at most 24)
+      "reads": "airspeed-kt",          // airspeed, airspeed-kt, mach, altitude, altitude-ft, radar-altitude, radar-altitude-ft, vertical-speed, heading, g, aoa,
+                                       // throttle, rpm, fuel, missiles, weapon, ammo, gear, warning, clock; on a hud also sight, path and horizon
+      "x": -0.7, "y": 0,               // its middle, from -1 (left, bottom as the pilot sees it) to 1; sight, path and horizon place themselves
+      "size": 0.11,                    // how high the letters are, as a share of the screen's height
+      "bar": false, "bare": false }],  // bar: fills up (throttle, rpm, fuel); bare: without its name
     "position": [..], "rotation": [x, y, z, w],   // the face looks along rotation applied to +y; 12 o'clock is rotation applied to +z
     "size": 0.08, "min": 0, "max": 800, "min_deg": 30, "max_deg": 330 }],   // needle angles clockwise from 12 o'clock
   "lights": [{ "name": "Left wingtip", "kind": "nav",   // nav, strobe, beacon (blinking), landing, strip
@@ -85,12 +121,22 @@ x right, y up, z forward. Points are `[x, y, z]` arrays in the plane's own space
 }
 ```
 
-Engine `type` is one of `turbofan`, `turbojet`, `piston-prop`, `turboprop`, `electric-prop`, `rotor`, `unknown`.
+Engine `type` is one of `turbofan`, `turbojet`, `ramjet` (its thrust is the most it gives, near Mach 2.5; none standing
+still), `piston-prop`, `turboprop`, `electric-prop`, `rotor`, `unknown`.
 
 - **Twist.** A panel's four corners are its real shape: any twist is already in them. `root_twist_deg` and
   `tip_twist_deg` are informational and nothing applies them again. OpenPlane's builder writes the twist it built into
   the corners; converted planes keep Flyout's own twist numbers there, which Flyout stores apart from the corners (its
   unit isn't confirmed), so converted wings are untwisted.
+- **Tilting propellers.** `"hover": true` on a propeller engine tilts it straight up to hover and forward to fly; its
+  `tilt_pivot` is the point it turns about. A panel with `tilt_pivot` tilts with it, and so does a mesh whose motion has
+  the driver `tilt`. The pivots are set when the plane is saved. The mod builds such planes on the game's tilt-wing.
+- **Jump jets.** `hover_nozzles` lists the nozzles that swing down: `{ "position", "radius_m", "share", "front",
+  "mesh_index" }`. `share` is its part of the hovering engines' thrust (all together 1) and `front` marks the pair ahead of
+  the balance point.
+- **Folding wings.** A panel with `fold_deg` (10 to 170) is the outer part of a folding wing: its root chord is the hinge
+  and it turns up by that many degrees when the plane is parked with its engines off (from 0.2.4, on the plane's own
+  airframe; otherwise it stays spread). It lies spread in the file.
 - **Stats** are recomputed by every reader from the shape; a file's `stats` are never used.
 - **In the OpenPlane 0.1 mod**, a plane is lined up with its stock plane by centre of gravity. The stock plane's
   landing-gear legs move under the `gear` wheels (across, and the nose leg also along the plane) and steer and brake as
@@ -111,8 +157,8 @@ Engine `type` is one of `turbofan`, `turbojet`, `piston-prop`, `turboprop`, `ele
   each rotor as `{ "role": "main" | "tail" | "fan" | "notar", "title", "position" (hub), "axis" (unit vector it
   pushes along: up for a main rotor, sideways for a tail), "radius_m", "blades", "chord_m", "rpm", "direction": "ccw" |
   "cw" (seen looking against the axis), "collective_min_deg", "collective_max_deg", "cyclic_deg" }`. A design with a
-  main rotor is a helicopter; its `donor` is a stock helicopter (`AttackHelo1`, the SAH-46 Chicane, or `UtilityHelo1`,
-  the UH-80 Ibis). Engines of type `turboshaft` give `power_kw` to the rotors and no thrust. A gear leg with
+  main rotor is a helicopter; its `donor` is a stock helicopter (`AttackHelo1`, the SAH-46 Chicane, for one main
+  rotor; `UtilityHelo1`, the UH-90 Ibis, for two on one mast). Engines of type `turboshaft` give `power_kw` to the rotors and no thrust. A gear leg with
   `"skid": true` is a skid tube (`skid_length_m` long, `wheel_radius` its tube radius). Planes' files never contain
   these fields.
 
@@ -147,7 +193,17 @@ limits (a shape is smoothed less if smoothing would take it over 500,000 triangl
 wound so normals point outwards. `triangle_materials` has one material slot per triangle, and the optional `materials`
 list maps each slot to a palette index (`-1` or out of range is the plane's paint). Without that list (older files),
 slot 0 is the paint and any other slot is glass. `role` is `"interior"` for cockpit interior pieces (seats, consoles):
-the game shows them from the cockpit and the flight estimates leave them out of drag and weight.
+the game shows them from the cockpit and the flight estimates leave them out of drag and weight. The role `"hover"` is a
+jump jet's nozzle, which swings down.
+
+Two optional fields a mesh leaves out when it doesn't need them:
+
+- `uvs`: where each vertex lies on the plane's `paint_sheet`, two numbers each from 0 to 1, up from the bottom left; below
+  0 where nothing is painted.
+- `motion`: how it moves in flight: `{ "driver", "slide", "pivot", "axis", "amount", "from", "to", "seconds",
+  "parent_mesh" }`. `driver` is `gear`, `airbrake`, `canopy`, `bay`, `throttle`, `speed`, `pitch`, `roll`, `yaw`, `spin`,
+  `tilt` or `none`. It turns `amount` degrees about `axis` through `pivot` (or slides that many metres along it) as its driver goes
+  from `from` to `to`, and rides on `parent_mesh` when that is set.
 
 ## builder.json
 
@@ -165,25 +221,48 @@ made from it by OpenPlane.Core (`DesignGenerator`), so other tools only need `ai
     "smooth": 0,                      // 0-3: Catmull-Rom rings added along the body (2^level - 1 in every gap)
     "rings": [{ "z": 4.2, "y": 0, "width": 0.8, "height": 0.8, "roundness": 1,
                 "points": null }],    // optional cross-section: [dx, dy, dz] per point from (0, y, z), top first, then towards +x
-    "mesh_index": 0, "scale": 1       // mesh kind: index into meshes.json; scaled and turned about the mesh's bounds centre
+    "open_nose": 0, "open_tail": 0,   // how deep (m) the nose or tail is hollow, for an intake or nozzle you can see into; left out at 0
+    "tilts": true,                    // optional: tilts up with the propellers (a tilting engine's nacelle)
+    "motion": null,                   // optional, mesh kind: how it moves (see "Moving parts" below)
+    "material_id": "m1", "interior": false,   // optional: palette entry; a cockpit interior piece
+    "paint_area": { "right": [0, 0, 0.2, 0.1], "left": null },   // optional, wings and shapes too: its place on "paint_sheet" once painted
+    "mesh_index": 0, "scale": 1,      // mesh kind: index into meshes.json; scaled and turned about the mesh's bounds centre
+    "source_frontal_area": 1.2, "skin_thickness": 0.006, "source_part_id": null   // kept from a conversion
   }],
   "shapes": [{                        // free-form body parts: canopies, intakes, pods, spines, fairings
     "id": "shape-ab12cd", "name": "Canopy", "position": [0, 0.8, 2], "rotation_deg": [0, 0, 0], "scale": [1, 1, 1],
     "mirror": false, "material": "glass", "subdivision": 1,           // Catmull-Clark levels 0-3, applied when saved too
     "material_id": "m1", "interior": false,                           // optional: palette entry (wins over "material"); interior piece
+    "motion": null,                                                   // optional: how it moves (see "Moving parts" below)
     "vertices": [[0.1, 0.2, 0.3], ...], "faces": [[0, 1, 2, 3], ...], // polygons, wound so cross(b - a, c - a) points outwards
     "source": "capsule"               // box, cylinder, sphere, cone, capsule, obj or mesh
   }],
   "wings": [{ "kind": "wing", "root": [0.5, 0, 1], "span": 4, "root_chord": 2, "tip_chord": 1, "sweep_deg": 10,
-              "dihedral_deg": 3, "incidence_deg": 1, "twist_deg": 0, "vertical": false, "mirror": true,
+              "dihedral_deg": 3, "incidence_deg": 1, "twist_deg": 0, "vertical": false, "mirror": true, "thickness_ratio": 0.12,
+              "section": null,        // optional: as in aircraft.json
+              "swing": { "pivot": [1.6, 0, -1], "swept_deg": 35, "mode": "auto", "forward_mach": 0.6, "swept_mach": 0.9 },   // optional: a swing wing; mode "auto" (by speed) or "manual"
+              "fold": { "at": 0.6, "angle_deg": 120 },   // optional: folds up when parked, from this share of the span
+              "tilt_from": 0,         // optional: tilts with the propellers from this share of the span outwards
               "moving": { "type": "ruddervator", "min_deg": -25, "max_deg": 25, "inputs": null },   // optional: the whole panel turns, like a surface of this type
               "surfaces": [{ "type": "aileron", "edge": "trailing", "from_pct": 58, "to_pct": 95, "chord_pct": 25,
                              "min_deg": null, "max_deg": null, "servo_deg_per_sec": null,
                              "inputs": null }] }],   // null = the type's defaults; input gains are for the +x side
-  "engines": [{ "type": "jet", "variant": null, "sizing": "thrust", "thrust_kn": 45, "afterburner_kn": 0,
+              // "kind": "panels" (a converted wing): "panels" as in aircraft.json, moved by "offset" and sized by "scale"
+  "engines": [{ "type": "jet",        // jet, prop or shaft (turns a helicopter's rotors)
+                "variant": null, "source_type": null, "sizing": "thrust", "thrust_kn": 45, "afterburner_kn": 0,
                 "diameter_m": 0.9, "turbine_temp_k": 1400, "afterburner": false, "power_kw": 600, "prop_diameter_m": 2.4 }],
-  "gear": [], "hardpoints": [], "guns": [], "cockpit": { "position": [0, 0.7, 3] },
-  "sensors": {}, "handling": {}, "mass": {}, "paint": {},
+  "rotors": [{ "role": "main", "tilt_deg": 0, "push_left": false, "radius_m": 7, "blades": 4, "chord_m": 0.5, "rpm": 290 }],   // helicopters only
+  "gear": [{ "kind": "main" }],       // nose, main, tail, skid or other; the rest as in aircraft.json
+  "decals": [{ "image": "<sha1>.png", "position": [..], "normal": [1, 0, 0], "rotation_deg": 0, "width_m": 1, "height_m": 1,
+               "depth_m": 0.5, "opacity": 1, "mirror": false, "read_same": true, "flip_x": false }],   // read_same: the mirrored copy's text isn't back to front
+  "openings": [{ "id": "opening-ab12cd", "name": "Cabin windows", "kind": "window",   // window (a dark pane), glass (see through) or hole; cut out of the bodies' meshes, so aircraft.json has nothing about them
+                 "position": [1.2, 0.3, 4], "normal": [1, 0, 0], "rotation_deg": 0, "width_m": 0.26, "height_m": 0.36,
+                 "corners": 0.7, "taper": 0, "lean": 0,   // 0 square to 1 round; narrower at the top (to 0.7) or the bottom (to -0.7); the top to one side (-1 to 1)
+                 "frame_m": 0.025, "depth_m": 0,          // the raised rim's width; a hole's depth, or how far behind glass a dark wall is (0: none)
+                 "count": 12, "spacing_m": 0.52,          // optional: a row running back along the skin
+                 "mirror": true, "material_id": null, "frame_material_id": null }],
+  "hardpoints": [], "guns": [], "cockpit": { "position": [0, 0.7, 3] },
+  "sensors": {}, "stealth": {}, "protection": {}, "game": {}, "munitions": [], "handling": {}, "mass": {}, "paint": {},   // as in aircraft.json
   "references": [{ "id": "ref1", "name": "Side view", "image": "<sha1>.png", "view": "side",   // top, side or front
                    "center": [0, 0], "width_m": 14, "rotation_deg": 0, "opacity": 0.5, "visible": true, "locked": false }],
   "editor": { "hidden": ["shape:shape-ab12cd"], "locked": [] },   // the builder view's own state; never changes the design
@@ -195,11 +274,12 @@ made from it by OpenPlane.Core (`DesignGenerator`), so other tools only need `ai
   height follows the picture's shape.
 - Shapes become fuselage meshes in `meshes.json` (after the lofted and fixed fuselages), each with its own `fuselages`
   entry, so the game draws them and the flight estimates count them as body (mass, wetted and frontal area). A
-  mirrored shape gets a twin "<name> (left)" unless it is its own mirror image. Glass is drawn as skin in the game for now.
+  mirrored shape gets a twin "<name> (left)" unless it is its own mirror image.
 - Surface types: aileron, elevator, rudder, flap, elevon, flaperon, ruddervator, airbrake, slat (always on the leading
   edge) and none. Leading-edge strips measure their chord from the leading edge.
-- Engine `variant`: turbojet, turbofan, ramjet (saved as a turbojet; the game has no ramjet), piston or electric
-  (propellers). With `"sizing": "designed"` a jet's dry thrust is 0.1697 · A · (turbine_temp_k − 300)^1.766 N, A being
+- **Moving parts.** `motion` is as in `meshes.json`, with `attached_to` (the id of the body or shape it rides on) in place
+  of `parent_mesh`.
+- Engine `variant`: turbojet, turbofan, ramjet, piston, turboprop or electric (propellers), turboshaft. With `"sizing": "designed"` a jet's dry thrust is 0.1697 · A · (turbine_temp_k − 300)^1.766 N, A being
   the area of its diameter; an afterburner adds 55 %.
 - Converted planes' bodies stay fixed `"mesh"` fuselages; the builder can turn one into an editable shape.
 - `.obj` models imported as shapes: the plane's (x, y, z) is the file's (z, y, x) (nose along the file's +x, y up, as

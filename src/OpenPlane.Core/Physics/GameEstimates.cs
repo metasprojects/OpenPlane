@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace OpenPlane.Core.Physics
@@ -15,6 +16,61 @@ namespace OpenPlane.Core.Physics
         /// took off; the two that ended near 0.6 dived and couldn't lift their nose.
         /// </summary>
         public const double MinPitchReach = 1.5;
+
+        /// <summary>
+        /// The most pitch reach a plane gets with its weapons on: more, and its controls throw the nose about faster than the game's
+        /// fly-by-wire can catch it. Every plane at 1.9 or less flew; the jump jet, at 6.7 and 8.6 once its missiles had moved its
+        /// balance point 0.2 m back, tumbled in every flight. The game's own planes go up to 3.3.
+        /// </summary>
+        public const double MaxPitchReach = 2.0, MostStockPitchReach = 3.3;
+
+        /// <summary>One way of loading the plane: its pitch stiffness, its controls and their share of the stiffness (area times
+        /// distance behind the balance point, m3), and the most reach it may have.</summary>
+        public readonly struct PitchLoad
+        {
+            public readonly double Stiffness, Control, ControlStiffness, MostReach;
+            public PitchLoad(double stiffness, double control, double controlStiffness, double mostReach)
+            { Stiffness = stiffness; Control = control; ControlStiffness = controlStiffness; MostReach = mostReach; }
+        }
+
+        /// <summary>
+        /// What keeps a plane steady in pitch however it is loaded: how far its fixed lift moves back (m), and how much larger its pitch
+        /// controls get so it can still lift its nose empty (a reach of 1 or more). (0, 1) when every load is steady as it is.
+        /// </summary>
+        /// <param name="empty">The plane without weapons.</param>
+        /// <param name="fixedAreaM2">The lifting area that can move back (no control surfaces or flaps).</param>
+        public static (double BackM, double Controls) Steady(PitchLoad empty, IReadOnlyCollection<PitchLoad> loads, double fixedAreaM2, double mostBackM)
+        {
+            if (!(fixedAreaM2 > 0) || loads.Count == 0) return (0, 1);
+            double Need(double k) => loads.Max(l => System.Math.Max(0, k * System.Math.Max(0, l.Control) / l.MostReach - (l.Stiffness + (k - 1) * l.ControlStiffness)));
+            if (Need(1) <= 0) return (0, 1);
+            double Empty(double k) { double s = empty.Stiffness + (k - 1) * empty.ControlStiffness + Need(k); return s > 1e-6 ? k * empty.Control / s : double.PositiveInfinity; }
+            double best = 1;
+            for (double k = 1; k <= 2.501; k += 0.05)
+            {
+                if (Need(k) > mostBackM * fixedAreaM2) continue;
+                if (Empty(k) >= 1) { best = k; break; }
+                if (Empty(k) > Empty(best) + 1e-6) best = k;
+            }
+            return (System.Math.Min(mostBackM, Need(best) / fixedAreaM2), System.Math.Round(best, 2));
+        }
+
+        /// <summary>The most of its pitch controls' strength, just after take-off, a plane may need to hold its engines' push.</summary>
+        public const double ThrustShare = 0.35;
+
+        /// <summary>
+        /// How far above or below the balance point the engines may push before holding that takes more than
+        /// <see cref="ThrustShare"/> of the pitch controls' strength at 1.15 times the stall speed. In the game a tail surface gives a
+        /// lift coefficient of about 0.045 a degree, at most 0.9.
+        /// </summary>
+        /// <param name="controlM3">The pitch controls' area times their distance from the balance point (m3).</param>
+        public static double ThrustArmM(double thrustN, double controlM3, double travelDeg, double stallSpeedMs)
+        {
+            if (!(thrustN > 0) || !(stallSpeedMs > 0) || double.IsInfinity(stallSpeedMs) || double.IsNaN(controlM3)) return double.PositiveInfinity;
+            double v = 1.15 * stallSpeedMs, q = 0.5 * FlightModel.SeaLevelDensity * v * v;
+            double lift = System.Math.Min(0.9, 0.045 * System.Math.Max(0, travelDeg));
+            return ThrustShare * q * System.Math.Max(0, controlM3) * lift / thrustN;
+        }
 
         /// <summary>The takeoff runways of Nuclear Option's Heartland map (longest at each airbase, metres), as the mod measured them.</summary>
         public static readonly (string Name, double LengthM)[] HeartlandRunways =
@@ -44,10 +100,26 @@ namespace OpenPlane.Core.Physics
         }
 
         /// <summary>The stock planes' own takeoff distance setting (m): the game never offers a plane at a shorter runway.</summary>
-        public static double StockTakeoffDistanceM(string? donor) => donor == "COIN" ? 100 : 1200;
+        public static double StockTakeoffDistanceM(string? donor)
+        {
+            // (The game's AircraftParameters, 0.35.3; 0: it lifts off from where it stands.)
+            switch (donor)
+            {
+                case "COIN": case "SmallFighter1": case "VTOLTrainer1": return 100;
+                case "EW1": return 150;
+                case "trainer": return 300;
+                case "CAS1": return 500;
+                case "CargoJet1": return 900;
+                case "QuadVTOL1": case "AttackHelo1": case "UtilityHelo1": return 0;
+                default: return 1200;
+            }
+        }
 
         /// <summary>The longest takeoff runway in the game (Boscali North on Heartland).</summary>
         public static double LongestRunwayM => HeartlandRunways.Max(r => r.LengthM);
+
+        /// <summary>A design's own takeoff run (m); none when it lifts off straight up, full.</summary>
+        public static double OwnRunM(FlightReport r) => r.HoverLiftKg > 0 && r.HoverLiftKg >= r.GrossMassKg ? 0 : RunwayNeededM(r.StallSpeedMs, r.ThrustToWeight);
 
         /// <summary>The runway the game will want for a design: its own takeoff run, but never less than its stock plane's setting.</summary>
         public static double RunwayInGameM(string? donor, double stallSpeedMs, double thrustToWeight)
@@ -63,6 +135,71 @@ namespace OpenPlane.Core.Physics
             double v = 1.15 * stallSpeedMs;
             double a = 0.85 * FlightModel.Gravity * System.Math.Max(0.02, thrustToWeight - 0.03);
             return 1.5 * v * v / (2 * a);
+        }
+
+        /// <summary>
+        /// The extra thrust (N) a plane needs to take off within 60 % of the game's longest runway; 0 when its own is enough.
+        /// </summary>
+        public static double ThrustShortfallN(double stallSpeedMs, double massKg, double thrustN)
+        {
+            if (!(stallSpeedMs > 0) || !(massKg > 0) || double.IsInfinity(stallSpeedMs) || double.IsInfinity(massKg)) return 0;
+            double v = 1.15 * stallSpeedMs, a = 1.5 * v * v / (2 * 0.6 * LongestRunwayM);
+            double need = (a / (0.85 * FlightModel.Gravity) + 0.03) * massKg * FlightModel.Gravity;
+            return System.Math.Max(0, need - thrustN);
+        }
+
+        /// <summary>
+        /// The game's airbrake setting for a panel of this size opened this far: the game's drag is setting x air density x speed
+        /// squared, a flat plate's half its drag coefficient (1.17 sin a, of which sin a is drag) times its area.
+        /// </summary>
+        public static double AirbrakeDrag(double areaM2, double openDeg)
+        {
+            if (!(areaM2 > 0) || !(openDeg > 0)) return 0;
+            double s = System.Math.Sin(System.Math.Min(90, openDeg) * System.Math.PI / 180);
+            return 0.5 * 1.17 * s * s * areaM2;
+        }
+
+        /// <summary>
+        /// What a plane costs in the game (millions), by a rule fitted to its own planes: weight, how small it is on radar and how
+        /// fast it is. It gives each fixed-wing stock plane its price within a third (Cricket 11.5, Revoker 65, Ifrit 126, Alkyon 390).
+        /// </summary>
+        public static double PriceM(double emptyKg, double radarM2, double topSpeedMs, bool helicopter = false)
+        {
+            if (!(emptyKg > 0) || double.IsInfinity(emptyKg)) return 0;
+            double t = System.Math.Max(0.3, emptyKg / 1000), r = System.Math.Min(40, System.Math.Max(0.001, radarM2));
+            double kmh = System.Math.Min(1800, System.Math.Max(200, double.IsNaN(topSpeedMs) ? 0 : topSpeedMs * 3.6));
+            double m = 2.31 * System.Math.Pow(t, 0.856) * System.Math.Pow(r, -0.098) * System.Math.Exp(0.741 * kmh / 1000) * (helicopter ? 1.2 : 1);
+            return m < 100 ? System.Math.Round(m, 1) : System.Math.Round(m);
+        }
+
+        /// <summary>The rank the game's own planes of that price ask for (0 for the cheapest, 6 for the dearest).</summary>
+        public static int RankFor(double priceM)
+            => priceM < 15 ? 0 : priceM < 33 ? 1 : priceM < 50 ? 2 : priceM < 100 ? 3 : priceM < 200 ? 4 : priceM < 320 ? 5 : 6;
+
+        /// <summary>A design's price and rank in the game: its own settings, or worked out.</summary>
+        public static (double priceM, int rank) PriceAndRank(Design.AircraftDesign d, FlightReport flight, SignatureEstimate seen)
+        {
+            double speed = flight.Performance?.TopSpeedMs ?? flight.Hover?.TopSpeedMs ?? 0;
+            double price = d.Game?.PriceM is double p && p > 0 ? System.Math.Min(5000, p) : PriceM(flight.EmptyMassKg, seen.MeanM2, speed, flight.Hover != null);
+            int rank = d.Game?.Rank is int r ? System.Math.Max(0, System.Math.Min(6, r)) : RankFor(price);
+            return (price, rank);
+        }
+
+        /// <summary>
+        /// What the plane is good at, 0 to 1, on the scale of the game's own planes: a fighter there is 1 against aircraft, 0.46
+        /// against the ground and 0.33 against radars, an attack plane 0.3 and 0.8, a bomber 0 and 1. From the weapons the
+        /// stations take, the guns, and how well the plane fights: its thrust for its weight and the g it may pull.
+        /// </summary>
+        public static (double air, double ground, double radar) Role(Design.AircraftDesign d, FlightReport flight)
+        {
+            bool Takes(params string[] kinds) => d.Hardpoints.Any(h => h.Allows != null && h.Allows.Any(a => kinds.Contains(a)));
+            bool gun = d.Guns.Count > 0 || Takes("gun-pod");
+            double Share(double v, double from, double to) => System.Math.Max(0, System.Math.Min(1, (v - from) / (to - from)));
+            double g = d.Handling.GLimit > 0 ? d.Handling.GLimit : 9;
+            double agile = flight.Hover != null ? 0 : System.Math.Min(Share(flight.ThrustToWeight, 0.3, 0.65), Share(g, 4.5, 7));
+            double air = Takes("missile-radar") ? 1 : Takes("missile-ir") ? 0.9 : gun ? 0.5 : 0;
+            double ground = Takes("missile-ground", "bomb", "rockets") ? 1 : gun ? 0.5 : 0;
+            return (System.Math.Round(air * (0.3 + 0.7 * agile), 3), System.Math.Round(ground * (0.9 - 0.444 * agile), 3), Takes("missile-ground") && agile > 0.5 ? 0.328 : 0);
         }
 
         /// <summary>

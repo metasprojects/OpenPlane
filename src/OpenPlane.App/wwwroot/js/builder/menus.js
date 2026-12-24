@@ -102,7 +102,7 @@ export function firstRunTips(host, onShortcuts) {
   const el = html(`<div class="tips" role="note">
       <h3>Building like a pro, the easy way</h3>
       <ul>
-        <li><strong>Click</strong> a part to select it, <strong>Shift+click</strong> to add more, drag on empty space to box-select.</li>
+        <li><strong>Click</strong> a part to select it, <strong>Shift+click</strong> to add more, <strong>Ctrl+click</strong> to add or take out, drag on empty space to box-select.</li>
         <li>Use the tools on the left (Move, Rotate, Scale) or press <kbd>G</kbd> <kbd>R</kbd> <kbd>S</kbd> and move the mouse. Type a number for an exact value.</li>
         <li>Press <kbd>Tab</kbd> (or the Edit button) to reshape a fuselage ring by ring, a shape vertex by vertex, or a wing by its corners.</li>
         <li><strong>Right-click</strong> anywhere for the actions that fit. Your plane's flight numbers update as you go.</li>

@@ -23,6 +23,7 @@ public sealed class OpenPlaneServices
         Planes = new PlaneLibrary(Paths);
         Meshes = new MeshStore();
         Drafts = new DraftStore(Paths);
+        Parts = new PartStore(Paths);
         References = new ReferenceStore(Path.Combine(Paths.CacheDir, "References"));
         Jobs = new JobManager();
         Shell = new SystemShell(options.NoExternal);
@@ -46,6 +47,7 @@ public sealed class OpenPlaneServices
     public PlaneLibrary Planes { get; }
     public MeshStore Meshes { get; }
     public DraftStore Drafts { get; }
+    public PartStore Parts { get; }
     public ReferenceStore References { get; }
     public JobManager Jobs { get; }
     public SystemShell Shell { get; }

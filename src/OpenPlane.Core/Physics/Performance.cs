@@ -28,11 +28,19 @@ namespace OpenPlane.Core.Physics
         /// <summary>Fastest turn for a moment (the wing's lift or the g limit), near the ground, at the corner speed.</summary>
         public double InstantTurnDegS { get; set; }
         public double CornerSpeedMs { get; set; }
+        /// <summary>How far it flies on 95 % of its fuel at its best speed and height, unarmed (km); and that speed and height.</summary>
+        public double RangeKm { get; set; }
+        public double RangeSpeedMs { get; set; }
+        public double RangeAltitudeM { get; set; }
+        /// <summary>How long it stays up on that fuel at its thriftiest (minutes).</summary>
+        public double EnduranceMin { get; set; }
         /// <summary>The g limit used (the plane's own, or 9 when it has none set).</summary>
         public double GLimit { get; set; }
         /// <summary>The drag numbers behind it, for the curious: zero-lift drag coefficient and the induced drag factor.</summary>
         public double ZeroLiftDrag { get; set; }
         public double InducedDragFactor { get; set; }
+        /// <summary>The most shock drag its shape gives it (a drag coefficient, just past the speed of sound), from the area rule.</summary>
+        public double ShockDragPeak { get; set; }
         /// <summary>The mass used: empty plus half the fuel.</summary>
         public double MassKg { get; set; }
         public string Note { get; set; } = "";
@@ -40,16 +48,15 @@ namespace OpenPlane.Core.Physics
 
     /// <summary>
     /// Point performance from a simple drag polar: zero-lift drag from the skin area (equivalent skin friction 0.004 for
-    /// jets, 0.0055 for propeller planes), induced drag with an Oswald factor from the aspect ratio, and a transonic drag
-    /// rise above Mach 0.85. Jet thrust falls with air density^0.7; a propeller gives 80 % of its power as thrust, up to
-    /// its static thrust. International Standard Atmosphere. Clean lift coefficient 1.3 (as the stall speed uses).
+    /// jets, 0.0055 for propeller planes), induced drag with an Oswald factor from the aspect ratio, and shock
+    /// drag from the plane's own shape above Mach 0.85 (the area rule). Jet thrust falls with air density^0.7; a propeller gives 80 % of its power as thrust, up to
+    /// its static thrust. International Standard Atmosphere. Clean lift coefficient as the stall speed uses it.
     /// Estimates for comparing designs, not the game's own numbers; self-test flights can calibrate them later.
     /// </summary>
     public static class Performance
     {
         private const double G = FlightModel.Gravity;
         private const double Rho0 = FlightModel.SeaLevelDensity;
-        public const double ClMax = 1.3;
 
         /// <summary>Air density (kg/m³) and speed of sound (m/s) at a height, International Standard Atmosphere.</summary>
         public static (double rho, double a) Atmosphere(double h)
@@ -68,10 +75,16 @@ namespace OpenPlane.Core.Physics
         /// <summary>Total thrust at a speed and height.</summary>
         public static double Thrust(IList<EngineDef> engines, double v, double h, bool afterburner)
         {
-            var (rho, _) = Atmosphere(h);
-            double sigma = rho / Rho0;
             double total = 0;
-            foreach (var e in engines)
+            foreach (var e in engines) total += ThrustOf(e, v, h, afterburner);
+            return total;
+        }
+
+        /// <summary>One engine's thrust at a speed and height.</summary>
+        public static double ThrustOf(EngineDef e, double v, double h, bool afterburner)
+        {
+            var (rho, a) = Atmosphere(h);
+            double sigma = rho / Rho0;
             {
                 if (IsProp(e) && e.PowerKw is > 0)
                 {
@@ -81,26 +94,35 @@ namespace OpenPlane.Core.Physics
                     double d = e.PropDiameterM is > 0 ? e.PropDiameterM.Value : 2.5;
                     double disc = System.Math.PI * d * d / 4;
                     double staticThrust = 0.85 * System.Math.Pow(p * p * 2 * rho * disc, 1.0 / 3);
-                    total += System.Math.Min(staticThrust, 0.8 * p / System.Math.Max(v, 1));
+                    return System.Math.Min(staticThrust, 0.8 * p / System.Math.Max(v, 1));
                 }
                 else
                 {
                     double t = afterburner && e.AfterburnerThrustN > e.MaxThrustN ? e.AfterburnerThrustN : e.MaxThrustN;
-                    total += t * System.Math.Pow(sigma, 0.7);
+                    return e.Type == EngineCurves.Booster ? t * EngineCurves.Share(e.Type, v / a) : t * EngineCurves.Share(e.Type, v / a) * System.Math.Pow(sigma, 0.7);
                 }
             }
-            return total;
         }
 
-        /// <summary>Extra zero-lift drag near and past the speed of sound.</summary>
-        public static double WaveDrag(double mach, double cd0)
+        /// <summary>The Mach number shock drag starts at.</summary>
+        public const double ShockFrom = 0.85;
+
+        /// <summary>How much of its peak the shock drag has at a speed: rising from Mach 0.85, most at 1.05, then falling off slowly.</summary>
+        public static double ShockShare(double mach)
         {
-            const double start = 0.85, peakAt = 1.05;
-            double peak = 1.3 * cd0;
-            if (mach <= start) return 0;
-            if (mach <= peakAt) { double x = (mach - start) / (peakAt - start); return peak * x * x; }
-            return peak * System.Math.Sqrt(peakAt / mach);
+            const double peakAt = 1.05;
+            if (mach <= ShockFrom) return 0;
+            if (mach <= peakAt) { double x = (mach - ShockFrom) / (peakAt - ShockFrom); return x * x; }
+            return System.Math.Sqrt(peakAt / mach);
         }
+
+        /// <summary>
+        /// The peak of the shock drag (a coefficient on the wing area): the area rule's, less the sixth or so that real planes
+        /// come out below it (an F-16 has about 0.026), and never far from the skin's own drag. Without a body to slice, 1.3 times that.
+        /// </summary>
+        public static double ShockPeak(AreaRule? area, double wingAreaM2, double cd0)
+            => area == null || !(area.DragAreaM2 > 0) || !(wingAreaM2 > 0.1) ? 1.3 * cd0
+             : System.Math.Max(0.5 * cd0, System.Math.Min(6 * cd0, 0.85 * area.DragAreaM2 / wingAreaM2));
 
         public static PerformanceEstimate Estimate(AircraftDesign d, FlightReport r, double wettedAreaM2)
         {
@@ -113,36 +135,40 @@ namespace OpenPlane.Core.Physics
                 p.Note = s <= 0.1 ? "No wings, so no performance estimate." : "No engine thrust, so no performance estimate.";
                 return p;
             }
+            var engines = d.Engines.ToList();
+            if (r.BoosterN > 0) engines.Add(new EngineDef { Type = EngineCurves.Booster, MaxThrustN = r.BoosterN });
             bool props = d.Engines.All(IsProp);
             bool hasAb = d.Engines.Any(e => !IsProp(e) && e.AfterburnerThrustN > e.MaxThrustN);
             double cd0 = (props ? 0.0055 : 0.0040) * System.Math.Max(wettedAreaM2, 2.2 * s) / s;
             double ar = r.MainAspectRatio > 0.5 ? r.MainAspectRatio : r.AspectRatio > 0.5 ? r.AspectRatio : 4;
             double e = System.Math.Max(0.6, System.Math.Min(0.9, 1.78 * (1 - 0.045 * System.Math.Pow(ar, 0.68)) - 0.64));
             double k = 1 / (System.Math.PI * e * ar);
+            double shock = ShockPeak(r.Area, s, cd0);
             double w = mass * G;
             double gLimit = d.Handling?.GLimit > 0 ? d.Handling.GLimit : 9;
             p.ZeroLiftDrag = System.Math.Round(cd0, 4);
             p.InducedDragFactor = System.Math.Round(k, 4);
             p.GLimit = gLimit;
+            p.ShockDragPeak = System.Math.Round(shock, 5);
 
             double Drag(double v, double h, double n)
             {
                 var (rho, a) = Atmosphere(h);
                 double q = 0.5 * rho * v * v;
                 double cl = n * w / (q * s);
-                return q * s * (cd0 + WaveDrag(v / a, cd0) + k * cl * cl);
+                return q * s * (cd0 + shock * ShockShare(v / a) + k * cl * cl);
             }
-            double StallSpeed(double h) => System.Math.Sqrt(2 * w / (Atmosphere(h).rho * s * ClMax));
+            double StallSpeed(double h) => System.Math.Sqrt(2 * w / (Atmosphere(h).rho * s * r.MostLift));
             // Accelerate from just above the stall until thrust no longer beats drag: the first crossing is the top speed
             // (a plane can't push through a drag hump it can't beat).
             double TopSpeed(double h, bool ab)
             {
                 double v = 1.05 * StallSpeed(h), top = 0;
                 double vMax = 3.5 * Atmosphere(h).a;
-                if (Thrust(d.Engines, v, h, ab) < Drag(v, h, 1)) return 0;
+                if (Thrust(engines, v, h, ab) < Drag(v, h, 1)) return 0;
                 for (; v < vMax; v += 1)
                 {
-                    if (Thrust(d.Engines, v, h, ab) < Drag(v, h, 1)) break;
+                    if (Thrust(engines, v, h, ab) < Drag(v, h, 1)) break;
                     top = v;
                 }
                 return top;
@@ -154,7 +180,7 @@ namespace OpenPlane.Core.Physics
                 if (top <= 0) return 0;
                 for (double v = 1.1 * StallSpeed(h); v <= top; v += 2)
                 {
-                    double rate = (Thrust(d.Engines, v, h, hasAb) - Drag(v, h, 1)) * v / w;
+                    double rate = (Thrust(engines, v, h, hasAb) - Drag(v, h, 1)) * v / w;
                     if (rate > best) { best = rate; bestV = v; }
                 }
                 return System.Math.Max(0, best);
@@ -176,6 +202,32 @@ namespace OpenPlane.Core.Physics
                 p.CeilingM = h;
             }
 
+            // Cruise: the speed and height that take a kilogram of fuel furthest, and the ones that make it last longest.
+            if (r.FuelMassKg > 0)
+            {
+                double furthest = 0, longest = 0, fuel = 0.95 * r.FuelMassKg;
+                for (double h = 0; h <= p.CeilingM; h += 1000)
+                {
+                    double top = TopSpeed(h, false), a = Atmosphere(h).a;
+                    for (double v = 1.15 * StallSpeed(h); v <= top; v += 3)
+                    {
+                        double need = Drag(v, h, 1), have = 0, burn = 0;
+                        foreach (var e2 in engines)
+                        {
+                            double t = ThrustOf(e2, v, h, false);
+                            have += t;
+                            burn += t * EngineCurves.Burn(e2.Type, v / a, false) * (IsProp(e2) ? v / 0.8 : 1);
+                        }
+                        if (have < need || !(burn > 0)) continue;
+                        double flow = burn * need / have;
+                        if (v / flow > furthest) { furthest = v / flow; p.RangeSpeedMs = System.Math.Round(v, 1); p.RangeAltitudeM = h; }
+                        longest = System.Math.Max(longest, 1 / flow);
+                    }
+                }
+                p.RangeKm = System.Math.Round(furthest * fuel / 1000);
+                p.EnduranceMin = System.Math.Round(longest * fuel / 60);
+            }
+
             // Turns near the ground.
             {
                 var (rho, _) = Atmosphere(0);
@@ -183,8 +235,8 @@ namespace OpenPlane.Core.Physics
                 for (double v = 1.05 * vs; v <= top; v += 1)
                 {
                     double q = 0.5 * rho * v * v;
-                    double nLift = q * s * ClMax / w;
-                    double spare = Thrust(d.Engines, v, 0, hasAb) / (q * s) - cd0 - WaveDrag(v / Atmosphere(0).a, cd0);
+                    double nLift = q * s * r.MostLift / w;
+                    double spare = Thrust(engines, v, 0, hasAb) / (q * s) - cd0 - shock * ShockShare(v / Atmosphere(0).a);
                     double nThrust = spare > 0 ? (q * s / w) * System.Math.Sqrt(spare / k) : 0;
                     double nSustained = System.Math.Min(System.Math.Min(nLift, nThrust), gLimit);
                     if (nSustained > 1)

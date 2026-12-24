@@ -28,6 +28,32 @@ namespace OpenPlane.Core.Tests
             foreach (var png in pngs) AssertValidPng(png);
         }
 
+        /// <summary>The card picture shows the plane whole, in its paint, on a see-through background.</summary>
+        [Fact]
+        public void ACardPictureShowsThePlaneInItsColours()
+        {
+            foreach (var t in Templates.All.Where(t => t.Id != "blank").Concat(Templates.Helicopters))
+            {
+                var spec = t.Create(); spec.Paint.BaseColor = new[] { 0.75, 0.12, 0.10, 1 };
+                var g = DesignGenerator.Generate(spec);
+                var png = PlanePicture.RenderPng(g.Design, g.Meshes, null, 120);
+                AssertValidPng(png);
+                var px = Png.Decode(png, 4096, out int w, out int h)!;
+                Assert.Equal((264, 120), (w, h));
+                int drawn = 0, red = 0, edge = 0;
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                    {
+                        int i = (y * w + x) * 4; if (px[i + 3] < 128) continue;
+                        drawn++; if (px[i] > px[i + 1] + 25 && px[i] > px[i + 2] + 25) red++;
+                        if (x == 0 || y == 0 || x == w - 1 || y == h - 1) edge++;
+                    }
+                Assert.InRange(drawn / (double)(w * h), 0.06, 0.8);
+                Assert.True(red > drawn * 0.3, $"{t.Id}: {red} of {drawn} red");
+                Assert.Equal(0, edge);
+            }
+        }
+
         private static void AssertValidPng(byte[] png)
         {
             Assert.Equal(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, png.Take(8).ToArray());

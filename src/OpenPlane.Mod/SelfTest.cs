@@ -51,6 +51,7 @@ namespace OpenPlane.Mod
             public AircraftDefinition Def = null!;
             public Aircraft? Plane;
             public float StartAlt, MinAlt = float.MaxValue, MaxAlt = float.MinValue, MinSpeed = float.MaxValue, MaxSpeed;
+            public bool SystemsTold;
             public float LastAlt, LastSpeed, LastRadarAlt = float.MaxValue;
             public float Start;
             public bool Lost;
@@ -126,7 +127,7 @@ namespace OpenPlane.Mod
             foreach (var t in tracked) PitchAudit(t);
             foreach (var t in tracked) yield return StartCoroutine(Shot(t.Plane, t.Label, "1 air start", View.Chase));
             // From each OpenPlane plane's own cockpit: its interior, instruments and canopy.
-            foreach (var t in tracked.Where(t => t.Label.StartsWith("OpenPlane "))) yield return StartCoroutine(CockpitShot(t.Plane, t.Label));
+            foreach (var t in tracked) yield return StartCoroutine(CockpitShot(t.Plane, t.Label));
             yield return StartCoroutine(Watch(alive, 50f, 5f, keepStart: true));
             foreach (var t in tracked) yield return StartCoroutine(Shot(t.Plane, t.Label, "2 flying", View.Side));
             yield return StartCoroutine(Watch(alive, 36f, 5f, keepStart: true));
@@ -145,7 +146,11 @@ namespace OpenPlane.Mod
             //      hangar takes right now is tried again every 15 s.
             var usedCount = new Dictionary<Airbase, int>();
             var runs = new List<Takeoff>();
-            var waiting = Selected("runway").Where(_ => Phase("runway")).ToList();
+            var waiting = Selected("runway").Where(_ => Phase("runway")).Select(p => p.Definition).ToList();
+            // The stock helicopter flies the same take-off after ours, from the same pad: the town round it is as much a test as the helicopter.
+            var stockAfter = new Dictionary<AircraftDefinition, AircraftDefinition>();
+            foreach (var p in Selected("runway").Where(p => Phase("runway") && p.Definition.unitPrefab.GetComponentInChildren<RotorShaft>(true) != null))
+                if (!waiting.Contains(p.Donor)) { waiting.Add(p.Donor); stockAfter[p.Donor] = p.Definition; }
             var known = new HashSet<Aircraft>(UnitRegistry.allAircraft.Where(a => a != null));
             float phase = Time.time, lastTry = -999f;
             const float window = 300f, phaseLimit = 720f;
@@ -157,6 +162,8 @@ namespace OpenPlane.Mod
                     foreach (var p in waiting.ToList())
                     {
                         Airbase? used = null;
+                        var ourRun = stockAfter.TryGetValue(p, out var ourOne) ? runs.FirstOrDefault(r => r.Entry == ourOne) : null;
+                        if (ourOne != null && ourRun?.Done != true) { if (ourRun == null && !waiting.Contains(ourOne)) waiting.Remove(p); continue; }
                         // Our side's airbases first (a plane spawned at another side's base flies for that side), least used first.
                         // Only our side's airbases (at the enemy's the AI waits for a takeoff clearance that never comes), least used first.
                         var order = airbases.Where(a => a.CurrentHQ == hq || !airbases.Any(b => b.CurrentHQ == hq)).OrderBy(a => usedCount.TryGetValue(a, out var n) ? n : 0).ToList();
@@ -165,22 +172,23 @@ namespace OpenPlane.Mod
                             try
                             {
                                 if (runs.Count(r => r.Base == ab && !r.Done) >= 2) continue;
-                                if (!ab.CanSpawnAircraft(p.Definition)) continue;
-                                var r = ab.TrySpawnAircraft(null, p.Definition, default, new Loadout(), null, 0.5f);
+                                if (ourRun != null && ab != ourRun.Base) continue;
+                                if (!ab.CanSpawnAircraft(p)) continue;
+                                var r = ab.TrySpawnAircraft(null, p, default, new Loadout(), null, 0.5f);
                                 if (r.Allowed) { used = ab; break; }
                             }
-                            catch (Exception e) { Plugin.Log.LogInfo($"[SelfTest] spawn error for {p.Definition.unitName} at {ab.name}: {e.Message}"); }
+                            catch (Exception e) { Plugin.Log.LogInfo($"[SelfTest] spawn error for {p.unitName} at {ab.name}: {e.Message}"); }
                         }
                         if (used == null) continue;
                         usedCount[used] = (usedCount.TryGetValue(used, out var c) ? c : 0) + 1;
                         runs.Add(new Takeoff { Entry = p, Base = used, Queued = Time.time,
-                                               T = new Tracked { Label = "takeoff " + p.Definition.unitName, Def = p.Definition, FullTrace = true } });
+                                               T = new Tracked { Label = "takeoff " + (ourRun != null ? "stock " : "") + p.unitName, Def = p, FullTrace = true } });
                         waiting.Remove(p);
                     }
                 }
                 foreach (var r in runs.Where(r => !r.Bound && !r.Done))
                 {
-                    var a = UnitRegistry.allAircraft.FirstOrDefault(x => x != null && !known.Contains(x) && x.definition == r.Entry.Definition);
+                    var a = UnitRegistry.allAircraft.FirstOrDefault(x => x != null && !known.Contains(x) && x.definition == r.Entry);
                     if (a != null)
                     {
                         known.Add(a); r.Bound = true;
@@ -197,11 +205,12 @@ namespace OpenPlane.Mod
                     {
                         r.RollAt = since;
                         if (_film != null && r.T.Plane != null)
-                            _film.Add(new SelfTestFilm.Request { Plane = r.T.Plane, Label = r.Entry.Definition.unitName, Kind = SelfTestFilm.Kind.Takeoff, Seconds = 13f,
+                            _film.Add(new SelfTestFilm.Request { Plane = r.T.Plane, Label = r.Entry.unitName, Kind = SelfTestFilm.Kind.Takeoff, Seconds = 13f,
                                                                  Along = r.T.Plane.transform.forward, Priority = 2, Deadline = Time.time + 10f });
                     }
-                    if (r.AirborneAt < 0 && r.T.MaxAlt > r.T.StartAlt + 60) r.AirborneAt = since;
-                    var label = r.Entry.Definition.unitName;
+                    // (The game's own helicopter take-off ends 20 m up; with nothing to attack its pilot then comes down again.)
+                    if (r.AirborneAt < 0 && r.T.MaxAlt > r.T.StartAlt + (r.Rotor ? 20 : 60)) r.AirborneAt = since;
+                    var label = r.Entry.unitName;
                     if (!r.ShotGround && since >= 3f && !r.T.Lost && r.RollAt < 0)
                     {
                         yield return StartCoroutine(Shot(r.T.Plane, label, "3 on the ground", View.Front));
@@ -235,11 +244,11 @@ namespace OpenPlane.Mod
                                            : t.Lost ? "LOST"
                                            : r.RollAt < 0 ? $"never started its takeoff run (AI: {t.LastState})"
                                            : "still on the ground 90 s after starting its run");
-                if (r.AirborneAt >= 0 && !t.Lost) airborne++;
+                if (r.AirborneAt >= 0 && !t.Lost && !stockAfter.ContainsKey(r.Entry)) airborne++;
                 Line($"  {t.Label,-34} at {r.Base.name}: {result}, alt {t.StartAlt:0} -> {t.LastAlt:0} m (max {t.MaxAlt:0}), top speed {t.MaxSpeed:0} m/s {t.Note}");
                 Trace(t);
             }
-            foreach (var p in waiting) Line($"  takeoff {p.Definition.unitName}: no airbase would spawn it");
+            foreach (var p in waiting) Line($"  takeoff {p.unitName}: no airbase would spawn it");
             int planes = Phase("air") ? Selected("air").Count : Selected("runway").Count;
             // Flying = not lost and still clear of the ground at the end (a plane gliding in counts as down).
             int flying = tracked.Count(t => !t.Lost && t.LastRadarAlt > 20f && t.Label.StartsWith("OpenPlane "));
@@ -248,6 +257,7 @@ namespace OpenPlane.Mod
 
             if (Phase("landing")) yield return StartCoroutine(LandingPhase(hq, ours));
             if (Phase("weapons")) yield return StartCoroutine(WeaponsPhase(hq, ours));
+            if (Phase("systems")) yield return StartCoroutine(SystemsPhase(hq, ours));
             if (Phase("damage")) yield return StartCoroutine(DamagePhase(hq, ours));
 
             if (_film != null) yield return StartCoroutine(Showcase(hq, ours));
@@ -319,7 +329,8 @@ namespace OpenPlane.Mod
                 if (a.rb != null && !bodies.Contains(a.rb)) bodies.Add(a.rb);
                 float mass = bodies.Sum(rb => rb.mass);
                 if (!(mass > 0)) return;
-                var com = bodies.Aggregate(Vector3.zero, (acc, rb) => acc + rb.worldCenterOfMass * rb.mass) / mass;
+                // (In simple physics the one body's own position runs a step ahead of the plane as drawn: 2 m at this speed.)
+                var com = a.simplePhysics && a.rb != null ? a.transform.TransformPoint(a.rb.centerOfMass) : bodies.Aggregate(Vector3.zero, (acc, rb) => acc + rb.worldCenterOfMass * rb.mass) / mass;
                 var fwd = a.transform.forward; var up = a.transform.up;
                 // Each control surface sits on its part's own object (parts leave the plane's hierarchy in full physics).
                 var pitchParts = new HashSet<AeroPart>(parts.OfType<AeroPart>().Where(p => p.GetComponents<ControlSurface>().Any(c => c != null && !c.flap && Mathf.Abs(c.pitchRange) > 0.01f)));
@@ -362,17 +373,19 @@ namespace OpenPlane.Mod
 
         private sealed class Takeoff
         {
-            public RegisteredPlane Entry = null!;
+            public AircraftDefinition Entry = null!;
             public Airbase Base = null!;
             public Tracked T = null!;
             public float Queued, AirborneAt = -1, RollAt = -1;
+            /// <summary>A helicopter.</summary>
+            public bool Rotor => T?.Def?.unitPrefab != null && T.Def.unitPrefab.GetComponentInChildren<RotorShaft>(true) != null;
             public bool Bound, Done, ShotGround, ShotRoll, ShotClimb, ShotLost;
             public string? Result;
         }
 
         // ------------------------------------------------------------------ screenshots
 
-        private enum View { Chase, Side, Front, ChaseLow }
+        private enum View { Chase, Side, Front, ChaseLow, Under }
         private Camera? _cam;
         private RenderTexture? _rt;
         private Texture2D? _tex;
@@ -406,6 +419,7 @@ namespace OpenPlane.Mod
                     View.Side => right * 1.0f - fwd * 0.15f + up * 0.12f,
                     View.Front => fwd * 0.8f + right * 0.45f + up * 0.18f,
                     View.ChaseLow => -fwd * 0.9f + right * 0.3f + up * 0.08f,
+                    View.Under => fwd * 0.55f + right * 0.7f - up * 0.4f,
                     _ => -fwd * 0.85f + right * 0.35f + up * 0.3f,
                 };
                 float dist = size * 1.15f + 3f;
@@ -446,6 +460,8 @@ namespace OpenPlane.Mod
             {
                 if (plane == null) yield break;
                 if (_cam == null) SetUpCamera();
+                float away = SelfTestFilm.Centre(plane.transform.position);
+                if (away > 1100f) Line($"    (cockpit pictures of {label}: {away / 1000:0} km from the world's centre, moved there for them)");
                 var eye = plane.cockpitViewPoint != null ? plane.cockpitViewPoint : (plane.cockpit != null ? plane.cockpit.transform : plane.transform);
                 float fov = _cam!.fieldOfView, near = _cam.nearClipPlane;
                 _cam.fieldOfView = 75f; _cam.nearClipPlane = 0.02f;
@@ -608,6 +624,12 @@ namespace OpenPlane.Mod
                 return;
             }
             if (t.Recorder == null) { t.Recorder = FlightRecorder.Attach(t.Plane); t.Steady = CockpitSteadiness.On(t.Plane); }
+            if (!t.SystemsTold && since > 8f && t.Plane.definition is AircraftDefinition told && PlaneSystems.Signatures.ContainsKey(told))
+            {
+                t.SystemsTold = true;
+                try { Plugin.Log.LogInfo($"[SelfTest] {t.Label}: {PlaneSystems.Report(t.Plane)}"); }
+                catch (Exception e) { Plugin.Log.LogWarning($"[SelfTest] {t.Label}: systems check failed: {e.Message}"); }
+            }
             float alt = t.Plane.transform.position.GlobalY();
             float spd = t.Plane.rb != null ? t.Plane.rb.velocity.magnitude : 0;
             t.LastAlt = alt; t.LastSpeed = spd;

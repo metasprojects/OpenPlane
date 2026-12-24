@@ -18,6 +18,9 @@ namespace OpenPlane.Mod
             public string Style = "";
             public int Wear;
             public Texture2D Shade = null!, Normal = null!;
+            /// <summary>The shade as see-through black, for laying panel lines and rivets over paint; made when first asked for.</summary>
+            public Texture2D? Lines;
+            public byte[]? Dark;
             /// <summary>Metal (red) and shine (alpha) for each tenth of metalness asked for.</summary>
             public readonly Dictionary<int, Texture2D> Metal = new Dictionary<int, Texture2D>();
             public Task<SkinTexture?>? Job;
@@ -54,6 +57,24 @@ namespace OpenPlane.Mod
             t.Metal[m] = tex;
             if (t.Shine != null) FillMetal(t, m, tex);
             return tex;
+        }
+
+        /// <summary>The tile's panel lines, rivets and wear as see-through black (see <see cref="Tile.Lines"/>).</summary>
+        public static Texture2D LinesOf(Tile t)
+        {
+            if (t.Lines != null) return t.Lines;
+            t.Lines = Plain($"OpenPlane skin {t.Style}|{t.Wear} lines", TextureFormat.RGBA32, true, new Color32(0, 0, 0, 0));
+            if (t.Dark != null) FillLines(t);
+            return t.Lines;
+        }
+
+        private static void FillLines(Tile t)
+        {
+            var px = new byte[t.Dark!.Length * 4];
+            for (int i = 0; i < t.Dark.Length; i++) px[i * 4 + 3] = t.Dark[i];
+            t.Lines!.SetPixelData(px, 0);
+            t.Lines.Apply(true, false);
+            t.Lines.Compress(true);
         }
 
         private static Texture2D Plain(string name, TextureFormat format, bool linear, Color32 c, int size = Size)
@@ -108,6 +129,8 @@ namespace OpenPlane.Mod
                     t.Normal.SetPixelData(nm, 0);
                     t.Normal.Apply(true, false);
                     t.Normal.Compress(true);
+                    t.Dark = s.Dark();
+                    if (t.Lines != null) FillLines(t);
                     t.Shine = s.Shine;
                     foreach (var kv in t.Metal) if (kv.Value != null) FillMetal(t, kv.Key, kv.Value);
                     Plugin.Log.LogInfo($"Skin detail ready: {t.Style}, wear {t.Wear}.");

@@ -13,12 +13,18 @@ namespace OpenPlane.Core.Skin
         public readonly List<float> Normals = new List<float>();
         public readonly List<float> Uvs = new List<float>();
         public readonly List<int> Triangles = new List<int>();
+        /// <summary>For each vertex of a wing piece's skin: how far along its span and back along its chord it is (0..1), and 1 on the upper side, -1 under it or <see cref="End"/> on its ends.</summary>
+        public readonly List<float> Places = new List<float>();
+
+        /// <summary>The side of the faces that close a piece: they take the colour of the edge they touch.</summary>
+        public const int End = 2;
 
         public int Add(Vec3 p, Vec3 n, double u, double v)
         {
             Positions.Add((float)p.X); Positions.Add((float)p.Y); Positions.Add((float)p.Z);
             Normals.Add((float)n.X); Normals.Add((float)n.Y); Normals.Add((float)n.Z);
             Uvs.Add((float)u); Uvs.Add((float)v);
+            Places.Add(0); Places.Add(0); Places.Add(0);
             return Positions.Count / 3 - 1;
         }
 
@@ -47,7 +53,8 @@ namespace OpenPlane.Core.Skin
     {
         private readonly WingPanel _w;
         private readonly Vec3 _rl, _rt, _tl, _tt, _up, _spanDir, _rootMid;
-        private readonly double _spanLen, _tc;
+        private readonly double _spanLen, _tc, _tcTip;
+        private readonly WingSection? _section;
         private readonly bool _freeTip;
         private readonly List<(double s0, double s1, double f0, double f1)> _lead = new List<(double, double, double, double)>();
         private readonly List<(double s0, double s1, double f0, double f1)> _trail = new List<(double, double, double, double)>();
@@ -63,6 +70,8 @@ namespace OpenPlane.Core.Skin
             var up = Vec3.FromArray(w.Up);
             _up = up.LengthSquared > 1e-9 ? up.Normalized : new Vec3(0, 1, 0);
             _tc = w.ThicknessRatio > 0 ? System.Math.Max(0.02, System.Math.Min(0.3, w.ThicknessRatio)) : 0.1;
+            _section = WingSection.Of(w.Section);
+            _tcTip = _section?.TipThickness ?? _tc;
             _freeTip = freeTip;
             _rootMid = (_rl + _rt) / 2;
             var span = (_tl + _tt) / 2 - _rootMid;
@@ -137,10 +146,28 @@ namespace OpenPlane.Core.Skin
         }
 
         /// <summary>Half the thickness of the section (as a share of its chord) for a thickness ratio of 1, closing to a point at the end.</summary>
-        public static double HalfThickness(double x)
-            => 5 * (0.2969 * System.Math.Sqrt(x) - 0.1260 * x - 0.3516 * x * x + 0.2843 * x * x * x - 0.1036 * x * x * x * x);
+        public static double HalfThickness(double x, bool sharp = false)
+            => sharp ? 2 * x * (1 - x) : 5 * (0.2969 * System.Math.Sqrt(x) - 0.1260 * x - 0.3516 * x * x + 0.2843 * x * x * x - 0.1036 * x * x * x * x);
 
         private static double Clamp01(double v) => v < 0 ? 0 : v > 1 ? 1 : v;
+
+        /// <summary>Where a point lies between four corners: along the span (0 root, 1 tip) and back from the front edge (0..1); beyond that range outside them.</summary>
+        public static (double t, double f) PlaceIn(Vec3 p, Vec3 rl, Vec3 rt, Vec3 tl, Vec3 tt)
+        {
+            double t = 0.5, f = 0.5;
+            for (int i = 0; i < 12; i++)
+            {
+                var front = Vec3.Lerp(rl, tl, t); var back = Vec3.Lerp(rt, tt, t);
+                var miss = p - (front + (back - front) * f);
+                var dt = (tl - rl) * (1 - f) + (tt - rt) * f; var df = back - front;
+                double a = dt.LengthSquared, b = Vec3.Dot(dt, df), c = df.LengthSquared, u = Vec3.Dot(miss, dt), v = Vec3.Dot(miss, df), det = a * c - b * b;
+                if (det < 1e-14) break;
+                double st = (u * c - v * b) / det, sf = (a * v - b * u) / det;
+                t = System.Math.Max(-5, System.Math.Min(6, t + st)); f = System.Math.Max(-5, System.Math.Min(6, f + sf));
+                if (System.Math.Abs(st) + System.Math.Abs(sf) < 1e-9) break;
+            }
+            return (t, f);
+        }
 
         /// <summary>The fixed panel itself.</summary>
         public SkinMesh Panel() => Piece(_rl, _rt, _tt, _tl, false, false);
@@ -189,7 +216,11 @@ namespace OpenPlane.Core.Skin
 
             var tipOut = _spanDir;
             var rows = new List<Row>();
-            foreach (var t in stations) rows.Add(MakeRow(Vec3.Lerp(rl, tl, t), Vec3.Lerp(rt, tt, t), us, moving && !leading && !nose));
+            foreach (var t in stations) {
+                var row = MakeRow(Vec3.Lerp(rl, tl, t), Vec3.Lerp(rt, tt, t), us, moving && !leading && !nose);
+                row.T = t; row.Us = us;
+                rows.Add(row);
+            }
             var first = rows[0]; var last = rows[rows.Count - 1];
 
             // The skin: over the top, and under the bottom, each row to the next.
@@ -222,8 +253,12 @@ namespace OpenPlane.Core.Skin
             public double[] Half = new double[0];
             /// <summary>How fast the half thickness grows towards the end, per metre.</summary>
             public double[] Slope = new double[0];
+            /// <summary>How fast the middle line rises towards the end, per metre (camber).</summary>
+            public double[] Lean = new double[0];
             public Vec3 Up, Chord;
             public bool Rounded;
+            public double T;
+            public double[] Us = new double[0];
         }
 
         private Row MakeRow(Vec3 a, Vec3 b, double[] us, bool rounded)
@@ -234,13 +269,18 @@ namespace OpenPlane.Core.Skin
             var c = len > 1e-9 ? chord / len : new Vec3(0, 0, -1);
             var up = _up - c * Vec3.Dot(_up, c);
             up = up.LengthSquared > 1e-9 ? up.Normalized : _up;
+            double tc = _tcTip == _tc ? _tc : _tc + (_tcTip - _tc) * Clamp01(SpanOf((a + b) / 2));
+            bool sharp = _section?.Sharp == true;
             double Half(double u)
             {
                 double x = xa + (xb - xa) * u, full = ca + (cb - ca) * u;
                 double min = x <= 0 ? 0 : System.Math.Min(0.004, 0.0015 * full);
-                return System.Math.Max(min, HalfThickness(x) * _tc * full);
+                return System.Math.Max(min, HalfThickness(x, sharp) * tc * full);
             }
-            var mid = new List<Vec3>(); var half = new List<double>(); var slope = new List<double>();
+            // The camber: how far the middle line stands over the chord, and how steeply it rises towards the end.
+            Vec3 Rise(double u) => _section == null ? Vec3.Zero : up * (_section.Line(xa + (xb - xa) * u) * (ca + (cb - ca) * u));
+            double Lean(double u) => _section == null ? 0 : _section.Slope(xa + (xb - xa) * u);
+            var mid = new List<Vec3>(); var half = new List<double>(); var slope = new List<double>(); var lean = new List<double>();
             if (rounded)
             {
                 // The rounded front: a half circle about the hinge line, turning inside the wing.
@@ -248,7 +288,8 @@ namespace OpenPlane.Core.Skin
                 foreach (double deg in new[] { 90.0, 65, 40, 18 })
                 {
                     double r = deg * System.Math.PI / 180;
-                    mid.Add(a - c * (h0 * System.Math.Sin(r)));
+                    mid.Add(a - c * (h0 * System.Math.Sin(r)) + Rise(0));
+                    lean.Add(Lean(0));
                     half.Add(h0 * System.Math.Cos(r));
                     slope.Add(deg >= 90 ? 1e6 : System.Math.Tan(r));
                 }
@@ -256,15 +297,16 @@ namespace OpenPlane.Core.Skin
             for (int i = 0; i < us.Length; i++)
             {
                 double u = us[i];
-                mid.Add(Vec3.Lerp(a, b, u));
+                mid.Add(Vec3.Lerp(a, b, u) + Rise(u));
+                lean.Add(Lean(u));
                 half.Add(Half(u));
                 double x = xa + (xb - xa) * u;
-                if (x <= 1e-6 && xa <= 1e-6) { slope.Add(1e6); continue; }
+                if (x <= 1e-6 && xa <= 1e-6 && !sharp) { slope.Add(1e6); continue; }
                 const double d = 1e-3;
                 double u0 = System.Math.Max(0, u - d), u1 = System.Math.Min(1, u + d);
                 slope.Add(len > 1e-9 ? (Half(u1) - Half(u0)) / ((u1 - u0) * len) : 0);
             }
-            return new Row { Mid = mid.ToArray(), Half = half.ToArray(), Slope = slope.ToArray(), Up = up, Chord = c, Rounded = rounded };
+            return new Row { Mid = mid.ToArray(), Half = half.ToArray(), Slope = slope.ToArray(), Lean = lean.ToArray(), Up = up, Chord = c, Rounded = rounded };
         }
 
         private (double u, double v) Uv(Vec3 p, int side)
@@ -280,11 +322,19 @@ namespace OpenPlane.Core.Skin
             for (int i = 0; i < ids.Length; i++)
             {
                 var p = r.Mid[i] + r.Up * (side * r.Half[i]);
-                var n = (r.Up * side - r.Chord * r.Slope[i]).Normalized;
+                var n = (r.Up * side - r.Chord * (r.Slope[i] + side * r.Lean[i])).Normalized;
                 var (u, v) = Uv(p, side);
                 ids[i] = m.Add(p, n, u, v);
+                Place(m, ids[i], r, i, side);
             }
             return ids;
+        }
+
+        /// <summary>Notes where a corner lies on the piece: along its span, back along its chord, and its side.</summary>
+        private static void Place(SkinMesh m, int id, Row r, int i, int side)
+        {
+            int at = i - (r.Mid.Length - r.Us.Length), k = id * 3;
+            m.Places[k] = (float)r.T; m.Places[k + 1] = at < 0 ? 0 : (float)r.Us[at]; m.Places[k + 2] = side;
         }
 
         /// <summary>A flat face across the thickness between two rows, at one end of them; facing forwards (-1) or back (1).</summary>
@@ -292,7 +342,7 @@ namespace OpenPlane.Core.Skin
         {
             if (a.Half[i] + b.Half[i] < 1e-5) return;
             var n = a.Chord * facing;
-            int A(Row r, int side) { var p = r.Mid[i] + r.Up * (side * r.Half[i]); var (u, v) = Uv(p, 1); return m.Add(p, n, u, v); }
+            int A(Row r, int side) { var p = r.Mid[i] + r.Up * (side * r.Half[i]); var (u, v) = Uv(p, 1); int id = m.Add(p, n, u, v); Place(m, id, r, i, SkinMesh.End); return id; }
             m.Quad(A(a, 1), A(b, 1), A(b, -1), A(a, -1));
         }
 
@@ -311,6 +361,7 @@ namespace OpenPlane.Core.Skin
                         var n = round ? (r.Up * (side * cos) - r.Chord * (System.Math.Min(4, r.Slope[i]) * cos * 0.5) + outward * System.Math.Max(0.02, sin)).Normalized : outward;
                         var (u, v) = Uv(p, side);
                         ids[i] = m.Add(p, n, u, v);
+                        Place(m, ids[i], r, i, SkinMesh.End);
                     }
                     rings.Add(ids);
                 }

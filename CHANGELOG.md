@@ -1,5 +1,143 @@
 # Changelog
 
+## 0.2.4 (2026-12-23)
+
+Cockpits and getting started:
+
+- Your own screens and head-up display: choose what is shown and drag it to where you want it. Speed, height, heading, climb, g,
+  engine, fuel, weapon, rounds, gear, warnings and more, as a number or a bar; on the head-up display also a gun cross, the
+  flight path and the horizon, which lie over the world outside. Six ready layouts to start from (select a screen or the
+  head-up display's glass).
+- In a slim fighter the head-up display's glass keeps its full size and height, so you look through it, not over it.
+- Planes that hover count as such for the game's landing camera (its picture is on the camera page with the wheels down).
+- A finished plane opened without its builder file keeps the extra pages of its screens.
+- Windows and holes: cabin windows in a row, portholes, cockpit side windows, open doors, gun ports and cooling slots (Add, Window
+  or hole). They are really cut out of the body, with a raised frame round them, and slide over the skin when you move them. Round,
+  square or slanted, dark or see-through, on one side or both.
+- Bodies: twelve ready-made cross-sections with a picture of each, among them sharp-sided and flat-faced stealth shapes, a double
+  bubble, a spine and side intakes. Copy a ring's shape to other rings or another plane, blend from one shape to another, and keep
+  your own shapes for every plane.
+- Bodies: nose and tail shapes in one click (cone, pointed, slim round, round, flat, or open as an intake or nozzle). Then set the
+  length and how high the tip is.
+- A body keeps its sharp edges when you change how many sides it has.
+- A stock plane's whole cockpit in yours (the Revoker's, Vortex's, Ifrit's, Compass's, Cricket's or
+  Brawler's): its panel, screens, seat, stick and throttle, warning lights and head-up display, copied from your own game
+  when it starts and working for your plane. Move and scale it to fit, or take only the inside or only the displays (Cockpit,
+  "A stock plane's cockpit").
+- The builder draws the outline of that cockpit in your plane and picks the size that fits the body: the game's cockpits are
+  wider than most fighters. It is made smaller about the pilot's eye, so from the seat it looks the same. When one can't fit,
+  it says so.
+- See what the pilot sees while you work: a small picture from the pilot's eye, how far down you can look over the nose, and a
+  warning when an instrument, the head-up display or the way ahead is hidden.
+- You see more of the runway from the cockpit kits: the panel's hood falls away ahead of you, and the head-up display's foot is
+  let into it. (A plane you saved keeps the cockpit it has; pick the kit again to get this one.)
+- Dials and screens are quicker to place: click the panel to put one there facing the pilot, make it smaller or bigger, and
+  line up or space out several at once.
+- With no planes yet, the game's main menu says so and adds the four starter planes in one click. The mod alone, as mod
+  managers install it, showed nothing at all before.
+- Put a part on the skin: press Shift+G, move the mouse over the plane and click. The part stands on the surface and turns to
+  match it. The magnet can also snap moves to edges and points, not only to the grid.
+- Ready-made details: aerials, an air scoop, louvres, exhaust stubs, a pitot tube, a camera ball, a refuelling probe and more
+  (Add, Detail). They land on the skin and can be reshaped like any other part.
+- My parts: keep any part, or several together, and use it in your other planes (right-click, Keep in My parts). Save one as
+  a small file to send to a friend.
+- Ctrl+click adds a part to the selection or takes it out, in the view and in the list. It only took parts out before.
+- A Feedback button at the top of the app: a problem report is copied and the right form opens.
+
+Systems:
+
+- Your plane's own sensors: radar (reach and how far to the side it looks), infrared search, targeting pod, radar
+  warning, flares and chaff, jammer. Its radar size comes from its shape, seen from every side; coatings, hidden intakes
+  and shielded exhausts lower it, for weight and price. Engine heat and visible range follow the design too.
+- Engines: thrust by height and speed for each kind. Ramjets push only at speed, and electric motors run on a battery.
+  Thrust-vectoring nozzles. The flight check gives the range.
+- Swing wings, gun turrets, armour and self-sealing tanks, weapon bays with doors of their own, price and rank, and what the
+  AI uses the plane for.
+- Tilt-rotors and tilt-wings: tick "Tilts up to hover" on a propeller engine and it tilts up to take off straight up and
+  forward to fly. Nacelles and the wing, or its outer part, can tilt with it. They are built on the game's own tilt-wing.
+- Propellers pull in the game what the flight check says. They pulled almost twice as much, so take-offs were too short.
+- The runway a plane needs is its stock plane's own, not 1,200 m for every plane; one that hovers needs none.
+- The map marker, the hangar button and the damage picture over the HUD show your plane, not the stock one. Each area of
+  the drawing turns yellow and red as the part under it is hit.
+- Hosts can let computer pilots fly your planes, on both sides (AiFliesOpenPlanePlanes in the mod's settings; off).
+- Folding wings: the outer part turns up by itself when you park and shut the engine down (experimental: needs the
+  plane's own airframe, Settings).
+- Your own missiles and bombs: shape the body, nose, fins and wings, and pick warhead, fuel and burn. The builder shows
+  their weight, reach and speed, and they fly with the seeker of the game's weapon nearest to them.
+- Planes weigh what real planes of their size do: the estimate left out what strong engines ask of the airframe, so a fighter
+  the size of a Gripen came out at 2.7 tonnes instead of 5. Saved planes without a weight of their own get heavier; to keep
+  the old one, type it into "Empty weight" in the builder.
+- The area rule: a chart of the plane's cross-section along its length, and the drag it makes near the speed of sound.
+
+- Engines that sit well above or below the balance point no longer pitch a plane with a small tail out of control: the game
+  trims out what its tail can't hold (a gunship climbed into a loop).
+- Turrets count in the balance: the game loads a few hundred kilos for each, and the flight check says when they pull the
+  balance point back.
+- Helicopters (a preview, off unless you turn on Experimental, Helicopters in the mod's settings; a small one can be damaged
+  when it appears on the ground): a design with one main rotor is built on the game's helicopter with a tail rotor. Its skids or
+  wheels, mast and tail rotor are its own, and the skids' legs lean in to the belly. Its main rotors are drawn as designed: your
+  number of blades, and coaxial or tandem pairs turning opposite ways (one rotor system between them does the lifting). The
+  balance point sits under the mast (the thin tail boom weighed as much as the cabin).
+- A plane with one nose wheel on a stock plane with two nose legs stands on both, side by side under its nose.
+- Planes are balanced with their weapons on, not only empty: missiles behind the balance point left a small jet so touchy that it
+  tumbled. The flight check says when your stations do that.
+- Turrets on the back or belly stand on the skin, rotor masts reach down to the body (a tall one gets a fairing), and a wheel leg
+  that ends short of the body gets a strut. The builder shows them where the game has them.
+- A helicopter is hit where its own body is. The stock one's hit boxes stayed, so a small helicopter touched the ground with a
+  belly nobody saw.
+- Helicopter cabins with the pilot to one side have a second seat, stick and panel for the copilot.
+- AI pilots of a plane with turrets fly past the target and let the turrets shoot. They dived at it as if the turret were a nose gun.
+
+Shape:
+
+- Wing sections: camber, reflex, sharp fronts, thinner tips, with a drawing. They change lift and trim.
+- Moving parts: any shape can turn or slide with the gear, airbrake, canopy, weapon bay, throttle, speed or stick, or
+  spin. Try them in the builder.
+- Open cockpits with a tub, sill and fittings, a canopy that fits the body and opens on the ground, dials with numbers,
+  and levers that stand up. The cockpit kits are made to the width of the body, so nothing sticks out of a slim nose.
+- Engines and propellers have real shapes: intake lip, fan, nozzle petals, exhaust stubs, and blades that twist (they
+  were pitched the wrong way). Propellers go up to 12 m.
+- Bodies can be open at the nose or tail, for intakes and nozzles you can see into.
+- Pylons fit the plane: each one runs from the skin of the wing down to its station, in the plane's colour. The stock
+  plane's pylons were made for its own wing and could float under yours (they did on the OP-1 Wren).
+
+Paint:
+
+- A brush: paint straight on the plane, with patterns and mirroring. Panel lines and rivets stay on top.
+- Planes from Flyout keep the paint they had there (convert an older one again to get it).
+
+Fixed:
+
+- Converted planes drew some mirrored bodies twice.
+- The builder drew its blue seat bubble over a plane's own canopy.
+- Kit levers lay flat (put the kit in again on a saved plane).
+- Some saved planes reopened as fixed shapes that could not be edited, and a finished plane opened without its editable
+  file lost its skids, rotors, swing wings and moving parts.
+- Some body pieces of a Flyout plane came out inside out: painted cockpit screens that only showed from the front, the
+  inner walls of weapon bays, gear bays and intakes, and skins that fold back into themselves. Every piece shows the side it
+  shows in Flyout now, and paint on a painted screen is no longer scrambled (convert the plane again to get it).
+- Planes with many painted pictures convert faster and take less memory.
+- Painting a folding wing gave it half the detail it should have.
+- Ticking "Folds up when parked" (or tilting only the outer wing) moved the plane's balance and could call a stable plane
+  unstable. A cut wing now lifts exactly where the wing in one piece does, in the app and in the game.
+- Own airframe: lamps, navigation lights and wingtip vapour hang on the wing piece they sit on, so they fold, sweep and
+  break off with it. The builder shows it too, with weapons, guns and decals.
+- Stations the stock plane lets you load only one at a time can be loaded together when yours are far enough apart.
+- The builder draws the weapon bay doors on the belly where the game cuts them, opens them with a slider so you can look
+  inside, and says when there is too little body for doors.
+- The builder's panels show their numbers (price, weight, radar size, a weapon's range) as you change things, not only
+  after you click away. The swing wing's "Swept by" list named the stock plane.
+- Own airframe: the body had no air drag in the game at all, so planes ran far too fast (the Lanner 535 m/s near the
+  ground, where its stock plane does 380), and the wings hung on sprung hinges that let them twist and shake. The body
+  has its drag now, with the gear down too, and the wings are fixed joints.
+- Drawn fans turn on every jet.
+- With the stock livery, a plane with several colours only got the livery on one of them.
+- Two weapons on one hardpoint, or a weapon the stock plane has no room for: the plane's own weapons come first now, and
+  the mod says so when one doesn't fit. A mission that bans a weapon bans your version of it.
+- The flight check says when the stock plane a design is built on has the wrong kind of engine for it.
+- A long list of unsaved planes pushed the templates off the Build page: it shows the newest three.
+- The template cards show the planes in 3D, and stock planes go by the names the game uses.
+
 ## 0.2.3 (2026-12-23)
 
 Fixes for the plane you fly yourself, and for AI pilots on game 0.35.

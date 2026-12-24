@@ -10,6 +10,7 @@ namespace OpenPlane.Mod
     // - flight: an attitude ball with airspeed, altitude, heading, g and angle of attack;
     // - engine: engine speed, throttle and fuel as bars with numbers;
     // - nav: a heading needle with heading, height above the ground and climb rate.
+    // - own: the page the player laid out (OwnPage.cs).
     // A lever with "reads" moves: throttle (forward with the throttle), gear (down with the gear), stick (with pitch and roll).
     // Each instrument's frame: the face looks along local +z (towards the pilot), 12 o'clock is local +y, and seen from the
     // pilot local -x is to the right (see AddInstruments).

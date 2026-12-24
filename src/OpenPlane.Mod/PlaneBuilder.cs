@@ -44,6 +44,10 @@ namespace OpenPlane.Mod
             public Material? Skin;
             public List<MeshRenderer> Wings = new List<MeshRenderer>();
             public Mesh? Body;
+            /// <summary>The plane's paint sheet, for wing pieces drawn on parts of their own; null when nothing is painted.</summary>
+            public Material? Paint;
+            /// <summary>The panel lines and rivets over it; null for a smooth skin.</summary>
+            public Material? PaintLines;
         }
         private static Drawn? _drawn;
         /// <summary>The object that holds a design's cockpit, on the stock cockpit part.</summary>
@@ -62,11 +66,17 @@ namespace OpenPlane.Mod
             _donorParams = donor.aircraftParameters;
             _donorDef = donor;
             if (report != null) report.BuiltOn = _donorName;
-            try { ApplyInner(def, donor, design, meshes); }
-            finally { _report = null; _decalImages = null; }
+            var notes = new List<string>();
+            try { _tiltPose = PlaneTilt.Forward(def.unitPrefab, notes); }
+            catch (Exception e) { notes.Add("tilting wings not turned: " + e.Message); }
+            try { ApplyInner(def, donor, design, meshes, notes); }
+            finally { _tiltPose?.Restore(); _tiltPose = null; _report = null; _decalImages = null; }
         }
 
-        private static void ApplyInner(AircraftDefinition def, AircraftDefinition donor, AircraftDesign design, List<MeshData> meshes)
+        /// <summary>A tilt-wing's wings turned forward while the plane is fitted; null on any other stock plane.</summary>
+        private static PlaneTilt.Pose? _tiltPose;
+
+        private static void ApplyInner(AircraftDefinition def, AircraftDefinition donor, AircraftDesign design, List<MeshData> meshes, List<string> notes)
         {
             var credit = design.Origin?.Source == "flyout"
                 ? $"Converted from Flyout with OpenPlane. Original craft \"{design.Origin.CraftName}\"" +
@@ -88,7 +98,6 @@ namespace OpenPlane.Mod
             var prefab = def.unitPrefab;
             var root = prefab.transform;
             var aircraft = prefab.GetComponent<Aircraft>();
-            var notes = new List<string>();
 
             // The stock centre of gravity, measured before any step changes the copy.
             var donorCg = DonorCg(prefab);
@@ -107,7 +116,9 @@ namespace OpenPlane.Mod
             // OpenPlane 0.2 preview: the design's own wings, tail and control surfaces (built last, below). Their weight sits
             // where the design has it, so the design moves a little against the stock plane to keep its centre of gravity.
             OwnPlan? own = null;
-            if (aircraft != null && WantsOwnAirframe(design))
+            // (The stock tilt-wing's joints, engines and hover control are one piece of work: its parts stay.)
+            if (aircraft != null && _tiltPose != null && WantsOwnAirframe(design)) notes.Add("own airframe skipped: a tilt-wing keeps the stock plane's parts");
+            else if (aircraft != null && !design.IsHelicopter() && WantsOwnAirframe(design))
             {
                 try
                 {
@@ -119,14 +130,25 @@ namespace OpenPlane.Mod
             }
             Vector3 ToRoot(double[] p) => new Vector3((float)p[0], (float)p[1], (float)p[2]) + offset;
 
+            // The game hangs each turret's weight where it sits, once the plane is loaded: a pair at the back moves the balance point back.
+            loadedCg = WithTurrets(loadedCg, design, flight, ToRoot, notes);
+            Vector3 Balance() => OwnAirframe.Contains(def) ? WithTurrets(ToRoot(flight.CenterOfMass), design, flight, ToRoot, null) : loadedCg;
+
             _stockPiecesPass = null;
+            _seated.Clear();
+            Step("signature", notes, () => PlaneSystems.ApplySignature(def, donor, design, meshes, notes));
+            if (aircraft != null) Step("sensors", notes, () => PlaneSystems.ApplySensors(prefab, aircraft, design, notes));
+            if (aircraft != null) PlaneFittings.Apply(prefab, aircraft, donor, design, meshes, ToRoot, notes, Step);
+            Step("pictures", notes, () => PlanePictures.Make(def, design, meshes, offset, notes));
+            Step("price", notes, () => PlaneSystems.ApplyPrice(def, donor, design, flight, notes));
+            Step("role", notes, () => PlaneSystems.ApplyRole(def, design, flight, notes));
             if (design.IsHelicopter())
             {
-                ApplyHelicopter(def, donor, prefab, aircraft, design, meshes, flight, offset, ToRoot, massRatio, notes);
+                ApplyHelicopter(def, donor, prefab, aircraft, design, meshes, flight, offset, ToRoot, massRatio, stockLoadedCg, loadedCg, notes);
                 Plugin.Log.LogInfo($"  {design.Name} (helicopter): length {stats.LengthM:0.0} m, empty {flight.EmptyMassKg:0} kg. " + string.Join("; ", notes));
                 return;
             }
-            Step("skin", notes, () => HideSkinAndDraw(prefab, aircraft, design, meshes, offset, notes));
+            Step("skin", notes, () => HideSkinAndDraw(def, prefab, aircraft, design, meshes, offset, notes));
             // The moving surfaces' drawn pieces, before the lift step links them to stock control surfaces.
             var movingPieces = new Dictionary<string, Transform>(_movingVisuals.ToDictionary(k => k.Key, v => v.Value.pivot));
             Step("aerodynamics", notes, () => RetuneAero(prefab, design, stats, donor, ToRoot, donorCg, notes));
@@ -136,19 +158,34 @@ namespace OpenPlane.Mod
                 Step("flaps", notes, () => ScaleHighLift(prefab, stockAero, notes));
             }
             Step("drag", notes, () => ScaleDrag(prefab, donor, stats, notes));
-            Step("engines", notes, () => ScaleEngines(prefab, design, notes));
+            Step("shock drag", notes, () => ShockDrag.Fit(prefab, flight, notes));
+            Step("engines", notes, () => PlaneEngines.Scale(prefab, design, flight, massRatio, notes, Change, Warn));
+            Step("exhausts", notes, () => PlaneEngines.PlaceExhausts(prefab, design, meshes, ToRoot, notes));
+            Step("thrust vectoring", notes, () => PlaneEngines.Vectoring(prefab, design, notes));
             Step("mass", notes, () => SetMass(def, donor, prefab, flight, notes));
             Step("fuel", notes, () => ScaleFuel(prefab, flight, notes));
-            if (SwingWing.Any(design)) Change("Its swing wings stay forward in the game for now; they sweep from the next update.");
+            if (SwingWing.Any(design) && own == null) Change("Its swing wings stay forward: they sweep in the game on the plane's own airframe (Settings, Experimental).");
+            if (own == null && design.Wings.Any(w => w.FoldDeg.HasValue)) Change("Its wings stay spread: they fold in the game on the plane's own airframe (Settings, Experimental).");
             Step("weapons", notes, () => FitWeapons(def, donor, prefab, design, flight, meshes, ToRoot, own?.Dead, notes));
             if (stockAero != null) Step("joints", notes, () => StrengthenJoints(prefab, donor, stockAero, flight, notes));
             if (own != null)
                 Step("own airframe", notes, () => BuildOwnAirframe(def, prefab, aircraft!, design, flight, own, ToRoot, loadedCg, stockAero, movingPieces, notes));
-            // A plane on its own airframe balances where the design does: its own gear goes where the design has it.
-            if (OwnAirframe.Contains(def))
-                Step("landing gear", notes, () => FitOwnGear(def, prefab, design, flight, ToRoot, ToRoot(flight.CenterOfMass), loadedCg, notes));
+            // Balanced so far without weapons; a hovering plane is held up between empty and its usual load.
+            var held = Balance();
+            if (stockAero != null && _tiltPose == null) Step("balance with weapons", notes, () => held = BalanceWithWeapons(def, prefab, flight, stats, Balance(), stockAero, notes));
+            Step("hover", notes, () => PlaneHover.Fit(prefab, def, donor, design, flight, ToRoot, held, notes, Change, Warn));
+            Step("tilting", notes, () => PlaneTilt.Fit(prefab, def, donor, design, flight, notes, Change, Warn));
+            // With every nozzle in its place: a push far off the balance point that the tail can't hold.
+            if (stockAero != null)
+                Step("thrust line", notes, () => ThrustLine.Fit(prefab, flight, Balance(), MeasurePitch(prefab, Balance(), stockAero).Control,
+                    prefab.GetComponentsInChildren<ControlSurface>(true).Where(c => c != null).Select(c => Mathf.Abs(c.pitchRange)).DefaultIfEmpty(0).Max(), notes, Change));
+            // A plane on its own airframe balances where the design does: its own gear goes where the design has it. The game's
+            // tilt-wing is far bigger than most designs on it, so its long legs are fitted the same way.
+            if (OwnAirframe.Contains(def) || _tiltPose != null)
+                Step("landing gear", notes, () => FitOwnGear(def, prefab, design, meshes, flight, ToRoot, Balance(), OwnAirframe.Contains(def) ? loadedCg : stockLoadedCg, notes));
             else
                 Step("landing gear", notes, () => FitGear(prefab, design, ToRoot, loadedCg, notes));
+            if (aircraft != null) Step("airbrakes", notes, () => PlaneEngines.Airbrakes(prefab, aircraft, design, movingPieces, notes));
             // After the weapons and gear steps: it needs to know which weapon stations stay open and where they went.
             Step("stock pieces", notes, () => { var pass = _stockPiecesPass; _stockPiecesPass = null; pass?.Invoke(); });
             Step("handling", notes, () => TuneParameters(def, donor, design, flight, notes));
@@ -230,6 +267,25 @@ namespace OpenPlane.Mod
             return Finite(cg) ? cg : structureCg;
         }
 
+        /// <summary>The balance point with the design's turrets on board (each weighs a few hundred kilos with its rounds).</summary>
+        private static Vector3 WithTurrets(Vector3 cg, AircraftDesign design, FlightReport flight, Func<double[], Vector3> toRoot, List<string>? notes)
+        {
+            double total = flight.EmptyMassKg + 0.5 * flight.FuelMassKg, turrets = 0;
+            var sum = cg * (float)total;
+            foreach (var g in (design.Guns ?? new List<GunDef>()).Where(Turrets.Is))
+            {
+                var at = toRoot(g.Position);
+                double kg = TurretMount(g) is WeaponMount m ? MountMass(m) : 0;
+                if (!(kg > 0) || !Finite(at)) continue;
+                sum += at * (float)kg; turrets += kg;
+            }
+            if (!(turrets > 0) || !(total > 0)) return cg;
+            var with = sum / (float)(total + turrets);
+            if (!Finite(with)) return cg;
+            notes?.Add($"turrets {turrets:0} kg: loaded centre of gravity z {cg.z:0.00} -> {with.z:0.00}");
+            return with;
+        }
+
         private static Vector3 DonorCg(GameObject prefab)
         {
             var root = prefab.transform;
@@ -245,10 +301,14 @@ namespace OpenPlane.Mod
 
         // ------------------------------------------------------------------ visuals
 
-        private static bool IsSkin(Renderer r)
+        internal static bool IsSkin(Renderer r)
             => r.sharedMaterial != null && r.sharedMaterial.shader != null && r.sharedMaterial.shader.name.IndexOf("AircraftSkin", StringComparison.OrdinalIgnoreCase) >= 0;
 
-        private static void HideSkinAndDraw(GameObject prefab, Aircraft? aircraft, AircraftDesign design, List<MeshData> meshes, Vector3 offset, List<string> notes)
+        /// <summary>Whether a drawn piece ("w3") is a wing panel that tilts up with the propellers.</summary>
+        private static bool TiltPanel(AircraftDesign design, string key)
+            => key.Length > 1 && key[0] == 'w' && int.TryParse(key.Substring(1), out int i) && i < design.Wings.Count && design.Wings[i].TiltPivot != null && !(design.Wings[i].Inputs?.Count > 0);
+
+        private static void HideSkinAndDraw(AircraftDefinition def, GameObject prefab, Aircraft? aircraft, AircraftDesign design, List<MeshData> meshes, Vector3 offset, List<string> notes)
         {
             // Build the design's meshes first: the stock skin is only hidden once there is something to show instead.
             var (bodyG, interiorG, wingsG) = DesignVisuals.Build(design, meshes);
@@ -298,12 +358,12 @@ namespace OpenPlane.Mod
                 if (!stockLivery || paint.Count == 0)
                     made.Add(Renderer(name, g.Mesh, g.Keys.Select(k => mats.For(design, k, stockLivery, twoSided)).ToArray()));
                 else if (other.Count == 0)
-                    made.Add(Renderer(name, g.Mesh, g.Keys.Select(_ => skin).ToArray()));
+                    made.Add(Renderer(name, DesignVisuals.OnePiece(g.Mesh), new[] { skin }));
                 else
                 {
                     // The stock livery: the painted skin on a renderer of its own (the game's livery and damage shading go
                     // through it), glass and lights on another so they stay see-through and lit.
-                    made.Add(Renderer(name, DesignVisuals.Subset(g.Mesh, paint, g.Mesh.name + " paint"), paint.Select(_ => skin).ToArray()));
+                    made.Add(Renderer(name, DesignVisuals.OnePiece(DesignVisuals.Subset(g.Mesh, paint, g.Mesh.name + " paint")), new[] { skin }));
                     made.Add(Renderer(name + " glass", DesignVisuals.Subset(g.Mesh, other, g.Mesh.name + " glass"), other.Select(i => mats.For(design, g.Keys[i], true, false)).ToArray(), false));
                 }
                 return made;
@@ -319,23 +379,48 @@ namespace OpenPlane.Mod
             }
             // Control surfaces and all-moving panels on hinges of their own, so they can turn (linked after the lift step).
             _movingVisuals.Clear();
+            _bayPivots.Clear();
+            var movingInside = new List<MeshRenderer>();
+            var pivots = new Dictionary<string, Transform>(StringComparer.Ordinal);
+            PlaneHover.Drawn.Clear();
             foreach (var piece in DesignVisuals.LastMoving)
             {
                 if (piece.Group.Mesh == null) continue;
                 var mid = (piece.HingeA + piece.HingeB) / 2;
                 var pivot = new GameObject("OpenPlane Surface " + piece.Key).transform;
-                pivot.SetParent(visual.transform, false);
+                bool ofCabin = piece.Key.StartsWith("part", StringComparison.Ordinal) && DesignVisuals.IsCabinPiece(piece.Key);
+                pivot.SetParent(ofCabin ? cabin : visual.transform, false);
                 pivot.localPosition = mid;
+                pivots[piece.Key] = pivot;
                 var shifted = DesignVisuals.Shifted(piece.Group.Mesh, -mid);
                 var g = new DesignVisuals.Group { Mesh = shifted };
                 g.Keys.AddRange(piece.Group.Keys);
                 foreach (var r in Add(g, "surface " + piece.Key, false))
                 {
                     r.transform.SetParent(pivot, false);
-                    wingRenderers.Add(r);
+                    if (ofCabin) { r.shadowCastingMode = ShadowCastingMode.Off; r.receiveShadows = false; movingInside.Add(r); }
+                    else wingRenderers.Add(r);
                 }
+                if (piece.Key.StartsWith("bay", StringComparison.Ordinal))
+                {
+                    int bay = int.Parse(piece.Key.Substring(3, piece.Key.Length - 4));
+                    _bayPivots.TryGetValue(bay, out var pair);
+                    _bayPivots[bay] = piece.Key.EndsWith("L", StringComparison.Ordinal) ? (pivot, pair.right) : (pair.left, pivot);
+                    continue;
+                }
+                if (piece.Key.StartsWith("part", StringComparison.Ordinal)) continue;
+                if (piece.Key.StartsWith("hover", StringComparison.Ordinal)) { PlaneHover.Drawn[int.Parse(piece.Key.Substring(5))] = pivot; continue; }
+                if (TiltPanel(design, piece.Key)) { TiltFollower.Add(pivot, mid); continue; }
                 _movingVisuals[piece.Key] = (pivot, piece.HingeB - piece.HingeA);
             }
+            // The strips of a wing that tilts go with it.
+            foreach (var k in pivots.Keys.ToList())
+                if (k[0] == 'w' && k.IndexOf('s') is int cut && cut > 0 && TiltPanel(design, k.Substring(0, cut)) && pivots.TryGetValue(k.Substring(0, cut), out var wingPivot))
+                    pivots[k].SetParent(wingPivot, true);
+            try { PartMover.Fit(pivots, notes); }
+            catch (Exception e) { notes.Add("moving parts FAILED: " + e.Message); }
+            try { DrawPaint(design, visual.transform, cabin, pivots, skin, notes); }
+            catch (Exception e) { notes.Add("paint FAILED: " + e.Message); }
             var interiorRenderers = Add(interiorG, "OpenPlane Interior", !stockLivery);
             // From the design's own cockpit the inside of the hull shows (as in Flyout), in a dark cockpit grey.
             if (ownView && bodyG.Mesh != null && mats.CanPaint)
@@ -349,6 +434,7 @@ namespace OpenPlane.Mod
             // layers millimetres apart made the panel and dials flicker in motion.
             foreach (var r in interiorRenderers)
                 if (r != null) { r.shadowCastingMode = ShadowCastingMode.Off; r.receiveShadows = false; r.transform.SetParent(cabin, false); }
+            interiorRenderers.AddRange(movingInside);
             int instruments = 0, lamps = 0;
             if (mats.CanPaint)
             {
@@ -364,9 +450,13 @@ namespace OpenPlane.Mod
 
             int hidden = 0;
             var ours = bodyRenderers.Concat(wingRenderers).Concat(interiorRenderers).Cast<Renderer>().ToList();
+            // A helicopter's rotor is the real thing and stays, its hub too (in the stock paint, so it went with the skin and the
+            // blades floated): in bare metal instead.
+            var rotor = design.IsHelicopter() ? HelicopterVisuals.Rotor(prefab) : new HashSet<Renderer>();
+            var hubs = rotor.Where(r => IsSkin(r)).ToList();
             foreach (var r in prefab.GetComponentsInChildren<MeshRenderer>(true))
             {
-                if (ours.Contains(r) || !IsSkin(r)) continue;
+                if (ours.Contains(r) || rotor.Contains(r) || !IsSkin(r)) continue;
                 var mf = r.GetComponent<MeshFilter>();
                 if (mf != null) { mf.sharedMesh = Empty; hidden++; }
             }
@@ -408,11 +498,14 @@ namespace OpenPlane.Mod
                         keep.Add(r);
                     }
                     foreach (var r in ours) if (!keep.Contains(r)) keep.Add(r);
+                    // The rotor shows from afar too.
+                    foreach (var r in level0) if (rotor.Contains(r) && !keep.Contains(r)) keep.Add(r);
                     lods[i].renderers = keep.ToArray();
                 }
                 lg.SetLODs(lods);
             }
             if (lodHidden > 0) notes.Add($"{lodHidden} stock low-detail meshes hidden");
+            if (_tiltPose != null) PlaneTilt.HidePieces(_tiltPose, new HashSet<Renderer>(ours), Empty, notes);
 
             // Stock pieces that aren't skin (canopy glass, cockpit frames, gun barrels, exhausts) sit where the stock plane has
             // them, so on a design of another shape they show outside it. Each is tested against the design's shape seen from
@@ -433,7 +526,7 @@ namespace OpenPlane.Mod
                 // A helicopter's rotors and tail fan are the real thing: they stay.
                 foreach (var p in prefab.GetComponentsInChildren<RotorShaft>(true)) keep.Add(p.transform);
                 foreach (var p in prefab.GetComponentsInChildren<DuctedFan>(true)) keep.Add(p.transform);
-                bool designGuns = design.Guns != null && design.Guns.Count > 0;
+                bool designGuns = design.Guns != null && design.Guns.Any(g => !Turrets.Is(g));
                 var wm = prefab.GetComponentInChildren<WeaponManager>(true);
                 if (wm?.hardpointSets != null)
                     foreach (var set in wm.hardpointSets)
@@ -460,7 +553,9 @@ namespace OpenPlane.Mod
                 foreach (var r in prefab.GetComponentsInChildren<Renderer>(true))
                 {
                     if (!(r is MeshRenderer || r is SkinnedMeshRenderer)) continue;
-                    if (ours.Contains(r) || IsSkin(r) || cockpitList.Contains(r) || keepRenderers.Contains(r)) continue;
+                    // (The design's own wing pieces hang on the stock parts by now, some under the cockpit's.)
+                    if (r.name.StartsWith("OpenPlane ", StringComparison.Ordinal)) continue;
+                    if (ours.Contains(r) || _seated.Contains(r) || IsSkin(r) || cockpitList.Contains(r) || keepRenderers.Contains(r) || PlaneEngines.Effects.Contains(r)) continue;
                     if (r.transform.IsChildOf(visual.transform) || r.transform.IsChildOf(cabin)) continue;
                     if (keep.Any(k => r.transform == k || r.transform.IsChildOf(k))) continue;
                     var mf = r.GetComponent<MeshFilter>();
@@ -501,6 +596,11 @@ namespace OpenPlane.Mod
             if (props > 0) Change($"{props} propellers are drawn where you placed them and turn with the engine (the {_donorName}'s own propeller is hidden).");
             int jets = mats.CanPaint ? DesignVisuals.AddJets(visual.transform, design, mats) : 0;
             if (jets > 0) notes.Add($"{jets} jet engines drawn");
+            if (design.IsHelicopter() && mats.CanPaint)
+            {
+                try { HelicopterVisuals.Add(prefab, visual.transform, design, OpenPlane.Core.Skin.Skids.Tops(design, meshes), OpenPlane.Core.Skin.Seats.Masts(design, meshes), hubs, mats, notes); }
+                catch (Exception e) { notes.Add("skids and tail rotor FAILED: " + e.Message); }
+            }
             var pieces = visual.AddComponent<StockPieces>();
             pieces.HideProps = props > 0 || !design.Engines.Any(DesignVisuals.IsProp);
             notes.Add($"{props} propellers drawn" + (pieces.HideProps ? ", the stock propeller hidden" : "") + ", stowed gear hidden in flight");
@@ -510,21 +610,28 @@ namespace OpenPlane.Mod
                 // The view moves to the design's eye; the stock cockpit interior never shows (the design's own does, always).
                 var eye = design.Cockpit.EyeOrDefault();
                 var eyeWorld = prefab.transform.TransformPoint(new Vector3((float)eye[0], (float)eye[1], (float)eye[2]) + offset);
+                SeatPilots(aircraft, design, eyeWorld, notes);
                 // A view point of our own, fixed to the cockpit part. The stock one is a bone on the animated pilot's head
                 // ("helmetCamPoint"), which the animation puts back every frame, so moving it doesn't stick.
                 var vp = new GameObject("OpenPlane eye").transform;
                 vp.SetParent(aircraft.cockpit != null ? aircraft.cockpit.transform : prefab.transform, false);
                 vp.position = eyeWorld;
                 vp.rotation = prefab.transform.rotation;
+                var seat = vp.gameObject.AddComponent<PilotSeater>();
+                seat.Head = aircraft.cockpitViewPoint;
+                seat.Pilots = PilotRoots(aircraft);
                 aircraft.cockpitViewPoint = vp;
                 aircraft.cockpitRenderers = new Renderer[0];
                 Change("In the cockpit you sit in this plane's own cockpit, at the eye position set in the builder.");
+                if (design.Cockpit.Stock?.Any() == true) StockCockpit.Fit(def, _donorParams, prefab, aircraft, design.Cockpit.Stock, cabin, eyeWorld, notes, Change, Warn);
             }
             else if (aircraft != null && bodyRenderers.Count > 0)
             {
-                // Only the body: from the stock cockpit the pilot still sees the wings.
+                // Only the body, with its paint, panel lines and markings: from the stock cockpit the pilot still sees the wings.
                 var list = (aircraft.exteriorRenderers ?? new Renderer[0]).ToList();
-                foreach (var r in bodyRenderers) if (!list.Contains(r)) list.Add(r);
+                var over = visual.transform.Cast<Transform>().Where(t => t.name.StartsWith("OpenPlane Paint body", StringComparison.Ordinal) || t.name.StartsWith("OpenPlane decal", StringComparison.OrdinalIgnoreCase))
+                                 .Select(t => t.GetComponent<MeshRenderer>()).Where(r => r != null);
+                foreach (var r in bodyRenderers.Concat(over)) if (!list.Contains(r)) list.Add(r);
                 aircraft.exteriorRenderers = list.ToArray();
             }
             notes.Add($"stock skin hidden on {hidden} parts, design shape drawn ({tris:N0} triangles)");
@@ -544,6 +651,8 @@ namespace OpenPlane.Mod
             public double Servo;
             /// <summary>Which wing panel ("w3") or strip ("w3s1") it is, to find its moving visual.</summary>
             public string Key = "";
+            /// <summary>On a wing that tilts up with the propellers.</summary>
+            public bool Tilts;
         }
 
         private sealed class DonorLift
@@ -654,8 +763,10 @@ namespace OpenPlane.Mod
             for (int wi = 0; wi < design.Wings.Count; wi++)
             {
                 var w = design.Wings[wi];
-                var panelElement = Element(w.RootLeading, w.RootTrailing, w.TipTrailing, w.TipLeading, w.Up, null, toRoot);
+                var up = WingSection.LiftUp(w);   // a cambered wing lifts as if it were turned nose-up a little
+                var panelElement = Element(w.RootLeading, w.RootTrailing, w.TipTrailing, w.TipLeading, up, null, toRoot);
                 panelElement.Key = $"w{wi}";
+                panelElement.Tilts = w.TiltPivot != null;
                 // An all-moving panel (stabilator, turning fin) is a control surface as a whole.
                 if (w.Inputs != null && w.Inputs.Count > 0)
                 {
@@ -667,10 +778,19 @@ namespace OpenPlane.Mod
                 for (int si = 0; si < w.Surfaces.Count; si++)
                 {
                     var s = w.Surfaces[si];
-                    var e = Element(s.RootLeading, s.RootTrailing, s.TipTrailing, s.TipLeading, w.Up, s, toRoot);
-                    e.Key = $"w{wi}s{si}";
+                    var e = Element(s.RootLeading, s.RootTrailing, s.TipTrailing, s.TipLeading, up, s, toRoot);
+                    e.Key = $"w{wi}s{si}"; e.Tilts = w.TiltPivot != null;
                     elements.Add(e);
                 }
+            }
+            // The two lengths of a folding wing lift together where the wing does in one piece.
+            foreach (var (inner, outer, whole) in WingFold.Cuts(design.Wings))
+            {
+                var (a, b) = (elements.Find(e => e.Key == $"w{inner}"), elements.Find(e => e.Key == $"w{outer}"));
+                var all = Element(whole.RootLeading, whole.RootTrailing, whole.TipTrailing, whole.TipLeading, whole.Up, null, toRoot);
+                if (a == null || b == null || !(a.Area + b.Area > 1e-4)) continue;
+                var shift = all.Point - (a.Point * (float)a.Area + b.Point * (float)b.Area) / (float)(a.Area + b.Area);
+                a.Point += shift; b.Point += shift;
             }
             elements.RemoveAll(e => !(e.Area >= 1e-4) || !Finite(e.Point) || !Finite(e.Up));
             if (elements.Count == 0) { notes.Add("the design has no lifting area; lift unchanged"); return; }
@@ -708,6 +828,8 @@ namespace OpenPlane.Mod
                         if (Mathf.Abs(es) > 0.3f && Mathf.Abs(ds) > 0.3f && Mathf.Sign(es) != Mathf.Sign(ds)) continue;
                     }
                     double score = (ex - dx) * (ex - dx) + 4 * (ez - dz) * (ez - dz);
+                    // A wing that stays put rides on parts that do, one that tilts on parts that tilt.
+                    if (_tiltPose != null && _tiltPose.Holds(d.Part.transform) != e.Tilts) score += 0.6;
                     // Prefer a stock control that moves the same way; uncontrolled area prefers uncontrolled parts.
                     int shared = e.Axes.Intersect(d.Axes).Count();
                     if (e.Axes.Count > 0) score += shared > 0 ? -0.5 * shared : 1.0;
@@ -1198,60 +1320,12 @@ namespace OpenPlane.Mod
             float ratio = Mathf.Clamp((float)(stats.LengthM * stats.HeightM / (donor.length * donor.height)), 0.25f, 4f);
             if (float.IsNaN(ratio)) return;
             foreach (var p in prefab.GetComponentsInChildren<AeroPart>(true)) p.dragArea *= ratio;
+            // With a leg down its part's drag becomes this figure.
+            foreach (var g in prefab.GetComponentsInChildren<LandingGear>(true)) PlaneSystems.Scale(g, "extendedDrag", ratio);
             notes.Add($"body drag x{ratio:0.00}");
         }
 
         // ------------------------------------------------------------------ engines, mass, handling
-
-        private static void ScaleEngines(GameObject prefab, AircraftDesign design, List<string> notes)
-        {
-            var jets = prefab.GetComponentsInChildren<Turbojet>(true);
-            double designJet = design.Engines.Where(e => e.Type == "turbofan" || e.Type == "turbojet").Sum(e => e.MaxThrustN);
-            double stockJet = jets.Sum(j => (double)j.maxThrust);
-            if (jets.Length > 0 && Positive(designJet) && Positive(stockJet))
-            {
-                float f = (float)(designJet / stockJet);
-                foreach (var j in jets) j.maxThrust *= f;
-                notes.Add($"jet thrust {stockJet / 1000:0} -> {designJet / 1000:0} kN");
-
-                // Afterburners: the game adds each nozzle's afterburner thrust on top of the engine's (JetNozzle), at full
-                // throttle. It becomes the design's afterburner thrust minus its dry thrust; a design without afterburners
-                // gets none.
-                double designAb = design.Engines.Where(e => e.Type == "turbofan" || e.Type == "turbojet")
-                                        .Sum(e => System.Math.Max(0, e.AfterburnerThrustN - e.MaxThrustN));
-                var burners = new List<object>();
-                foreach (var nz in prefab.GetComponentsInChildren<JetNozzle>(true))
-                    if (HarmonyLib.Traverse.Create(nz).Field("afterburners").GetValue() is Array arr)
-                        foreach (var b in arr) if (b != null) burners.Add(b);
-                double stockAb = burners.Sum(b => (double)HarmonyLib.Traverse.Create(b).Field("thrust").GetValue<float>());
-                if (burners.Count > 0 && Positive(stockAb) && Positive(designAb))
-                {
-                    float g = (float)(designAb / stockAb);
-                    foreach (var b in burners)
-                    {
-                        var t = HarmonyLib.Traverse.Create(b).Field("thrust");
-                        t.SetValue(t.GetValue<float>() * g);
-                    }
-                    notes.Add($"afterburner thrust {stockAb / 1000:0} -> {designAb / 1000:0} kN on {burners.Count} nozzles");
-                }
-                else if (burners.Count > 0 && !Positive(designAb))
-                {
-                    // A design without afterburners keeps the stock ones for now: on their real thrust alone some (the converted
-                    // He 162) could no longer reach takeoff speed on the game's runways, as they did in OpenPlane 0.1.
-                    notes.Add($"afterburner: none in the design, the stock {stockAb / 1000:0} kN kept");
-                }
-            }
-
-            var turbines = prefab.GetComponentsInChildren<TurbineEngine>(true);
-            double designPower = design.Engines.Where(e => e.PowerKw.HasValue).Sum(e => e.PowerKw!.Value * 1000);
-            double stockPower = turbines.Sum(t => (double)t.maxPower);
-            if (turbines.Length > 0 && Positive(designPower) && Positive(stockPower))
-            {
-                float f = (float)(designPower / stockPower);
-                foreach (var t in turbines) t.maxPower *= f;
-                notes.Add($"engine power {stockPower / 1000:0} -> {designPower / 1000:0} kW");
-            }
-        }
 
         private static void SetMass(AircraftDefinition def, AircraftDefinition donor, GameObject prefab, FlightReport flight, List<string> notes)
         {
@@ -1323,25 +1397,12 @@ namespace OpenPlane.Mod
             int steerSet = 0, brakeSet = 0;
             var armTargets = prefab.GetComponentsInChildren<Transform>(true)
                 .Where(t => t.name.IndexOf("armtarget", StringComparison.OrdinalIgnoreCase) >= 0).ToList();
-            var taken = new bool[wheels.Count];
             int moved = 0;
-            foreach (var g in legs.OrderBy(g => Mathf.Abs(root.InverseTransformPoint(g.transform.position).x)))
+            var spots = legs.Select(g => root.InverseTransformPoint(g.transform.position)).ToList();
+            foreach (var pick in GearMatch.Match(spots.Select(s => ((double)s.x, (double)s.z)).ToList(), wheels.Select(w => ((double)w.x, (double)w.z)).ToList(), cg.z, keepEnds: true))
             {
-                var cur = root.InverseTransformPoint(g.transform.position);
-                bool centre = Mathf.Abs(cur.x) < 0.35f;
-                int best = -1; float bestD = float.MaxValue;
-                for (int k = 0; k < wheels.Count; k++)
-                {
-                    if (taken[k]) continue;
-                    var w = wheels[k];
-                    bool wCentre = Mathf.Abs(w.x) < 0.35f;
-                    if (wCentre != centre || (!centre && Mathf.Sign(w.x) != Mathf.Sign(cur.x))) continue;
-                    if (Mathf.Sign(w.z - cg.z) != Mathf.Sign(cur.z - cg.z)) continue;
-                    float d = new Vector2(w.x - cur.x, w.z - cur.z).sqrMagnitude;
-                    if (d < bestD) { bestD = d; best = k; }
-                }
-                if (best < 0) continue;
-                taken[best] = true;
+                var g = legs[pick.Leg]; var cur = spots[pick.Leg]; int best = pick.Wheel;
+                bool centre = Mathf.Abs(cur.x) < (float)GearMatch.Centre;
                 var gt = HarmonyLib.Traverse.Create(g);
                 if (anySteers && gt.Field("steering").GetValue<bool>() != gearDefs[best].Steerable) { gt.Field("steering").SetValue(gearDefs[best].Steerable); steerSet++; }
                 if (anyBrakes && gt.Field("braked").GetValue<bool>() != gearDefs[best].Brakes) { gt.Field("braked").SetValue(gearDefs[best].Brakes); brakeSet++; }
@@ -1352,7 +1413,7 @@ namespace OpenPlane.Mod
                 float z = wheels[best].z;
                 if (cur.z > cg.z) z = Mathf.Max(z, cg.z + 1f);
                 else z = cur.z;
-                var delta = new Vector3(wheels[best].x - cur.x, 0, z - cur.z);
+                var delta = new Vector3((float)pick.X - cur.x, 0, z - cur.z);
                 if (delta.magnitude < 0.05f || delta.magnitude > 12f) continue;
                 var worldDelta = root.TransformVector(delta);
                 // The whole leg: from the gear up to the object hanging straight off its part (its mount or hinge).
@@ -1540,7 +1601,7 @@ namespace OpenPlane.Mod
         }
 
         private static bool IsGunSet(HardpointSet s)
-            => s.hardpoints != null && s.hardpoints.Any(h => h != null && ((h.BuiltInWeapons?.Length ?? 0) > 0 || (h.BuiltInTurrets?.Length ?? 0) > 0));
+            => IsOwnTurret(s) || s.hardpoints != null && s.hardpoints.Any(h => h != null && ((h.BuiltInWeapons?.Length ?? 0) > 0 || (h.BuiltInTurrets?.Length ?? 0) > 0));
 
         private static float SetMass(HardpointSet s, WeaponMount? m) => MountMass(m) * Mathf.Max(1, s.hardpoints?.Count ?? 1);
 
@@ -1550,17 +1611,24 @@ namespace OpenPlane.Mod
         /// <summary>
         /// Takes off weapons a station no longer offers, then the heaviest stores until the load fits what the plane can carry.
         /// Used on the AI's preset loadouts when the plane is built, and on every loadout (player, mission, AI) when it spawns;
-        /// with <paramref name="weightOnly"/> (the host's weapon check) only the weight is trimmed. Returns how many were left off.
+        /// with <paramref name="weightOnly"/> (the host's weapon check) only the weight is trimmed. The sets in <paramref name="keep"/>
+        /// (the plane's own weapons) go last. Returns how many were left off.
         /// </summary>
-        internal static int TrimLoadout(Loadout? loadout, HardpointSet[] sets, float capacityKg, bool weightOnly = false)
+        internal static int TrimLoadout(Loadout? loadout, HardpointSet[] sets, float capacityKg, bool weightOnly = false, ICollection<int>? keep = null)
         {
             // Since game 0.35 a loadout is a list of mounts (weapon, cargo or empty). Cargo is the game's own cargo system
-            // (vehicles in a bay or pod): it is left as it is, never swapped, counted or trimmed here.
+            // (vehicles in a bay or pod): never swapped or counted here, but it goes when the plane has no hold for it any more, or it
+            // weighs more than the hold takes (a light helicopter flew with the stock one's armoured truck on board).
             var mounts = loadout?.mounts;
             if (mounts == null || sets == null) return 0;
             int removed = 0;
             for (int i = 0; !weightOnly && i < mounts.Count && i < sets.Length; i++)
             {
+                if (mounts[i].MountType == MountType.Cargo && sets[i] != null && (!TakesCargo(sets[i]) || (sets[i].massLimit > 0 && CargoKg(mounts[i]) > sets[i].massLimit + 0.5f)))
+                {
+                    mounts[i] = Loadout.Mount.Empty; removed++;
+                    continue;
+                }
                 if (mounts[i].MountType != MountType.Weapon || sets[i] == null) continue;
                 var m = mounts[i].WeaponMount;
                 // A station gun swapped for the design's calibre: the loadout gets the new gun.
@@ -1569,14 +1637,15 @@ namespace OpenPlane.Mod
             }
             while (true)
             {
-                float total = 0, heaviestMass = 0; int heaviest = -1;
+                float total = 0, heaviestMass = 0; int heaviest = -1; bool heaviestKept = false;
                 for (int i = 0; i < mounts.Count && i < sets.Length; i++)
                 {
                     var m = WeaponOf(mounts[i]);
                     if (m == null || sets[i] == null || IsGunSet(sets[i])) continue;
                     float mass = SetMass(sets[i], m);
                     total += mass;
-                    if (mass > heaviestMass) { heaviestMass = mass; heaviest = i; }
+                    bool kept = keep != null && keep.Contains(i);
+                    if (heaviest < 0 ? mass > 0 : kept != heaviestKept ? !kept && mass > 0 : mass > heaviestMass) { heaviestMass = mass; heaviest = i; heaviestKept = kept; }
                 }
                 if (total <= capacityKg + 0.5f || heaviest < 0) break;
                 mounts[heaviest] = Loadout.Mount.Empty;
@@ -1584,6 +1653,11 @@ namespace OpenPlane.Mod
             }
             return removed;
         }
+
+        private static bool TakesCargo(HardpointSet s) => s.weaponOptions != null && s.weaponOptions.Any(m => m != null && m.Cargo);
+
+        private static float CargoKg(Loadout.Mount m)
+            => m.CargoLoad?.CarriedUnits == null || Encyclopedia.Lookup == null ? 0f : m.CargoLoad.CarriedUnits.Sum(k => k != null && Encyclopedia.Lookup.TryGetValue(k, out var u) && u != null ? u.mass : 0f);
 
         /// <summary>What the game says about a weapon choice, for the design's weapon rules.</summary>
         internal static MountFacts MountFactsOf(WeaponMount m)
@@ -1699,6 +1773,17 @@ namespace OpenPlane.Mod
             return n > 0;
         }
 
+        /// <summary>The drawn doors of the bay a design's inside station is in open with this stock station's own bay doors.</summary>
+        private static void LinkBay(int station, Hardpoint hp)
+        {
+            int b = DesignVisuals.LastBays.FindIndex(x => x.Stations.Contains(station));
+            if (b < 0 || !_bayPivots.TryGetValue(b, out var p)) return;
+            var follow = p.left.GetComponentInParent<BayDoorFollower>(true);
+            if (follow == null) { follow = p.left.parent.gameObject.AddComponent<BayDoorFollower>(); }
+            follow.Add(p.left, p.right, hp.bayDoors);
+        }
+        private static readonly Dictionary<int, (Transform left, Transform right)> _bayPivots = new Dictionary<int, (Transform, Transform)>();
+
         private static IEnumerable<Renderer> PylonRenderers(Hardpoint hp)
         {
             if (hp.Pylon != null) yield return hp.Pylon;
@@ -1754,8 +1839,56 @@ namespace OpenPlane.Mod
             var external = externalDefs.Select(h => toRoot(h.Position)).ToList();
             // What each station set may carry, from the design's hardpoints it lands on (set index -> kinds; no entry = no rule).
             var allowsBySet = new Dictionary<int, List<string>?>();
+            // A pylon made to fit for each of them, in place of the stock plane's (made for its own wing).
+            var fitted = new List<MeshData?>();
+            try { fitted = OpenPlane.Core.Skin.Pylon.For(design, meshes); }
+            catch (Exception e) { Plugin.Log.LogWarning("pylons not fitted: " + e.Message); }
+            Material? pylonPaint = null;
+            int pylons = 0;
+            void GivePylon(Hardpoint hp, HardpointDef station)
+            {
+                int at = design.Hardpoints.IndexOf(station);
+                if (at < 0 || at >= fitted.Count) return;
+                foreach (var r in PylonRenderers(hp))
+                {
+                    if (r is SkinnedMeshRenderer smr) smr.sharedMesh = Empty;
+                    else if (r.GetComponent<MeshFilter>() is MeshFilter mf) mf.sharedMesh = Empty;
+                    r.enabled = false;
+                }
+                hp.Pylon = null; hp.Plug = null;
+                hp.pylonOptions = new Hardpoint.HardpointPylon[0];
+                var shape = fitted[at];
+                if (shape == null) return;
+                if (pylonPaint == null)
+                {
+                    var c = design.Paint?.BaseColor ?? new[] { 0.6, 0.6, 0.6 };
+                    pylonPaint = new DesignVisuals.MaterialFactory(prefab, null).Solid(new Color((float)c[0] * 0.9f, (float)c[1] * 0.9f, (float)c[2] * 0.9f), 0.1f, 0.4f);
+                }
+                var from = toRoot(station.Position);
+                var mesh = new Mesh { name = "OpenPlane pylon" };
+                mesh.vertices = Enumerable.Range(0, shape.Vertices.Length / 3)
+                    .Select(v => toRoot(new double[] { shape.Vertices[v * 3], shape.Vertices[v * 3 + 1], shape.Vertices[v * 3 + 2] }) - from).ToArray();
+                mesh.triangles = shape.Triangles;
+                mesh.RecalculateNormals(); mesh.RecalculateBounds();
+                var go = new GameObject("OpenPlane pylon") { layer = hp.transform.gameObject.layer };
+                go.transform.SetPositionAndRotation(root.TransformPoint(from), root.rotation);
+                go.transform.SetParent(hp.transform, true);
+                go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                var shown = go.AddComponent<MeshRenderer>();
+                shown.sharedMaterial = pylonPaint;
+                shown.enabled = false;
+                // Shown with any store and hidden without one, like the stock plane's.
+                hp.pylonOptions = new[] { new Hardpoint.HardpointPylon { cargo = false, mount = null, renderer = shown } };
+                pylons++;
+            }
+            // The plane's own weapons hung on each station set in the builder.
+            var carries = new Dictionary<int, HashSet<string>>();
+            void Hang(int set, IEnumerable<HardpointDef> from) { var ids = from.Select(h => h.Carries).Where(c => c != null).Select(c => c!).ToList(); if (ids.Count > 0) carries[set] = new HashSet<string>(ids); }
             var noRules = new HashSet<int>();
-            bool anyInternal = design.Hardpoints.Any(h => h.Internal);
+            var insideIndex = Enumerable.Range(0, design.Hardpoints.Count).Where(i => design.Hardpoints[i].Internal).ToList();
+            var inside = insideIndex.Select(i => toRoot(design.Hardpoints[i].Position)).ToList();
+            var insideTaken = new bool[inside.Count];
+            bool anyInternal = inside.Count > 0;
             var taken = new bool[external.Count];
             var parts = prefab.GetComponentsInChildren<UnitPart>(true).Where(p => p != null && p.mass > 0).ToList();
             int movedStations = 0, offered = 0, closed = 0, heavyDropped = 0;
@@ -1781,7 +1914,8 @@ namespace OpenPlane.Mod
             var order = Enumerable.Range(0, sets.Length).Where(i => sets[i]?.hardpoints != null && sets[i].hardpoints.Count > 0)
                 .OrderBy(i => sets[i].hardpoints.Where(h => h?.transform != null).Select(h => Mathf.Abs(root.InverseTransformPoint(h.transform.position).x)).DefaultIfEmpty(0).Average())
                 .ToList();
-            var gunTargets = design.Guns.Select(g => toRoot(g.Position)).ToList();
+            var fixedGuns = design.Guns.Where(g => !Turrets.Is(g)).ToList();
+            var gunTargets = fixedGuns.Select(g => toRoot(g.Position)).ToList();
             int gunStationsMoved = 0;
             var gunCalibresStation = new List<string>();
             foreach (int i in order)
@@ -1837,7 +1971,7 @@ namespace OpenPlane.Mod
                     noRules.Add(i);
                     setLog.Add($"#{i} gun station -> the design's gun");
                     // The design's calibre: the station offers the game's gun nearest it instead (loadouts follow, TrimLoadout).
-                    var cal = design.Guns.Select(g => g.CaliberMm).FirstOrDefault(c => c > 0);
+                    var cal = fixedGuns.Select(g => g.CaliberMm).FirstOrDefault(c => c > 0);
                     if (cal > 0)
                     {
                         var swaps = new Dictionary<WeaponMount, WeaponMount>();
@@ -1853,9 +1987,41 @@ namespace OpenPlane.Mod
                 }
                 if (set.hardpoints.Any(h => h?.bayDoors != null && h.bayDoors.Length > 0))
                 {
-                    if (anyInternal) { offered++; allowsBySet[i] = WeaponKinds.Any(design.Hardpoints.Where(h => h.Internal).Select(h => (IList<string>?)h.Allows)); }
-                    else Close(set);
-                    setLog.Add($"#{i} bay x{set.hardpoints.Count} {(anyInternal ? "open" : "closed")}");
+                    // An inside station set goes to the design's inside stations nearest it. When there are fewer than it has, its
+                    // stores share them side by side; when none is free the set is closed.
+                    var slots = Enumerable.Range(0, inside.Count).Where(k => !insideTaken[k]).ToList();
+                    if (slots.Count == 0) { setLog.Add($"#{i} bay x{set.hardpoints.Count} closed ({(anyInternal ? "no free inside station" : "the design has no inside station")})"); Close(set); continue; }
+                    var goes = new List<(Hardpoint hp, int slot)>();
+                    foreach (var hp in set.hardpoints.Where(h => h?.transform != null))
+                    {
+                        var cur = root.InverseTransformPoint(hp.transform.position);
+                        var free = slots.Where(k => goes.All(g => g.slot != k)).ToList();
+                        int best = (free.Count > 0 ? free : slots)
+                            .OrderBy(k => (Mathf.Abs(inside[k].x) < 0.35f || Mathf.Abs(cur.x) < 0.35f || Mathf.Sign(inside[k].x) == Mathf.Sign(cur.x) ? 0 : 100) + (inside[k] - cur).sqrMagnitude).First();
+                        goes.Add((hp, best));
+                    }
+                    foreach (var group in goes.GroupBy(g => g.slot))
+                    {
+                        insideTaken[group.Key] = true;
+                        var row = group.OrderBy(g => root.InverseTransformPoint(g.hp.transform.position).x).ToList();
+                        for (int n = 0; n < row.Count; n++)
+                        {
+                            var hp = row[n].hp;
+                            var spot = inside[group.Key] + new Vector3((n - (row.Count - 1) / 2f) * 0.45f, 0, 0);
+                            var delta = root.TransformPoint(spot) - hp.transform.position;
+                            foreach (var r in PylonRenderers(hp))
+                                if (!r.transform.IsChildOf(hp.transform)) r.transform.position += delta;
+                            hp.transform.position += delta;
+                            var near = parts.Where(q => !(q is AeroPart a && dead != null && dead.Contains(a))).OrderBy(q => (PartCentre(root, q) - spot).sqrMagnitude).FirstOrDefault();
+                            if (near != null && near != hp.part) { hp.part = near; hp.transform.SetParent(near.transform, true); }
+                            movedStations++;
+                            LinkBay(insideIndex[group.Key], hp);
+                        }
+                    }
+                    offered++;
+                    allowsBySet[i] = WeaponKinds.Any(goes.Select(g => g.slot).Distinct().Select(k => (IList<string>?)design.Hardpoints[insideIndex[k]].Allows));
+                    Hang(i, goes.Select(g => design.Hardpoints[insideIndex[g.slot]]));
+                    setLog.Add($"#{i} bay x{set.hardpoints.Count} -> " + string.Join(" ", goes.Select(g => $"({inside[g.slot].x:0.0},{inside[g.slot].z:0.0})")));
                     continue;
                 }
                 var picks = new List<int>();
@@ -1873,7 +2039,9 @@ namespace OpenPlane.Mod
                             var t = external[k];
                             bool tCentre = Mathf.Abs(t.x) < 0.35f;
                             if (centre != tCentre || (!centre && Mathf.Sign(t.x) != Mathf.Sign(cur.x))) continue;
-                            float d = (t - cur).sqrMagnitude;
+                            // A hardpoint with a weapon of its own hung on it comes first: with more hardpoints than the stock plane has
+                            // stations, the ones left over carry nothing.
+                            float d = (t - cur).sqrMagnitude - (externalDefs[k].Carries != null ? 1e6f : 0f);
                             if (d < bestD) { bestD = d; best = k; }
                         }
                     }
@@ -1883,6 +2051,7 @@ namespace OpenPlane.Mod
                 if (picks.Count == 0 || picks.Any(p => p < 0)) { setLog.Add($"#{i} x{set.hardpoints.Count} at {Where(set)} closed (no free design hardpoint on that side)"); Close(set); continue; }
                 setLog.Add($"#{i} x{set.hardpoints.Count} at {Where(set)} -> " + string.Join(" ", picks.Select(k => $"({external[k].x:0.0},{external[k].z:0.0})")));
                 allowsBySet[i] = WeaponKinds.Common(picks.Select(k => (IList<string>?)externalDefs[k].Allows));
+                Hang(i, picks.Select(k => externalDefs[k]));
                 for (int s = 0; s < set.hardpoints.Count; s++)
                 {
                     var hp = set.hardpoints[s];
@@ -1893,6 +2062,7 @@ namespace OpenPlane.Mod
                     foreach (var r in PylonRenderers(hp))
                         if (!r.transform.IsChildOf(hp.transform)) r.transform.position += delta;
                     hp.transform.position = target;
+                    GivePylon(hp, externalDefs[k]);
                     // The store's weight hangs on the part nearest its new station, and moves with it.
                     var near = parts.OrderBy(p => (PartCentre(root, p) - external[k]).sqrMagnitude).FirstOrDefault();
                     if (near != null && near != hp.part)
@@ -1904,6 +2074,10 @@ namespace OpenPlane.Mod
                 }
                 offered++;
             }
+
+            for (int k = 0; k < external.Count; k++)
+                if (!taken[k] && externalDefs[k].Carries is string left)
+                    Warn($"\"{design.Munitions.Find(m => m.Id == left)?.Name ?? left}\" has no station to hang from: the {_donorName} has fewer weapon stations than this plane has hardpoints. Hang it on another hardpoint, or remove one.");
 
             // The design's weapon rules: each station carries only the kinds its hardpoints allow, and none of the kinds the plane
             // never carries (a station left with nothing is closed). Tail hooks, gun stations, radars and cargo aren't touched.
@@ -1932,9 +2106,22 @@ namespace OpenPlane.Mod
                     : "Each station carries only the weapons you ticked for it in the builder.");
             }
 
+            // The stock plane lets some stations be loaded only while others are empty, where their stores would touch. That holds
+            // for the design only where they still sit that close.
+            foreach (int i in order)
+            {
+                var rules = sets[i].precludingHardpointSets;
+                if (rules == null || rules.Count == 0) continue;
+                List<Vector3> At(int k) => k < sets.Length && sets[k]?.hardpoints != null && sets[k].weaponOptions != null && sets[k].weaponOptions.Any(m => m != null)
+                    ? sets[k].hardpoints.Where(h => h?.transform != null).Select(h => root.InverseTransformPoint(h.transform.position)).ToList() : new List<Vector3>();
+                var mine = At(i);
+                int gone = rules.RemoveAll(k => !At(k).Any(b => mine.Any(a => Mathf.Abs(a.x - b.x) < 0.7f && Mathf.Abs(a.y - b.y) < 0.7f && Mathf.Abs(a.z - b.z) < 3.5f)));
+                if (gone > 0) setLog.Add($"#{i} no longer ruled out by {gone} other set{(gone == 1 ? "" : "s")}");
+            }
+
             // Built-in guns to the design's guns (only gun objects that aren't parts themselves).
             notes.Add("weapon stations: " + string.Join("; ", setLog) + $"; design hardpoints {string.Join(" ", external.Select(e => $"({e.x:0.0},{e.z:0.0})"))}");
-            var gunPoints = design.Guns.Select(g => toRoot(g.Position)).ToList();
+            var gunPoints = gunTargets;
             int gunsMoved = 0, barrelsHidden = 0;
             var gunRates = new List<string>();
             var gunCalibres = new List<string>(gunCalibresStation);
@@ -1963,7 +2150,7 @@ namespace OpenPlane.Mod
                                     foreach (var m in gun.muzzles) if (m != null) m.position += delta;
                                     gunsMoved++;
                                 }
-                                var gd = design.Guns[bestIndex];
+                                var gd = fixedGuns[bestIndex];
                                 // The design's calibre: the gun becomes the game's gun nearest it (its rounds, sound and ammunition weight).
                                 if (w is Gun gc && gd.CaliberMm > 0) { var swap = SwapCalibre(gc, gd.CaliberMm); if (swap != null) gunCalibres.Add(swap); }
                                 // Its barrel hidden (it still fires), so a nose gun doesn't show from the cockpit.
@@ -1995,7 +2182,18 @@ namespace OpenPlane.Mod
                     heavyDropped += set.weaponOptions.Count - kept.Count;
                     set.weaponOptions = kept;
                 }
+                // Its hold takes less too.
+                foreach (var set in sets) if (set != null && set.massLimit > 0 && TakesCargo(set)) set.massLimit *= ratio;
             }
+
+            // Without a targeting laser, weapons that ride one can't find their target, and the AI's attack with them fails.
+            if (design.Sensors is { Own: true, TargetingPod: false })
+                foreach (var set in sets)
+                    if (set?.weaponOptions != null && set.weaponOptions.Any(m => m?.info != null && m.info.laserGuided))
+                        set.weaponOptions = set.weaponOptions.Where(m => m?.info == null || !m.info.laserGuided).ToList();
+
+            // The plane's own missiles and bombs, on the stations that take them.
+            var loadedOwn = OfferOwnWeapons(MakeOwnWeapons(def, design, notes), sets, allowsBySet, carries, noRules, never, (float)flight.EmptyMassKg, notes);
 
             float capacity = stockMax * ratio;
             WeaponCapacity[def] = capacity;
@@ -2004,6 +2202,11 @@ namespace OpenPlane.Mod
                 facts.Hardpoints = sets.Where(s => s?.hardpoints != null && !IsGunSet(s) && s.weaponOptions != null && s.weaponOptions.Any(m => m != null))
                                        .Sum(s => s.hardpoints.Count(h => h != null));
 
+            // The design's turrets, after the stock plane's stations (which keep their places in saved loadouts).
+            int stockSets = sets.Length;
+            var turrets = AddTurrets(prefab, wm, design, meshes, parts, dead, toRoot, notes);
+            sets = wm.hardpointSets;
+
             // The AI's preset loadouts, trimmed the same way (new objects: the stock plane's presets are never touched).
             var ps = def.aircraftParameters;
             int presetsTrimmed = 0;
@@ -2011,7 +2214,9 @@ namespace OpenPlane.Mod
                 ps.StandardLoadouts = ps.StandardLoadouts.Where(sl => sl != null).Select(sl =>
                 {
                     var copy = sl.loadout != null ? sl.loadout.Clone() : new Loadout(new List<Loadout.Mount>());
-                    if (TrimLoadout(copy, sets, capacity) > 0) presetsTrimmed++;
+                    LoadTurrets(copy, stockSets, turrets);
+                    LoadOwnWeapons(copy, loadedOwn);
+                    if (TrimLoadout(copy, sets, capacity, keep: loadedOwn.Keys) > 0) presetsTrimmed++;
                     return new StandardLoadout { disabled = sl.disabled, Name = sl.Name, FuelRatio = sl.FuelRatio, loadout = copy };
                 }).ToArray();
             // The default loadout too (game 0.35: DefaultPlayerLoadout, was loadouts[1]): what a plane spawned with an empty
@@ -2019,13 +2224,15 @@ namespace OpenPlane.Mod
             if (ps != null && ps != stockParams && ps.DefaultPlayerLoadout != null)
             {
                 var copy = ps.DefaultPlayerLoadout.Clone();
-                if (TrimLoadout(copy, sets, capacity) > 0) presetsTrimmed++;
+                LoadTurrets(copy, stockSets, turrets);
+                LoadOwnWeapons(copy, loadedOwn);
+                if (TrimLoadout(copy, sets, capacity, keep: loadedOwn.Keys) > 0) presetsTrimmed++;
                 ps.DefaultPlayerLoadout = copy;
             }
 
             if (gunCalibres.Count > 0) Change($"Its guns fire the game's rounds nearest the calibre you set ({string.Join(", ", gunCalibres.Distinct())}).");
             if (barrelsHidden > 0) Change($"{(barrelsHidden == 1 ? "Its gun's barrel is" : "Its guns' barrels are")} hidden from the cockpit as set in the builder (seen from outside and firing as before).");
-            notes.Add($"weapons: {movedStations} stations moved onto {external.Count} design hardpoints, {offered} station sets offered, {closed} closed, " +
+            notes.Add($"weapons: {movedStations} stations moved onto {external.Count} design hardpoints, {pylons} pylons made to fit, {offered} station sets offered, {closed} closed, " +
                       $"{gunsMoved + gunStationsMoved} guns moved" + (gunRates.Count > 0 ? $" (rate of fire {string.Join(", ", gunRates)})" : "") +
                       (gunCalibres.Count > 0 ? $" (calibre {string.Join(", ", gunCalibres)})" : "") + (barrelsHidden > 0 ? $", {barrelsHidden} barrels hidden" : "") + $", {heavyDropped} heavy options dropped, carries {capacity:0} kg (stock {stockMax:0} kg), {presetsTrimmed} AI presets trimmed");
             if (external.Count == 0 && !anyInternal)
@@ -2070,13 +2277,14 @@ namespace OpenPlane.Mod
                     // The AI lays out its landing pattern and pull-outs from turningRadius; a plane with higher wing loading turns
                     // wider (radius grows with speed squared), so it gets more room. Never less than the stock plane's.
                     if (p.turningRadius > 0) p.turningRadius *= Mathf.Max(1f, k * k);
+                    PlaneSystems.TuneControlSpeeds(def.unitPrefab, k, notes);
                     notes.Add($"AI speeds x{k:0.00}");
                 }
 
                 // Runway this plane needs, for choosing which hangars offer it: the design's own takeoff run (the same estimate
                 // the app shows), never less than the stock plane's setting. Only the hangar patch uses it. The AI's own
                 // takeoffDistance stays the stock value: the AI ejects when no runway on the map is that long.
-                double run = GameEstimates.RunwayNeededM(flight.StallSpeedMs, flight.ThrustToWeight);
+                double run = GameEstimates.OwnRunM(flight);
                 float need = Mathf.Max(p.takeoffDistance, (float)run);
                 if (need > 0 && !float.IsNaN(need) && !float.IsInfinity(need))
                 {
@@ -2113,6 +2321,8 @@ namespace OpenPlane.Mod
             litFrom = float.NaN;
             foreach (var j in prefab.GetComponentsInChildren<Turbojet>(true))
                 plant.AddEngine(j.maxThrust, j.throttleRemap.x, j.throttleRemap.y, j.minRPM, j.maxRPM);
+            foreach (var j in prefab.GetComponentsInChildren<Turbofan>(true))
+                plant.AddEngine(j.staticThrust, j.throttleRemap.x, j.throttleRemap.y, j.minRPM, j.maxRPM);
             foreach (var nz in prefab.GetComponentsInChildren<JetNozzle>(true))
                 if (HarmonyLib.Traverse.Create(nz).Field("afterburners").GetValue() is Array arr)
                     foreach (var b in arr)
@@ -2120,6 +2330,7 @@ namespace OpenPlane.Mod
                         if (b == null) continue;
                         var t = HarmonyLib.Traverse.Create(b);
                         float from = t.Field("throttleStart").GetValue<float>();
+                        if (from > 1f) continue;   // taken out (PlaneEngines): never lit
                         if (float.IsNaN(litFrom) || from < litFrom) litFrom = from;
                         plant.AddAfterburner(t.Field("thrust").GetValue<float>(), from, t.Field("throttleEnd").GetValue<float>());
                     }

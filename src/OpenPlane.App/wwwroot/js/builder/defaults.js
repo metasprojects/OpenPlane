@@ -90,6 +90,29 @@ export function hardpoint(analysis) {
   };
 }
 
+/** How low the body reaches at z on the centre line (from its rings); null when no ring body is there. */
+function bellyAt(spec, z) {
+  let low = null;
+  for (const f of spec?.fuselages || []) {
+    const p = f.position || [0, 0, 0], k = +f.scale || 1, rings = [...(f.rings || [])].sort((a, b) => b.z - a.z);
+    if (Math.abs(p[0]) > 0.2 || (f.rotation_deg || []).some(v => Math.abs(v) > 1)) continue;
+    for (let i = 0; i + 1 < rings.length; i++) {
+      const [a, b] = [rings[i], rings[i + 1]], za = p[2] + a.z * k, zb = p[2] + b.z * k;
+      if (z > za || z < zb || za - zb < 1e-6) continue;
+      const t = (za - z) / (za - zb), at = v => v(a) + (v(b) - v(a)) * t;
+      const y = p[1] + at(r => (+r.y || 0) - (+r.height || 0) / 2) * k;
+      if (low === null || y < low) low = y;
+    }
+  }
+  return low;
+}
+
+/** One of the game's turrets, under the chin. */
+export function turret(analysis, spec) {
+  const L = layout(analysis), z = L.nose - Math.max(1, L.length * 0.18);
+  return { ...gun(analysis), name: 'Turret', caliber_mm: 20, turret: 'turret_20mm_rotary', position: [0, round(bellyAt(spec, z) ?? L.bottom), round(z)] };
+}
+
 export function gun(analysis) {
   const L = layout(analysis);
   return {

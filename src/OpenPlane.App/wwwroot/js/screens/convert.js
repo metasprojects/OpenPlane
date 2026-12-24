@@ -29,7 +29,7 @@ export async function render(main, args, query) {
         <input type="text" id="builder" placeholder="The builder's name" autocomplete="off">
         <button type="button" class="btn small" id="i-did">I did</button>
       </div>
-      <label class="check small" id="replace-wrap" hidden title="Only planes converted from craft of the same name are replaced; planes you built never are. The old ones move to OpenPlane's Deleted planes folder, so you can undo it."><input type="checkbox" id="replace">Replace the planes I converted from these before (the old ones go to Deleted planes)</label>
+      <label class="check small" id="replace-wrap" hidden title="Only planes converted from craft of the same name are replaced; planes you built never are. The old ones move to OpenPlane's Deleted planes folder, so you can undo it."><input type="checkbox" id="replace">Replace my earlier copies</label>
       <span class="spacer"></span>
       <span class="muted small" id="sel-count"></span>
       <button type="button" class="btn primary big" id="go" disabled>${icon('convert')}Convert</button>
@@ -269,7 +269,7 @@ function showResults(main, results) {
     const problems = r.report.filter(i => i.level === 'problem').length + r.flight.checks.filter(c => c.level === 'problem').length;
     const card = html(`<section class="card pad result-card" aria-label="${esc(r.plane.name)}">
         <div class="result-head">
-          <div class="thumb"><img src="/api/planes/${r.plane.id}/thumb?v=${encodeURIComponent(r.plane.modified)}" alt="Top, side and front view of ${esc(r.plane.name)}"></div>
+          <div class="thumb"><img src="/api/planes/${r.plane.id}/thumb?v=${encodeURIComponent(r.plane.modified)}" alt="Picture of ${esc(r.plane.name)}"></div>
           <div style="flex:1;min-width:260px;display:flex;flex-direction:column;gap:8px">
             <h2>${esc(r.plane.name)}</h2>
             <div class="muted small">Saved as <code>${esc(r.plane.file_name)}</code> · built on ${esc(donorLabel(r.donor))}</div>

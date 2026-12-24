@@ -2,6 +2,7 @@
 import { api, getStatus } from './api.js';
 import { hydrateIcons, icon } from './icons.js';
 import { toast, showError, esc, html, confirmDialog, dialogOpen, modal } from './ui.js';
+import { feedback } from './feedback.js';
 
 const screens = {
   home: () => import('./screens/home.js'),
@@ -144,6 +145,7 @@ async function playFromHeader() {
   return launchGame(b ? { planeName: b.planeName(), donor: b.donor() } : {});
 }
 
+document.getElementById('feedback-btn').addEventListener('click', () => feedback());
 document.getElementById('play-btn').addEventListener('click', () => playFromHeader());
 
 // ---------------------------------------------------------------- closing the window (the OpenPlane app's own window)

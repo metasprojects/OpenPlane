@@ -45,7 +45,7 @@ namespace OpenPlane.Mod
         /// An inactive, never-unloaded parent for our prefab copies: children of an inactive object stay inactive,
         /// so the copies never run Awake; the game's Instantiate(prefab) at spawn makes active instances as usual.
         /// </summary>
-        private static Transform Holder
+        internal static Transform Holder
         {
             get
             {
@@ -98,7 +98,9 @@ namespace OpenPlane.Mod
             // Read every file once. Files are taken in file-name order (ordinal, the same on every machine), so when two files
             // carry the same plane id the same one wins everywhere.
             var byKey = new Dictionary<string, Pending>(StringComparer.Ordinal);
-            foreach (var file in PlaneFiles())
+            var files = PlaneFiles();
+            FilesFound = files.Count;
+            foreach (var file in files)
             {
                 try
                 {
@@ -151,7 +153,7 @@ namespace OpenPlane.Mod
                     {
                         Plugin.Log.LogWarning($"{p.Key}: built on {donor.jsonKey}, which is {(p.Design.IsHelicopter() ? "not a helicopter" : "a helicopter")}; skipped.");
                         report.Skipped = p.Design.IsHelicopter()
-                            ? $"It's a helicopter, and \"{donorKey}\" isn't a stock helicopter in this version of the game. Pick the SAH-46 Chicane or the UH-80 Ibis in OpenPlane."
+                            ? $"It's a helicopter, and \"{donorKey}\" isn't a stock helicopter in this version of the game. Pick the SAH-46 Chicane or the UH-90 Ibis in OpenPlane."
                             : $"It's a plane built on a stock helicopter (\"{donorKey}\"). Pick a stock plane in OpenPlane.";
                         continue;
                     }
@@ -167,6 +169,7 @@ namespace OpenPlane.Mod
                     if (p.Design != null) PlaneBuilder.Apply(def, donor, p.Design, p.Meshes ?? new List<MeshData>(), report, p.DecalImages);
                     AddToEncyclopedia(enc, def);
                     added = true;
+                    PlaneBuilder.RegisterOwnWeapons(enc, def, k => FreeHash(k, taken));
                     Planes.Add(new RegisteredPlane(p.Key, def, donor, p.Design, p.ContentHash, hash));
                     Plugin.Log.LogInfo($"Added \"{def.unitName}\" as {p.Key} (built on {donor.jsonKey}, mass {def.mass.ToString("0", CultureInfo.InvariantCulture)} kg, " +
                                        $"network index {((INetworkDefinition)def).LookupIndex}, prefab hash {hash}) from {Path.GetFileName(p.Source)}");
@@ -175,7 +178,7 @@ namespace OpenPlane.Mod
                 {
                     Plugin.Log.LogError($"{p.Key}: could not be added: {e}");
                     report.Skipped = "The game couldn't build this plane: " + e.Message;
-                    if (def != null && !added) Discard(def, donor, hash, taken);
+                    if (def != null && !added) { PlaneBuilder.DiscardOwnWeapons(def); Discard(def, donor, hash, taken); }
                 }
             }
 
@@ -204,6 +207,9 @@ namespace OpenPlane.Mod
             catch (Exception e) { Plugin.Log.LogWarning("Cleaning up a failed plane: " + e.Message); }
             if (hash != 0) taken.Remove(hash);
         }
+
+        /// <summary>How many .oplane files there were at the start; -1 when the folders weren't read.</summary>
+        internal static int FilesFound { get; private set; } = -1;
 
         /// <summary>Every .oplane file in the planes folders, sorted by file name. A folder that can't be read is skipped and logged.</summary>
         private static List<string> PlaneFiles()

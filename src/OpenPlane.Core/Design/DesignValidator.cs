@@ -27,6 +27,7 @@ namespace OpenPlane.Core.Design
             d.Gear ??= new List<GearDef>();
             d.Hardpoints ??= new List<HardpointDef>();
             d.Guns ??= new List<GunDef>();
+            d.Munitions ??= new List<MunitionDef>();
             d.Sensors ??= new SensorSet();
             d.Handling ??= new HandlingDef();
             d.Mass ??= new MassDef();
@@ -69,6 +70,7 @@ namespace OpenPlane.Core.Design
                 if (System.Array.IndexOf(InstrumentDef.Kinds, n.Kind) < 0) n.Kind = "gauge";
                 if (n.Reads != null && !InstrumentDef.ReadsFits(n.Kind, n.Reads)) n.Reads = null;
                 n.Size = System.Math.Min(System.Math.Max(n.Size, 0.01), 2);
+                if (n.Readouts != null) { var fit = Readouts.For(n); n.Readouts = fit.Count > 0 ? fit : null; }
                 n.Name ??= "Instrument";
             }
             for (int i = 0; i < d.Lights.Count; i++)
@@ -90,6 +92,8 @@ namespace OpenPlane.Core.Design
                 Point(w.RootLeading, at + ".root_leading"); Point(w.RootTrailing, at + ".root_trailing");
                 Point(w.TipLeading, at + ".tip_leading"); Point(w.TipTrailing, at + ".tip_trailing");
                 Point(w.Up, at + ".up");
+                if (w.FoldDeg.HasValue) w.FoldDeg = WingFold.SafeAngle(w.FoldDeg.Value);
+                if (w.TiltPivot != null) Point(w.TiltPivot, at + ".tilt_pivot");
                 if (w.Swing != null)
                 {
                     Point(w.Swing.Pivot, at + ".swing.pivot");
@@ -100,8 +104,11 @@ namespace OpenPlane.Core.Design
                 if (System.Math.Abs(w.Up[0]) + System.Math.Abs(w.Up[1]) + System.Math.Abs(w.Up[2]) < 1e-9) w.Up = new double[] { 0, 1, 0 };   // no direction: lift straight up
                 Num(w.RootTwistDeg, at + ".root_twist_deg"); Num(w.TipTwistDeg, at + ".tip_twist_deg");
                 Num(w.ThicknessRatio, at + ".thickness_ratio");
+                w.Section = WingSection.Of(w.Section);
                 Nums(w.ThicknessRaw, at + ".thickness_raw");
+                if (w.Paint != null && !w.Paint.IsUsable()) w.Paint = null;
                 w.Surfaces ??= new List<SurfaceDef>();
+                foreach (var s in w.Surfaces) if (s?.Paint != null && !s.Paint.IsUsable()) s.Paint = null;
                 Count(at + ".surfaces", w.Surfaces.Count, MaxSurfacesPerWing);
                 w.Inputs ??= new List<InputLink>();
                 if (w.Inputs.Count > 32) throw Bad($"{at}.inputs has too many entries");
@@ -143,6 +150,17 @@ namespace OpenPlane.Core.Design
                 Num(f.FrontalArea, at + ".frontal_area"); Num(f.WettedArea, at + ".wetted_area"); Num(f.SkinThickness, at + ".skin_thickness");
             }
 
+            if (d.HoverNozzles != null)
+            {
+                Count("hover_nozzles", d.HoverNozzles.Count, 32);
+                for (int i = 0; i < d.HoverNozzles.Count; i++)
+                {
+                    var h = d.HoverNozzles[i] ?? throw Bad($"hover_nozzles[{i}] is empty");
+                    if (h.MeshIndex < -1 || h.MeshIndex >= meshes.Count) throw Bad($"hover_nozzles[{i}].mesh_index points at a mesh that isn't in meshes.json");
+                    Point(h.Position, $"hover_nozzles[{i}].position"); Num(h.RadiusM, $"hover_nozzles[{i}].radius_m"); Num(h.Share, $"hover_nozzles[{i}].share");
+                }
+            }
+
             for (int i = 0; i < d.Engines.Count; i++)
             {
                 var e = d.Engines[i] ?? throw Bad($"engines[{i}] is empty");
@@ -152,6 +170,7 @@ namespace OpenPlane.Core.Design
                 Num(e.DiameterM, at + ".diameter_m"); Num(e.MaxThrustN, at + ".max_thrust_n"); Num(e.AfterburnerThrustN, at + ".afterburner_thrust_n");
                 if (e.PowerKw.HasValue) Num(e.PowerKw.Value, at + ".power_kw");
                 if (e.PropDiameterM.HasValue) Num(e.PropDiameterM.Value, at + ".prop_diameter_m");
+                if (e.TiltPivot != null) Point(e.TiltPivot, at + ".tilt_pivot");
             }
 
             for (int i = 0; i < d.Gear.Count; i++)
@@ -162,6 +181,9 @@ namespace OpenPlane.Core.Design
                 Num(g.StrutLength, at + ".strut_length"); Num(g.Travel, at + ".travel"); Num(g.WheelRadius, at + ".wheel_radius");
             }
 
+            if (d.Munitions.Count > MunitionDef.Max) throw Bad($"munitions: {d.Munitions.Count} weapons; a plane can have up to {MunitionDef.Max} of its own");
+            for (int i = 0; i < d.Munitions.Count; i++) (d.Munitions[i] ?? throw Bad($"munitions[{i}] is empty")).Tidy();
+            if (d.Munitions.Select(m => m.Id).Distinct().Count() != d.Munitions.Count) throw Bad("munitions: two weapons share an id");
             for (int i = 0; i < d.Hardpoints.Count; i++)
             {
                 var h = d.Hardpoints[i] ?? throw Bad($"hardpoints[{i}] is empty");
@@ -171,8 +193,10 @@ namespace OpenPlane.Core.Design
                 h.Allows = h.Allows.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct().ToList();
                 Point(h.Position, at + ".position");
                 Vector(h.Rotation, 4, at + ".rotation");
+                if (h.Carries != null && !d.Munitions.Any(m => m.Id == h.Carries)) h.Carries = null;
             }
 
+            if (d.PaintSheet != null && !Decals.IsImageName(d.PaintSheet)) d.PaintSheet = null;
             d.Decals ??= new List<DecalDef>();
             if (d.Decals.Count > Decals.MaxDecals) throw Bad($"decals: {d.Decals.Count} decals; a plane can have up to {Decals.MaxDecals}");
             if (d.Decals.Select(x => x?.Image).Distinct().Count() > Decals.MaxImages) throw Bad($"decals: more than {Decals.MaxImages} pictures");
@@ -191,6 +215,7 @@ namespace OpenPlane.Core.Design
                 var at = $"guns[{i}]";
                 Point(g.Position, at + ".position"); Point(g.Direction, at + ".direction");
                 Num(g.CaliberMm, at + ".caliber_mm"); Num(g.RoundsPerMinute, at + ".rounds_per_minute"); Num(g.MuzzleVelocity, at + ".muzzle_velocity");
+                g.Turret = Turrets.Clean(g.Turret);
             }
 
             if (d.Cockpit != null) { Point(d.Cockpit.Position, "cockpit.position"); if (d.Cockpit.Eye != null) Point(d.Cockpit.Eye, "cockpit.eye"); }
@@ -226,8 +251,11 @@ namespace OpenPlane.Core.Design
                 if (m.TriangleMaterials == null || m.TriangleMaterials.Length != m.Triangles.Length / 3)
                     m.TriangleMaterials = new int[m.Triangles.Length / 3];
                 if (m.Materials != null && m.Materials.Length > MaxMaterials) throw Bad($"{at}.materials has too many entries");
-                if (m.Role != null && m.Role != MeshData.Interior) m.Role = null;
+                if (m.Uvs != null && (d.PaintSheet == null || m.Uvs.Length != m.Vertices.Length / 3 * 2 || m.Uvs.Any(x => float.IsNaN(x) || x < -1 || x > 1))) m.Uvs = null;
+                if (m.Role != null && m.Role != MeshData.Interior && m.Role != MeshData.Hover) m.Role = null;
+                m.Motion = m.Role == MeshData.Hover ? null : MotionDef.Of(m.Motion);
             }
+            MotionDef.CheckParents(meshes);
         }
 
         private static double Clamp01(double v) => v < 0 ? 0 : v > 1 ? 1 : v;

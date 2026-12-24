@@ -14,6 +14,8 @@ namespace OpenPlane.Mod
     {
         public string Mode = "tactical";
         public Renderer? Target;
+        /// <summary>A stock cockpit's own screen: left alone as long as the live picture is already in its material.</summary>
+        public bool KeepIfLive;
         private Aircraft? _aircraft;
         private Material? _camera, _tac;
         private bool _logged;
@@ -37,6 +39,12 @@ namespace OpenPlane.Mod
                 var tacRt = Mode == "tactical" && cockpit != null && cockpit.tacScreen != null ? cockpit.tacScreen.renderTexture : null;
                 if (tacRt != null)
                 {
+                    if (KeepIfLive && Target.sharedMaterial != _tac && Target.sharedMaterial is Material own
+                        && (own.mainTexture == tacRt || (own.HasProperty("_EmissionMap") && own.GetTexture("_EmissionMap") == tacRt)))
+                    {
+                        if (!_logged) { _logged = true; Plugin.Log.LogInfo($"Stock screen: {name} shows its own live picture {tacRt.width}x{tacRt.height}"); }
+                        return;
+                    }
                     if (_tac == null)
                     {
                         _tac = new Material(Target.sharedMaterial) { name = "OpenPlane tactical screen" };
@@ -87,7 +95,8 @@ namespace OpenPlane.Mod
             try
             {
                 var m = Target != null ? Target.sharedMaterial : null;
-                var rt = m != null ? m.mainTexture as RenderTexture : null;
+                // A stock cockpit's own screen glows with its picture (the emission map); ours carry it as the main picture too.
+                var rt = m == null ? null : m.mainTexture as RenderTexture ?? (m.HasProperty("_EmissionMap") ? m.GetTexture("_EmissionMap") as RenderTexture : null);
                 string what = rt != null ? $"live picture {rt.width}x{rt.height} ({ScreenCheck.Levels(rt)})" : $"no live picture (material {(m != null ? m.name : "none")})";
                 return $"screen \"{Mode}\" {(isActiveAndEnabled ? "on" : "off")}, stock cockpit {(_cockpit != null ? "found" : "NOT found")}, "
                      + $"tactical screen {(_cockpit != null && _cockpit.tacScreen != null ? "found" : "NOT found")}: {what}";
@@ -158,10 +167,14 @@ namespace OpenPlane.Mod
             if (Lit != null) Lit.enabled = false;
         }
 
+        /// <summary>The most urgent warning in a word, or nothing: for a page of the player's own.</summary>
+        internal static string Worst(Aircraft a)
+            => LivePlane.KnownMissiles(a).Count > 0 ? "MISSILE" : Stall(a) ? "STALL" : FuelLow(a) ? "LOW FUEL" : Damage(a) ? "DAMAGE" : "";
+
         private bool Missile() => _aircraft != null && LivePlane.KnownMissiles(_aircraft).Count > 0;
-        private bool FuelLow(Aircraft a) => InstrumentDriver.Value(a, "fuel", out _, out _) < 0.15f;
-        private bool Stall(Aircraft a) => a.radarAlt > 5f && InstrumentDriver.Value(a, "aoa", out _, out _) > 18f && a.speed < 90f;
-        private bool Damage(Aircraft a) => a.partLookup != null && a.partLookup.Any(p => p != null && p.IsDetached());
+        private static bool FuelLow(Aircraft a) => InstrumentDriver.Value(a, "fuel", out _, out _) < 0.15f;
+        private static bool Stall(Aircraft a) => a.radarAlt > 5f && InstrumentDriver.Value(a, "aoa", out _, out _) > 18f && a.speed < 90f;
+        private static bool Damage(Aircraft a) => a.partLookup != null && a.partLookup.Any(p => p != null && p.IsDetached());
 
         private void LateUpdate()
         {

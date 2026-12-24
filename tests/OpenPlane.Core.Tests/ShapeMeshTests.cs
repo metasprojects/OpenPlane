@@ -535,7 +535,7 @@ namespace OpenPlane.Core.Tests
             Assert.Equal(System.Math.Round(DesignGenerator.JetThrustN(1.0, 1500)), d.MaxThrustN);
             Assert.Equal(System.Math.Round(DesignGenerator.JetThrustN(1.0, 1500) * 1.55), d.AfterburnerThrustN);
             e.Variant = "ramjet";
-            Assert.Equal("turbojet", DesignGenerator.Generate(spec).Design.Engines[0].Type);
+            Assert.Equal("ramjet", DesignGenerator.Generate(spec).Design.Engines[0].Type);
             e.Variant = "electric"; e.PowerKw = 500; e.PropDiameterM = 2.2;
             var el = DesignGenerator.Generate(spec).Design.Engines[0];
             Assert.Equal("electric-prop", el.Type);

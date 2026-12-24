@@ -18,6 +18,21 @@ namespace OpenPlane.Mod
     /// </summary>
     internal sealed class SelfTestFilm
     {
+        /// <summary>
+        /// Moves the centre of the game's world to a place, for a picture from close by; how far it was, in metres. The game keeps the
+        /// centre by its own camera, not by the test's: kilometres from it, places are rounded to millimetres, which cut wedges out of the
+        /// cockpit screens and made them flicker. (The game keeps a player within about a kilometre of it.)
+        /// </summary>
+        internal static float Centre(Vector3 place)
+        {
+            if (FloatingOrigin.Instance == null) return 0;
+            bool locked = FloatingOrigin.LockOrigin;
+            FloatingOrigin.LockOrigin = false;
+            FloatingOrigin.Instance.OriginShift(place);
+            FloatingOrigin.LockOrigin = locked;
+            return place.magnitude;
+        }
+
         internal enum Kind { Chase, Orbit, Flyby, Cockpit, Takeoff, Climb }
 
         internal sealed class Request
@@ -139,19 +154,12 @@ namespace OpenPlane.Mod
             float start = Time.unscaledTime, next = start, last = start;
             int frames = 0;
             float fov = cam.fieldOfView, near = cam.nearClipPlane, away = 0;
-            // The game keeps its world's centre by its own camera, not by this one: kilometres from it, places are rounded to a millimetre
-            // or so, which bent the letters on the cockpit screens and made them flicker. (The game keeps a player within about a kilometre of it.)
             bool locked = FloatingOrigin.LockOrigin;
             while (Time.unscaledTime - start < seconds && !(a == null))
             {
                 yield return new WaitForEndOfFrame();
                 if (a == null) break;
-                if (kind == Kind.Cockpit && FloatingOrigin.Instance != null)
-                {
-                    FloatingOrigin.LockOrigin = false;
-                    FloatingOrigin.Instance.OriginShift(a.transform.position);
-                    FloatingOrigin.LockOrigin = true;
-                }
+                if (kind == Kind.Cockpit) { Centre(a.transform.position); FloatingOrigin.LockOrigin = true; }
                 away = Mathf.Max(away, a.transform.position.magnitude);
                 float now = Time.unscaledTime;
                 heading = Vector3.Slerp(heading, Heading(a), 1f - Mathf.Exp(-Time.unscaledDeltaTime * 1.5f));

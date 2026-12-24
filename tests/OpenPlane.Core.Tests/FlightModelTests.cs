@@ -54,6 +54,39 @@ namespace OpenPlane.Core.Tests
             }
         }
 
+        /// <summary>A plane from the builder weighs about what real planes of its size do, and typing that weight in changes nothing.</summary>
+        [Theory]
+        [InlineData("trainer", 1500, 2400)]     // 9 m, 820 kW: Tucano 1,810 kg, T-6 Texan II 2,087 kg
+        [InlineData("fighter", 4500, 8000)]     // 14.6 m, 28 m²: F-5E 4,350 kg, JF-17 6,590 kg, Gripen 6,800 kg
+        [InlineData("bomber", 16000, 26000)]    // 26 m, 114 m²: B-57 12,285 kg, B-45 20,700 kg
+        public void BuilderPlanesWeighLikeRealOnes(string template, double low, double high)
+        {
+            var g = OpenPlane.Core.Builder.DesignGenerator.Generate(OpenPlane.Core.Builder.Templates.Find(template)!.Create());
+            var f = FlightModel.Analyze(g.Design, g.Meshes);
+            Assert.InRange(f.EmptyMassKg, low, high);
+            Assert.Equal(f.EmptyMassKg, f.MassBreakdown.Where(i => i.Name != "Fuel").Sum(i => i.Kg), 0);
+            g.Design.Mass.EmptyKg = f.EmptyMassKg;
+            var typed = FlightModel.Analyze(g.Design, g.Meshes);
+            Assert.Equal(f.EmptyMassKg, typed.EmptyMassKg, 0);
+            Assert.Equal(f.StaticMarginPercent, typed.StaticMarginPercent, 1);
+        }
+
+        /// <summary>The game drives a plane with its stock plane's own engines: a jet on a propeller plane would never push.</summary>
+        [Theory]
+        [InlineData("COIN", "turbojet", true)]
+        [InlineData("COIN", "turboprop", false)]
+        [InlineData("Fighter1", "turboprop", true)]
+        [InlineData("Fighter1", "turbofan", false)]
+        [InlineData("auto", "turbojet", false)]
+        public void SaysWhenTheStockPlaneHasTheOtherKindOfEngine(string donor, string type, bool warned)
+        {
+            var g = OpenPlane.Core.Builder.DesignGenerator.Generate(OpenPlane.Core.Builder.Templates.Find("fighter")!.Create());
+            g.Design.Donor = donor;
+            foreach (var e in g.Design.Engines) { e.Type = type; e.AfterburnerThrustN = 0; if (type == "turboprop") e.PowerKw = 1200; }
+            var f = FlightModel.Analyze(g.Design, g.Meshes);
+            Assert.Equal(warned, f.Checks.Any(c => c.Level == CheckLevel.Warning && c.Message.Contains("won't push in the game")));
+        }
+
         [Fact]
         public void JetThrustMatchesTheRealEngine()
         {

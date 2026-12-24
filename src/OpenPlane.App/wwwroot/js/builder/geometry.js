@@ -2,6 +2,9 @@
 // the builder draws is what gets saved; the saved file is always made by the C# code (tests compare the two).
 // Unity axes: x right, y up, z forward. Pure functions: no three.js, so node can run it too.
 
+import { isArea, bodyUv, wingPatch, movedPatch } from './paintlayout.js';
+import { wingSection } from './wingsection.js';
+
 export const CENTRE_TOL = 0.01;
 // Fixed shapes kept from other planes (meshes, exact panels) get a twin unless exactly centred.
 export const FIXED_TOL = 1e-4;
@@ -48,6 +51,16 @@ export function quatRotate(q, v) {
     v[1] + q[3] * ty + (q[2] * tx - q[0] * tz),
     v[2] + q[3] * tz + (q[0] * ty - q[1] * tx),
   ];
+}
+
+/** The rotation (tilt, then turn, no roll) that points an instrument's face, its own +y, along `d`; null for no direction. */
+export function faceAlong(d) {
+  const L = Math.hypot(...d);
+  if (L < 1e-6) return null;
+  const u = d.map(v => v / L), DEG = 180 / Math.PI;
+  const tilt = -Math.acos(Math.max(-1, Math.min(1, u[1]))) * DEG;
+  const turn = Math.hypot(u[0], u[2]) > 1e-9 ? Math.atan2(-u[0], -u[2]) * DEG : 0;
+  return eulerToQuat([tilt, turn, 0]).map(x => Math.round(x * 1e6) / 1e6);
 }
 
 export const quatConj = q => [-q[0], -q[1], -q[2], q[3]];
@@ -192,13 +205,15 @@ function parametricPanel(w, notes) {
     notes.push({ level: 'note', item_id: w.id, message: `The leading-edge strips on "${w.name}" were made narrower so the surfaces leave a tenth of the chord fixed.` });
   }
   const fp = 1 - cmax;
+  const area = isArea(w.paint_area?.right) ? w.paint_area.right : null;
+  const patch = (s0, s1, f0, f1) => (area ? { paint: wingPatch(area, s0, s1, f0, f1) } : {});
   const panel = {
     name: w.name, root_leading: lmax > 0 ? P(0, lmax) : rl, root_trailing: P(0, fp), tip_leading: lmax > 0 ? P(1, lmax) : tl, tip_trailing: P(1, fp), up,
-    tip_twist_deg: +w.twist_deg || 0, thickness_ratio: clamp(+w.thickness_ratio || 0.12, 0.02, 0.3), surfaces: [],
+    tip_twist_deg: +w.twist_deg || 0, thickness_ratio: clamp(+w.thickness_ratio || 0.12, 0.02, 0.3), section: wingSection(w.section), surfaces: [], ...patch(0, 1, lmax, fp),
   };
   const midX = (rl[0] + tl[0]) / 2;
   const strip = (s0, s1, f0, f1, edge = 'trailing') => ({
-    role: 'fixed', edge, root_leading: P(s0, f0), root_trailing: P(s0, f1), tip_leading: P(s1, f0), tip_trailing: P(s1, f1), inputs: [], min_deg: 0, max_deg: 0,
+    role: 'fixed', edge, root_leading: P(s0, f0), root_trailing: P(s0, f1), tip_leading: P(s1, f0), tip_trailing: P(s1, f1), inputs: [], min_deg: 0, max_deg: 0, ...patch(s0, s1, f0, f1),
   });
   let covered = 0;
   for (const s of segs) {
@@ -245,7 +260,7 @@ function transformPanels(w) {
   const off = w.offset || [0, 0, 0];
   const T = p => add(add(pivot, mul(sub(p, pivot), scale)), off);
   return (w.panels || []).map(p => ({
-    ...p,
+    ...p, section: wingSection(w.section) ?? p.section, tilts: !!p.tilt_pivot,
     root_leading: T(p.root_leading), root_trailing: T(p.root_trailing), tip_leading: T(p.tip_leading), tip_trailing: T(p.tip_trailing),
     surfaces: (p.surfaces || []).map(s => ({ ...s, root_leading: T(s.root_leading), root_trailing: T(s.root_trailing), tip_leading: T(s.tip_leading), tip_trailing: T(s.tip_trailing) })),
   }));
@@ -267,17 +282,106 @@ export function mirrorPanel(p, name) {
   };
 }
 
+/** A panel cut across at a share of its span: the part that stays and the part that folds (as WingFold.Split). */
+export function foldSplit(p, share) {
+  const at = clamp(Number.isFinite(+share) ? +share : 0.6, 0.2, 0.9), mix = (a, b, t) => (t <= 0 ? [...a] : t >= 1 ? [...b] : lerp(a, b, t));
+  const a = lerp(p.root_leading, p.tip_leading, at), b = lerp(p.root_trailing, p.tip_trailing, at);
+  let across = vec.norm(cross3(sub(b, a), p.up));
+  if (vec.dot(across, sub(p.tip_leading, a)) < 0) across = mul(across, -1);
+  const past = q => vec.dot(across, sub(q, a));
+  const patch = (r, t0, t1) => (r ? [r[0] + (r[2] - r[0]) * t0, r[1], r[0] + (r[2] - r[0]) * t1, r[3]] : r);
+  const part = (o, t0, t1) => ({
+    ...o, root_leading: mix(o.root_leading, o.tip_leading, t0), root_trailing: mix(o.root_trailing, o.tip_trailing, t0),
+    tip_leading: mix(o.root_leading, o.tip_leading, t1), tip_trailing: mix(o.root_trailing, o.tip_trailing, t1),
+    ...(o.paint ? { paint: { ...o.paint, top: patch(o.paint.top, t0, t1), under: patch(o.paint.under, t0, t1) } } : {}),
+  });
+  const thick = p.thickness_ratio, tip = p.section?.tip_thickness ?? thick, twist = +p.root_twist_deg || 0, more = (+p.tip_twist_deg || 0) - twist;
+  const half = (t0, t1) => ({
+    ...part(p, t0, t1), thickness_ratio: thick + (tip - thick) * t0, root_twist_deg: twist + more * t0, tip_twist_deg: twist + more * t1, surfaces: [],
+    section: p.section?.tip_thickness == null ? p.section : { ...p.section, tip_thickness: thick + (tip - thick) * t1 },
+  });
+  const inner = half(0, at), outer = half(at, 1);
+  for (const s of p.surfaces || []) {
+    const r = past(s.root_leading), t = past(s.tip_leading), cut = t <= 1e-6 ? 1 : r >= -1e-6 ? 0 : r / (r - t);
+    if (cut > 0.002) inner.surfaces.push(part(s, 0, cut > 0.998 ? 1 : cut));
+    if (cut < 0.998) outer.surfaces.push(part(s, cut < 0.002 ? 0 : cut, 1));
+  }
+  return [inner, outer];
+}
+
+/** The hinge of a folding part: a point on it and its direction (as WingFold.Hinge). */
+function foldHinge(p) {
+  const a = p.root_leading, b = p.root_trailing;
+  const axis = vec.norm(sub(a, b));
+  return { at: mul(add(a, b), 0.5), axis: vec.dot(cross3(axis, sub(p.tip_leading, a)), p.up) < 0 ? mul(axis, -1) : axis };
+}
+
+/**
+ * The turn a point of the plane makes with the wing it is on, while the builder shows that wing folded or swept: lights,
+ * stores, guns and decals there go along with it, as they do in the game. p is on the right side (side -1: a part of the
+ * left one, its x turned positive). { at, axis, deg }, or null when it stays put.
+ */
+export function wingRide(wings, p, side = 1) {
+  for (const w of wings || []) {
+    if (side < 0 && !w.mirror) continue;
+    const fold = folds(w) && +w.fold.preview > 0, sweep = !fold && w.swing && !w.vertical && +w.swing.preview > 0;
+    if (!fold && !sweep) continue;
+    for (const whole of w.kind === 'panels' ? transformPanels(w) : [parametricPanel(w, [])]) {
+      if (fold && (whole.inputs || []).length) continue;
+      const part = fold ? foldSplit(whole, w.fold.at)[1] : whole;
+      const lead = part.root_leading, root = mul(add(lead, part.root_trailing), 0.5), tip = mul(add(part.tip_leading, part.tip_trailing), 0.5);
+      const span = sub(tip, root), s = vec.dot(sub(p, root), span) / Math.max(1e-6, vec.dot(span, span));
+      if (s < 0 || s > 1.15) continue;
+      const a = add(lead, mul(sub(part.tip_leading, lead), s)), b = add(part.root_trailing, mul(sub(part.tip_trailing, part.root_trailing), s));
+      const chord = sub(b, a), c = vec.dot(sub(p, a), chord) / Math.max(1e-6, vec.dot(chord, chord));
+      if (c < -0.3 || c > 1.4 || Math.abs(vec.dot(sub(p, add(a, mul(chord, c))), vec.norm(part.up))) > 1) continue;
+      if (fold) return { ...foldHinge(part), deg: clamp(Number.isFinite(+w.fold.angle_deg) ? +w.fold.angle_deg : 120, 10, 170) * Math.min(1, +w.fold.preview) };
+      const at = swingPivot(w);
+      return { at, axis: [0, 1, 0], deg: (+w.swing.swept_deg || 0) * Math.min(1, +w.swing.preview) * (at[0] >= 0 ? 1 : -1) };
+    }
+  }
+  return null;
+}
+
+/** The folding part turned up about its root edge (as WingFold.Folded). */
+export function foldedPanel(p, deg) {
+  const { at, axis } = foldHinge(p);
+  const r = deg * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
+  const turn = v => add(add(mul(v, c), mul(cross3(axis, v), s)), mul(axis, vec.dot(axis, v) * (1 - c)));
+  const quad = o => ({ ...o, ...Object.fromEntries(['root_leading', 'root_trailing', 'tip_leading', 'tip_trailing'].map(k => [k, add(at, turn(sub(o[k], at)))])) });
+  return { ...quad(p), up: turn(p.up), surfaces: (p.surfaces || []).map(quad) };
+}
+
+/** Whether a wing, or its outer part, tilts up with the propellers (as DesignGenerator.BuildWing decides it). */
+export const tilts = w => w.tilt_from != null && !folds(w) && w.kind !== 'panels' && !w.vertical && !(w.swing && +w.swing.swept_deg > 0);
+
+/** Whether a wing folds (as DesignGenerator.BuildWing decides it). */
+export const folds = w => !!w.fold && w.kind !== 'panels' && !w.vertical && !(w.swing && +w.swing.swept_deg > 0);
+
 /** Panels made by one wing item: right side first, then the mirrored twin (as DesignGenerator.BuildWing). */
 export function buildWing(w, notes = []) {
   let right = w.kind === 'panels' ? transformPanels(w) : [parametricPanel(w, notes)];
   // A swing wing shown swept (the builder's preview only: the saved plane keeps it forward).
   if (w.swing && !w.vertical && +w.swing.preview > 0) right = right.map(p => sweptPanel(p, swingPivot(w), (+w.swing.swept_deg || 0) * Math.min(1, +w.swing.preview)));
   if (w.swing && !w.vertical) right.forEach(p => { p.swing = { ...w.swing, pivot: swingPivot(w) }; });
+  if (folds(w) && !(right[0].inputs || []).length) {
+    const deg = clamp(Number.isFinite(+w.fold.angle_deg) ? +w.fold.angle_deg : 120, 10, 170), [inner, outer] = foldSplit(right[0], w.fold.at);
+    outer.fold_deg = deg;
+    // Shown folded in the builder only: the saved plane keeps its wings spread.
+    right = [inner, +w.fold.preview > 0 ? foldedPanel(outer, deg * Math.min(1, +w.fold.preview)) : outer];
+  } else if (tilts(w) && !(right[0].inputs || []).length) {
+    if (+w.tilt_from >= 0.05) right = foldSplit(right[0], w.tilt_from);
+    right[right.length - 1].tilts = true;
+  }
   const tol = w.kind === 'panels' ? FIXED_TOL : CENTRE_TOL;
   const twin = w.mirror && right.flatMap(corners).some(p => Math.abs(p[0]) > tol);
   if (twin && w.kind !== 'panels') right.forEach(p => { p.name = `${w.name} (right)`; });
   const result = [...right];
-  if (twin) for (const p of right) result.push(mirrorPanel(p, w.kind !== 'panels' ? `${w.name} (left)` : `${p.name} (left)`));
+  if (twin) for (const p of right) {
+    const left = mirrorPanel(p, w.kind !== 'panels' ? `${w.name} (left)` : `${p.name} (left)`), a = w.paint_area;
+    if (w.kind !== 'panels' && a) { left.paint = movedPatch(left.paint, a.right, a.left); for (const s of left.surfaces) s.paint = movedPatch(s.paint, a.right, a.left); }
+    result.push(left);
+  }
   return result;
 }
 
@@ -450,12 +554,50 @@ export function planeRings(f) {
   });
 }
 
-/** The loft mesh (vertices and triangles in aircraft space), identical to FuselageLoft.Build. */
+const LEAST_OPEN = 0.02, WALL = 0.03;
+
+/** The inside of an open end (rim, wall, floor), as FuselageLoft.AddDuct. rings start at that end; rim is its edge's first vertex. */
+function addDuct(verts, inside, rings, rim, front, deep) {
+  const n = rings[0].pts.length;
+  const middle = r => mul(r.reduce(add, [0, 0, 0]), 1 / r.length);
+  const whole = r => (r.point ? Array.from({ length: n }, () => r.pts[0]) : r.pts);
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const inset = r => {
+    const c = middle(r), k = 1 - Math.min(0.3, WALL / Math.max(1e-6, Math.min(...r.map(p => dist(p, c)))));
+    return r.map(p => add(c, mul(sub(p, c), k)));
+  };
+  const walls = [inset(rings[0].pts)];
+  let gone = 0;
+  for (let i = 1; i < rings.length && gone < deep; i++) {
+    const a = whole(rings[i - 1]), b = whole(rings[i]), step = dist(middle(a), middle(b));
+    let t = step > 1e-9 ? Math.min(1, (deep - gone) / step) : 1;
+    if (rings[i].point) t = Math.min(t, 0.8);
+    walls.push(inset(a.map((p, k) => add(p, mul(sub(b[k], p), t)))));
+    gone = rings[i].point ? deep : gone + step;
+  }
+  const quad = (to, a, a1, b1, b) => { if (front) to.push(a, b1, a1, a, b, b1); else to.push(a, a1, b1, a, b1, b); };
+  const edge = verts.length; verts.push(...walls[0]);
+  for (let k = 0; k < n; k++) quad(inside[0], rim + k, rim + (k + 1) % n, edge + (k + 1) % n, edge + k);
+  let from = verts.length; verts.push(...walls[0]);
+  for (let i = 1; i < walls.length; i++) {
+    const to = verts.length; verts.push(...walls[i]);
+    for (let k = 0; k < n; k++) quad(inside[1], from + k, from + (k + 1) % n, to + (k + 1) % n, to + k);
+    from = to;
+  }
+  const floor = verts.length; verts.push(middle(walls[walls.length - 1]));
+  for (let k = 0; k < n; k++) { const a = from + k, a1 = from + (k + 1) % n; inside[1].push(floor, front ? a1 : a, front ? a : a1); }
+}
+
+/**
+ * The loft mesh (vertices and triangles in aircraft space), identical to FuselageLoft.Build. skin: how many indices are the
+ * outside; duct: where the dark inside of its open ends starts (their rims lie between the two).
+ */
 export function loft(f) {
-  if ((f.rings || []).length < 2) return { positions: new Float32Array(0), indices: new Uint32Array(0) };
+  if ((f.rings || []).length < 2) return { positions: new Float32Array(0), indices: new Uint32Array(0), skin: 0, duct: 0 };
   const rings = planeRings(f);
   const n = clampSides(f.sides);
-  const verts = [], tris = [];
+  const verts = [];
+  let tris = [];
   const start = [], point = [];
   rings.forEach((r, i) => { start[i] = verts.length; point[i] = r.point; verts.push(...r.pts); });
   for (let i = 0; i + 1 < rings.length; i++) {
@@ -482,9 +624,25 @@ export function loft(f) {
   if (!point[0]) cap(rings[0].pts, true);
   const last = rings.length - 1;
   if (!point[last]) cap(rings[last].pts, false);
+  const nose = point[0] ? -1 : rings.reduce((s, r) => s + r.pts.length, 0), tail = point[last] ? -1 : verts.length - n - 1;
+  const inside = [[], []];
+  for (const [front, rim, deep] of [[true, nose, +f.open_nose || 0], [false, tail, +f.open_tail || 0]]) {
+    if (rim < 0 || !(deep >= LEAST_OPEN)) continue;
+    tris = tris.filter(v => v < rim || v > rim + n);
+    addDuct(verts, inside, front ? rings : [...rings].reverse(), rim + 1, front, deep);
+  }
+  const skin = tris.length, duct = skin + inside[0].length;
+  tris = [...tris, ...inside[0], ...inside[1]];
   const positions = new Float32Array(verts.length * 3);
   verts.forEach((v, i) => { positions[i * 3] = v[0]; positions[i * 3 + 1] = v[1]; positions[i * 3 + 2] = v[2]; });
-  return { positions, indices: Uint32Array.from(tris) };
+  return { positions, indices: Uint32Array.from(tris), skin, duct };
+}
+
+/** A lofted body's places on the paint sheet, two numbers for each of its triangle corners; null before it has a place. */
+export function loftPaint(f, area = f.paint_area?.right) {
+  if (!isArea(area) || (f.rings || []).length < 2) return null;
+  const { indices, skin, duct } = loft(f);
+  return bodyUv(planeRings(f), indices.subarray(0, duct), clampSides(f.sides), area, skin);
 }
 
 /** Bounds centre of a stored mesh (vertices: flat x,y,z array). */

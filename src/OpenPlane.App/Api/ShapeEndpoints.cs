@@ -80,6 +80,8 @@ public static class ShapeEndpoints
             var bytes = ms.ToArray();
             if (OpenPlane.Core.Design.Decals.Kind(bytes) == null) throw new UserFacingException("Decal pictures can be PNG or JPEG files (PNG keeps see-through parts).");
             var image = s.References.Add(bytes);
+            // The painted sheet a draft had until now: each stroke makes a new one, and only the last is worth keeping.
+            if (req.Query["instead"].ToString() is { Length: > 0 } old && old != image) s.References.Remove(old);
             var size = ReferenceStore.Size(bytes);
             return ApiJson.Ok(new { image, width = size?.width, height = size?.height });
         });

@@ -133,6 +133,8 @@ namespace OpenPlane.Mod
             public Loadout Loadout = new Loadout();
             public string Targets = "air";    // air, ground, radar
             public int Stations;
+            public float From = 14000f;       // where the plane starts, from its targets
+            public bool Turrets;              // only its turrets
         }
 
         private static string Kind(WeaponInfo? w)
@@ -156,6 +158,9 @@ namespace OpenPlane.Mod
                 if (s?.weaponOptions != null && !IsGun(s))
                     foreach (var m in s.weaponOptions)
                         if (m != null && m.info != null && !m.Cargo && !m.Troops && !mounts.Contains(m)) mounts.Add(m);
+            // A plane with weapons of its own tries those: the stock ones are the game's own and take the test's whole time.
+            var own = PlaneBuilder.OwnRacks().Select(r => r.Mount).ToList();
+            if (mounts.Any(own.Contains)) mounts.RemoveAll(m => !own.Contains(m));
             // One sortie per weapon: of the mounts carrying the same weapon (x1, x2, x3 racks), the one that loads the most rounds.
             int Rounds(WeaponMount m) => Math.Max(1, m.ammo) * sets.Count(s => s?.weaponOptions != null && !IsGun(s) && s.weaponOptions.Contains(m)) * Math.Max(1, sets.Where(s => s?.weaponOptions != null && s.weaponOptions.Contains(m)).Select(s => s.hardpoints?.Count ?? 1).DefaultIfEmpty(1).Max());
             mounts = mounts.GroupBy(m => m.info).Select(g => g.OrderByDescending(Rounds).First()).ToList();
@@ -180,6 +185,10 @@ namespace OpenPlane.Mod
             var guns = new Loadout(sets.Select(s => Loadout.Mount.FromWeaponMountSafe(GunAmmo(s))).ToList());
             if (sets.Any(s => s != null && IsGun(s)))
                 list.Add(new Sortie { Name = "guns only", Mount = null, Loadout = guns, Targets = "air", Stations = guns.mounts.Count(w => w.MountType != MountType.Empty) });
+            // Turrets reach a few kilometres, and one that faces backwards only gets a look at what the plane has passed: from 14 km out they
+            // never had a target. Their targets stand along its way.
+            int turrets = sets.Count(s => s?.weaponOptions != null && s.weaponOptions.Any(o => o != null && o.turret));
+            if (turrets > 0) list.Add(new Sortie { Name = "turrets only", Mount = null, Loadout = guns, Targets = "ground", Stations = turrets, From = 7000f, Turrets = true });
             return list;
         }
 
@@ -293,8 +302,8 @@ namespace OpenPlane.Mod
                         targetsAt = land.Value;
                         var to = Vector3.ProjectOnPlane(targetsAt - at.transform.position, Vector3.up);
                         if (to.sqrMagnitude > 1f) { forward = to.normalized; right = Vector3.Cross(Vector3.up, forward); }
-                        start = targetsAt - forward * 14000f;
-                        start.y = Mathf.Max(targetsAt.y, at.transform.position.y) + 2500f;
+                        start = targetsAt - forward * sortie.From;
+                        start.y = Mathf.Max(targetsAt.y, at.transform.position.y) + (sortie.Turrets ? 700f : 2500f);
                     }
                     var spawned = new List<Unit>();
                     try
@@ -311,7 +320,7 @@ namespace OpenPlane.Mod
                             if (vd != null)
                                 for (int k = 0; k < 3; k++)
                                 {
-                                    var gp = targetsAt + right * ((k - 1) * 70f);
+                                    var gp = sortie.Turrets ? targetsAt - forward * (k * 1200f) + right * ((k - 1) * 500f) : targetsAt + right * ((k - 1) * 70f);
                                     gp.y = GroundY(gp) + 1.5f;
                                     spawned.Add(NetworkSceneSingleton<Spawner>.i.SpawnVehicle(vd.unitPrefab, gp.ToGlobalPosition(), Quaternion.LookRotation(-forward, Vector3.up),
                                         Vector3.zero, enemy, $"OP target {k}", 0.2f, true, null));
@@ -319,6 +328,15 @@ namespace OpenPlane.Mod
                         }
                     }
                     catch (Exception e) { Line($"    {sortie.Name}: target spawn failed: {e.Message}"); }
+                    // A turret on the back only sees what flies above it: a plane keeps it company up there.
+                    if (sortie.Turrets && targetPlane != null)
+                        try
+                        {
+                            var over = start + forward * 900f + Vector3.up * 500f;
+                            spawned.Add(NetworkSceneSingleton<Spawner>.i.SpawnAircraft(null, targetPlane.unitPrefab, new Loadout(), 0.5f, default, over.ToGlobalPosition(),
+                                Quaternion.LookRotation(forward, Vector3.up), forward * 170f, null, enemy, "OP target plane", 0.6f, 0f));
+                        }
+                        catch (Exception e) { Line($"    {sortie.Name}: target plane spawn failed: {e.Message}"); }
                     spawned = spawned.Where(u => u != null).ToList();
 
                     Aircraft? plane = null;
@@ -336,15 +354,25 @@ namespace OpenPlane.Mod
                     var ammo = new Dictionary<WeaponStation, int>();
                     foreach (var ws in plane.weaponStations ?? new List<WeaponStation>()) if (ws != null) ammo[ws] = ws.Ammo;
                     string Loaded() => string.Join(", ", ammo.Keys.Select(ws => $"{ws.WeaponInfo?.weaponName ?? "?"} x{ws.Ammo}"));
-                    Line($"    sortie \"{sortie.Name}\" vs {sortie.Targets}: loaded {Loaded()}; {spawned.Count} targets 14 km ahead");
+                    Line($"    sortie \"{sortie.Name}\" vs {sortie.Targets}: loaded {Loaded()}; {spawned.Count} targets {sortie.From / 1000:0} km ahead");
+                    if (sortie.Turrets) foreach (var t in LivePlane.All<Turret>(plane)) Line("      " + Try(() => TurretLimits(plane, t)));
+                    yield return StartCoroutine(Shot(plane, def.unitName, $"b carries {Safe(sortie.Name)}", View.Under));
                     var events = new List<string>();
                     var downAt = new Dictionary<Unit, float>();
-                    float t0 = Time.time, lastReveal = -99f, firstShot = -1f;
-                    bool shotTaken = false, lost = false;
+                    float t0 = Time.time, lastReveal = -99f, firstShot = -1f, lastShot = -1f, lastLook = -99f;
+                    bool shotTaken = false, lost = false; string mind = "";
+                    // What it fired and how near that came: a glide bomb takes a minute over 14 km, so the sortie waits for them.
+                    var nearest = new Dictionary<Missile, float>();
                     while (Time.time - t0 < 150f)
                     {
                         yield return new WaitForSeconds(0.5f);
                         if (plane == null || plane.disabled) { lost = true; events.Add($"{Time.time - t0:0}s plane LOST"); break; }
+                        if (sortie.Turrets)
+                        {
+                            // The game's plane pilot has no plan for turrets: what it is trying to do, and how high it still is.
+                            var now = Try(() => plane!.pilots[0].GetCurrentState());
+                            if (now != mind) { mind = now; events.Add($"{Time.time - t0:0}s AI {now} at {plane.radarAlt:0} m, {plane.speed:0} m/s"); }
+                        }
                         if (Time.time - lastReveal >= 1f) { lastReveal = Time.time; foreach (var u in spawned) Reveal(hq, u); }
                         foreach (var ws in ammo.Keys.ToList())
                         {
@@ -356,6 +384,7 @@ namespace OpenPlane.Mod
                                 events.Add($"{Time.time - t0:0}s fired {n} {ws.WeaponInfo?.weaponName ?? "?"}");
                                 fired += n;
                                 if (firstShot < 0) firstShot = Time.time - t0;
+                                lastShot = Time.time - t0;
                                 if (!shotTaken && !(ws.WeaponInfo?.gun ?? false))
                                 {
                                     shotTaken = true;
@@ -374,13 +403,26 @@ namespace OpenPlane.Mod
                                 if (firstShot >= 0) { events.Add($"{Time.time - t0:0}s target {u.unitName} destroyed"); kills++; }
                                 else events.Add($"{Time.time - t0:0}s target {u.unitName} lost before anything was fired (not counted)");
                             }
+                        bool flying = false;
+                        foreach (var shot in UnitRegistry.allUnits.OfType<Missile>().Where(x => x != null && !x.disabled && x.owner == plane).ToList())
+                        {
+                            flying = true;
+                            float d = spawned.Where(u => u != null).Select(u => Vector3.Distance(u.transform.position, shot.transform.position)).DefaultIfEmpty(float.MaxValue).Min();
+                            nearest[shot] = nearest.TryGetValue(shot, out var was) ? Mathf.Min(was, d) : d;
+                        }
+                        if (sortie.Turrets && Time.time - lastLook > 8f)
+                        {
+                            lastLook = Time.time;
+                            events.Add($"{Time.time - t0:0}s at {plane.radarAlt:0} m, camera has {Try(() => (plane!.EOTS != null ? plane.EOTS.detectedTargets.Count : 0) + " targets")}: " + Try(() => string.Join(", ", LivePlane.All<Turret>(plane).Select(TurretLook))));
+                        }
                         bool allDown = spawned.Count > 0 && spawned.All(u => u == null || u.disabled);
                         bool empty = sortie.Mount != null && ammo.Keys.Where(ws => ws?.WeaponInfo != null && !ws.WeaponInfo.gun).All(ws => ws.Ammo == 0);
-                        if (allDown || (empty && firstShot >= 0 && Time.time - t0 - firstShot > 25f)) break;
+                        if (allDown || (empty && firstShot >= 0 && !flying && Time.time - t0 - lastShot > 6f)) break;
                     }
                     int hits = downAt.Count(kv => firstShot >= 0 && kv.Value >= firstShot);
                     string verdict = lost ? "PLANE LOST" : firstShot < 0 ? "NOTHING FIRED" : hits > 0 ? $"FIRED and HIT ({hits}/{spawned.Count} targets destroyed)" : "FIRED, no target destroyed";
-                    Line($"      {verdict}; {(events.Count > 0 ? string.Join("; ", events) : "no events")}; left: {(plane != null ? Loaded() : "-")}");
+                    Line($"      {verdict}; {(events.Count > 0 ? string.Join("; ", events) : "no events")}; left: {(plane != null ? Loaded() : "-")}" +
+                         (nearest.Count > 0 ? $"; came within {string.Join("/", nearest.Values.Select(d => $"{d:0}"))} m" : ""));
                     if (SelfTestHooks.ShieldedHits > hitsBefore) Line($"      (enemy weapons hit the test plane {SelfTestHooks.ShieldedHits - hitsBefore} times; ignored for this test)");
                     if (plane != null) SelfTestHooks.Shielded.Remove(plane);
                     SelfTestHooks.Shielded.RemoveWhere(x => x == null);
@@ -390,6 +432,27 @@ namespace OpenPlane.Mod
                 }
             }
             Line($"SCORE weapons: {sorties} sorties, {fired} rounds and stores fired, {kills} targets destroyed");
+        }
+
+        /// <summary>How a turret finds its targets and how far it turns and reaches.</summary>
+        private static string TurretLimits(Aircraft plane, Turret t)
+        {
+            var root = plane.transform;
+            string Way(Vector3 v) { v = root.InverseTransformDirection(v); return $"{v.x:0.0},{v.y:0.0},{v.z:0.0}"; }
+            var info = t.GetWeaponStation()?.WeaponInfo;
+            return $"turret {info?.weaponName ?? "?"}: finds targets by {t.targetAcquisitionMode}, turns {t.traverseRange:0} deg, {t.minElevation:0} to {t.maxElevation:0} deg up, faces {Way(t.transform.forward)} with its top {Way(t.transform.up)}, " +
+                   $"cones {string.Join(" ", (t.firingCones ?? new FiringCone[0]).Select(c => $"{(c.exclusion ? "not " : "")}{c.coneAngle:0} deg round {Way(c.GetDirection())}"))}, reaches {info?.targetRequirements.maxRange ?? 0:0} m, " +
+                   $"boresight {info?.boresight}, stowed {t.stowed}, manual {t.manual}, " +
+                   (plane.EOTS is TargetDetector eye ? $"plane's own target camera sees {eye.GetVisualRange():0} m x{eye.GetVisualMagnification():0.0}, things up to {PlaneSystems.Get(eye, "maxSpeed")} m/s" : "plane's own target camera MISSING");
+        }
+
+        /// <summary>What a turret aims at, how far that is, and what stands in its way within 200 m (the game holds its fire then).</summary>
+        private static string TurretLook(Turret t)
+        {
+            var goal = t.GetTarget();
+            var from = t.elevationTransform;
+            string way = from != null && Physics.Linecast(from.position, from.position + from.forward * 200f, out var hit, ~(int)PhysicsLayers.ExclusionZonesMask) ? $"{hit.collider.name} {hit.distance:0.0} m in front" : "clear";
+            return $"{t.name} on {(goal == null ? "nothing" : $"{goal.unitName} at {Vector3.Distance(goal.transform.position, t.transform.position):0} m")} ({way})";
         }
 
         private static void RemoveUnit(Unit? u)

@@ -1,16 +1,22 @@
 # OpenPlane
 
-OpenPlane is a free, open-source app for Nuclear Option planes. It does three things:
+Build your own planes for Nuclear Option, or convert the ones you made in Flyout, then fly them with friends.
+Free and open source.
 
-1. **Convert** planes you built in Flyout into Nuclear Option planes.
-2. **Build** your own planes for Nuclear Option, no Flyout needed.
-3. **Share** them the way Nuclear Option plane mods are shared today.
+**[Download the app for Windows](https://github.com/metasprojects/OpenPlane/releases/latest)** (the file that ends in
+`win-x64.zip`), unzip it anywhere and run `OpenPlane.exe`. It finds the game, installs the mod and gives you four planes to
+start with.
 
-> Status: early development (0.1). Expect rough edges, and please report what you find.
+Only have the mod, from NOMM or by hand? It flies planes but doesn't make them: the app above does. With no planes yet, the
+game's main menu offers the four starter planes.
+
+> Something wrong, or something missing? Press **Feedback** at the top of the app, or
+> [tell us here](https://github.com/metasprojects/OpenPlane/issues/new/choose). OpenPlane is still growing, and what players
+> report gets fixed first.
 
 ## What you need
 
-- **Windows 10 or 11 (64-bit).** The 0.1 release of the app is for Windows only. It runs on the Microsoft Edge
+- **Windows 10 or 11 (64-bit).** The app is for Windows only. It runs on the Microsoft Edge
   WebView2 Runtime, which Windows 10 and 11 normally have; if the window stays blank, install the WebView2 Runtime
   from Microsoft.
 - **Nuclear Option** (Steam). The app installs the OpenPlane mod into it.
@@ -65,10 +71,11 @@ The builder works like a 3D modelling program (Blender's keys, if you know them)
 button, so a mouse or the Steam Deck's trackpads are enough. Press `?` in the builder for the full list. Any key can be
 changed in Settings, **Builder keys** (handy on a laptop without a number pad).
 
-- **Select:** click a part, Shift+click to add, drag on empty space for a box. The outliner on the right lists every
-  part with eye (hide) and lock buttons; double-click a name to rename it.
+- **Select:** click a part, Shift+click to add, Ctrl+click to add or take out, drag on empty space for a box. The
+  outliner on the right lists every part with eye (hide) and lock buttons; double-click a name to rename it.
 - **Move, rotate, scale:** G, R and S (or the tools on the left). While moving, X, Y or Z locks an axis, typing a number
-  sets an exact value, Ctrl snaps to the grid, Enter or a click confirms, Esc or a right-click cancels.
+  sets an exact value, Ctrl snaps to the grid, Enter or a click confirms, Esc or a right-click cancels. Shift+G puts a part on
+  the skin; the arrow beside the magnet picks what moves snap to (grid, skin, edges, points).
 - **Edit mode (Tab):** reshape a fuselage ring by ring or vertex by vertex (extrude a ring with E, add one with Ctrl+R,
   proportional editing with O, cross-section presets), edit a shape's vertices, edges and faces (extrude, inset, loop
   cut, merge, subdivide), or drag a wing's corners and set its sweep, dihedral and twist. Edits mirror across the
@@ -87,13 +94,18 @@ changed in Settings, **Builder keys** (handy on a laptop without a number pad).
   shows the run the plane needs against every Heartland runway, whether its elevator can lift the nose, and fixes
   for both (a bigger elevator, more thrust).
 - **Paint:** one-click schemes (air-superiority grey, navy, desert, olive, arctic, bare metal, trainer red and more),
-  or any colour, finish and glass of your own.
+  any colour, finish and glass of your own, or a brush to paint straight on the plane, with patterns and mirroring. The skin
+  gets panel lines, rivets or stealth panels on top, new or worn.
+- **Cockpits:** fit a whole cockpit (seat, panel, screens, dials, stick, consoles) made to the width of your plane, with a
+  canopy that fits the body, or place each part yourself.
+- **Wing sections:** camber, reflex, sharp fronts and thinner tips, with a drawing; they change lift and trim.
+- **Moving parts:** any shape can turn, slide or spin with the gear, airbrake, canopy, weapon bay, throttle, speed or stick.
 
 In the game your plane looks as you made it: its own colours, finishes and glass (or the stock plane's livery, if you
 tick "Use the stock livery"), its cockpit interior, working instruments (gauges, horizon and compass read the real
 plane; screens can show a live flight, engine or navigation page; levers can move with the throttle, the gear or the
 stick), its lights (strobes and beacons blink), and you fly from its own cockpit, at the eye position you set.
-Converted Flyout planes keep their colours, glass, cut-outs, shape parts, instruments and lights; OpenPlane draws its own
+Converted Flyout planes keep their colours, painted markings, glass, cut-outs, shape parts, instruments and lights; OpenPlane draws its own
 instruments and cockpit seat in place of Flyout's models.
 
 Weapons hang where you put hardpoints: the stock plane's weapon stations move onto them, stations with no hardpoint
@@ -121,27 +133,34 @@ the picture is wrapped onto the skin it faces (body and wings), with a copy on t
 both at idle as an airbrake), so a plane without a fin can steer. The "Flying wing" template is one (experimental: it flies on the default path, but
 lands poorly and doesn't fly on its own airframe yet).
 
-**Swing wings:** a wing can sweep back in flight (its pivot, how far, and whether speed or the pilot sweeps it), shown
-swept in the builder. In the game the wings stay forward for now.
+**Swing wings:** a wing can sweep back in flight (its pivot, how far, and whether speed or the pilot sweeps it).
 
-Some settings are saved with the plane but the OpenPlane mod doesn't use them in the game yet: wheel size and height,
-gear retraction and travel, and sensors (the stock plane's are used). The builder marks them "not in game yet".
+**Hovering:** a propeller engine with "Tilts up to hover" ticked makes a tilt-rotor, and the wing can tilt with it.
 
-Known limitation: an OpenPlane plane keeps its stock plane's hit boxes and damage parts, so in combat it is hit where
-the stock plane's wings, tail and engines would be, not exactly where its own shape is.
+**Sensors and stealth:** radar (reach and how far to the side it looks), infrared search, targeting pod, radar warning, flares
+and chaff, and a jammer are your plane's own. Its radar size comes from its shape, seen from every side, and coatings, hidden
+intakes and shielded exhausts lower it, for weight and price.
+
+**Turrets, bays and your own weapons:** turrets on the back or belly find and shoot targets by themselves, weapon bays get
+doors cut into your plane's belly, and you can shape your own missiles and bombs, which fly with the seeker of the game's
+nearest weapon.
+
+**Own airframe (experimental, Settings):** a plane normally keeps its stock plane's hit boxes and damage parts, so in combat it
+is hit where the stock plane's wings, tail and engines would be. On its own airframe it flies on, and is hit on, its own
+wings, tail and body, and wings can fold when parked.
 
 The readouts also estimate **performance**: top speed, climb and turn rate (and, in the flight check, top speed at
 height, ceiling and corner speed). They are estimates from the shape, weight and engines for comparing designs; the
 game's own flight can differ.
 
-### Helicopters (preview)
+### Helicopters (experimental)
 
-The builder can design helicopters: Add, Rotor (main rotor, tail rotor, ducted fan, NOTAR tail, or a coaxial or
+You can design helicopters: Add, Rotor (main rotor, tail rotor, ducted fan, NOTAR tail, or a coaxial or
 tandem pair), a turboshaft engine and skids, or start from one of the three helicopter templates. It shows how the
 helicopter hovers (power to hover against the engines' power, hover ceiling, top speed, tip speed, blade and disc
-loading) and whether its tail cancels the rotor's torque. Nuclear Option has real rotor physics; OpenPlane helicopters
-fly in the game from the helicopter update on, built on the stock SAH-46 Chicane or UH-80 Ibis. Until then the mod
-leaves them out.
+loading) and whether its tail cancels the rotor's torque. In the game they are built on the stock SAH-46 Chicane or UH-90
+Ibis and use its rotor physics: coaxial and tandem rotors are drawn as you made them, but one rotor does the lifting. They are
+a preview: the mod leaves them out unless you turn on Experimental, Helicopters in its settings.
 
 ### Multiplayer
 
@@ -175,8 +194,8 @@ mod's log lines, with your Windows user name and folders replaced so it's safe t
   `%USERPROFILE%\AppData\LocalLow\Shockfront\NuclearOption\OpenPlane\Aircraft` on Windows and
   `~/.local/share/Steam/steamapps/compatdata/2168680/pfx/drive_c/users/steamuser/AppData/LocalLow/Shockfront/NuclearOption/OpenPlane/Aircraft`
   under Proton. Each plane is built on a copy of a stock airframe: the stock cockpit, systems, gear and weapons stay;
-  the outer shape is replaced by the design's, and every lifting part, the thrust, weight, fuel and balance are retuned
-  to match the design. Each plane is known in the game by its plane id, so a shared plane is the same plane on every
+  the outer shape is replaced by the design's, and every lifting part, the thrust, weight, fuel and balance (with and without
+  weapons) are retuned to match the design. Each plane is known in the game by its plane id, so a shared plane is the same plane on every
   computer.
 - **OpenPlane.Core** is the shared code: the [`.oplane` format](docs/FORMAT.md), the Flyout converter, flight
   estimates and the three-view preview.
@@ -218,8 +237,9 @@ mod files to install; default: `mod` next to the app), and `--no-external` (don'
 those actions instead). `--help` lists them. Without the game's DLLs in `lib/game` the app still builds, but it has no
 mod files to install and Settings says so.
 
-Options in `BepInEx/config/com.meta.openplane.cfg`: `[Multiplayer]` `AllowOpenPlanePlanes`, `MaxThrustToWeight` and
-`MaxHardpoints` (host settings, 0 = no limit; the app's Settings screen sets them), `[Paths]` `ExtraAircraftFolder` (a
+Options in `BepInEx/config/com.meta.openplane.cfg`: `[Multiplayer]` `AllowOpenPlanePlanes`,
+`AiFliesOpenPlanePlanes`, `MaxThrustToWeight` and `MaxHardpoints` (host settings, 0 = no limit; the app's Settings
+screen sets them), `[Paths]` `ExtraAircraftFolder` (a
 second planes folder; the app sets it), and for developers `SelfTest` (spawns every OpenPlane plane in a running
 single-player mission and logs how it flies) and `DumpPrefabs` (writes a stock plane's structure to a text file).
 

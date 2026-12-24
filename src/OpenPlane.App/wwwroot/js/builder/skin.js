@@ -1,0 +1,165 @@
+// Skin detail in the 3D view: panel lines, rivets, hatches and wear over the paint, as the game draws them. The tile comes
+// from the app (OpenPlane.Core's Skin/SkinTexture.cs makes it for both); meshes get coordinates in metres along the surface.
+import * as THREE from 'three';
+
+export const TILE_M = 4, PLAIN_AT = 0.08, PLAIN_BELOW_M = 0.9;
+export const SKIN_STYLES = [['panels', 'Panel lines'], ['riveted', 'Riveted metal'], ['stealth', 'Stealth panels'], ['smooth', 'Smooth']];
+export const WEAR_LEVELS = [[0, 'Factory new'], [1, 'In service'], [2, 'Worn']];
+const LEVEL = 0.95, SHINE_LEVEL = 0.9, CREASE = Math.cos(50 * Math.PI / 180);
+const isStyle = s => SKIN_STYLES.some(([k]) => k === s);
+
+/** The skin detail a material is drawn with (as DesignMaterials.SkinOf). */
+export function skinOf(spec, def) {
+  if (def?.kind && def.kind !== 'paint') return 'smooth';
+  if (isStyle(def?.skin)) return def.skin;
+  if (def?.finish) return 'smooth';
+  return isStyle(spec?.paint?.skin) ? spec.paint.skin : 'panels';
+}
+export const wearOf = spec => Math.max(0, Math.min(2, Math.round(spec?.paint?.wear ?? 1)));
+
+const tiles = new Map();   // "style|wear" -> { shade, normal, ready }
+
+/** The two pictures of a tile; plain until they arrive, then `done` is called. */
+export function skinTile(style, wear, anisotropy, done) {
+  const key = `${style}|${wear}`;
+  let t = tiles.get(key);
+  if (!t) {
+    const make = (px, srgb) => {
+      const x = new THREE.DataTexture(new Uint8Array(px), 1, 1, THREE.RGBAFormat);
+      x.wrapS = x.wrapT = THREE.RepeatWrapping;
+      x.magFilter = THREE.LinearFilter; x.minFilter = THREE.LinearMipmapLinearFilter;
+      x.generateMipmaps = true; x.anisotropy = anisotropy;
+      x.repeat.set(1 / TILE_M, 1 / TILE_M);
+      if (srgb) x.colorSpace = THREE.SRGBColorSpace;
+      x.needsUpdate = true;
+      return x;
+    };
+    t = { shade: make([242, 242, 242, 230], true), normal: make([128, 128, 255, 255], false), waiting: [] };
+    tiles.set(key, t);
+    fetch(`/api/skin/${style}/${wear}`).then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.status)))).then(buf => {
+      const half = buf.byteLength / 2, n = Math.round(Math.sqrt(half / 4));
+      for (const [tex, at] of [[t.shade, 0], [t.normal, half]]) {
+        tex.dispose();   // the plain 1-pixel version
+        tex.image = { data: new Uint8Array(buf, at, half), width: n, height: n };
+        tex.needsUpdate = true;
+      }
+      t.waiting.forEach(f => f()); t.waiting = null;
+    }).catch(() => { t.waiting = null; tiles.delete(key); });
+  }
+  if (t.waiting && done) t.waiting.push(done);
+  return t;
+}
+export const isSkinTexture = tex => [...tiles.values()].some(t => t.shade === tex || t.normal === tex);
+
+/** Lit paint with a skin tile: the tile's alpha is how shiny the paint is there. */
+export class SkinMaterial extends THREE.MeshStandardMaterial {
+  constructor(o) {
+    super(o);
+    this.onBeforeCompile = shader => {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>',
+        `float roughnessFactor = roughness;
+#ifdef USE_MAP
+  roughnessFactor = 1.0 - (1.0 - roughness) * min(1.1, sampledDiffuseColor.a / ${SHINE_LEVEL.toFixed(2)});
+#endif`);
+    };
+  }
+  customProgramCacheKey() { return 'openplane-skin'; }
+}
+
+export function skinMaterial(color, def, style, wear, anisotropy, done) {
+  const t = skinTile(style, wear, anisotropy, done);
+  const m = new SkinMaterial({ color: color.clone(), map: t.shade, normalMap: t.normal });
+  // The tile shows unmarked paint a little dark, to leave room for brighter panels.
+  const lin = ((LEVEL + 0.055) / 1.055) ** 2.4;
+  m.color.multiplyScalar(1 / lin);
+  return m;
+}
+
+/**
+ * Splits a mesh into flat-shaded corners with smooth normals across gentle bends (less than 50 degrees, as the game's
+ * DesignVisuals), and skin coordinates in metres: along the plane and across, looking from the side each face turns to most.
+ * `toPlane` places a point of the mesh in the plane, so parts line up; `plain` leaves the skin detail out.
+ */
+export function skinGeometry(source, { toPlane = null, plain = false } = {}) {
+  const src = source.getAttribute('position').array, idx = source.index ? source.index.array : null;
+  const corners = idx ? idx.length : src.length / 3, tris = corners / 3 | 0;
+  const pos = new Float32Array(tris * 9), nor = new Float32Array(tris * 9), uv = new Float32Array(tris * 6);
+  const face = new Float32Array(tris * 3), unit = new Float32Array(tris * 3);
+  for (let i = 0; i < tris * 3; i++) { const s = (idx ? idx[i] : i) * 3; pos[i * 3] = src[s]; pos[i * 3 + 1] = src[s + 1]; pos[i * 3 + 2] = src[s + 2]; }
+  for (let t = 0; t < tris; t++) {
+    const o = t * 9;
+    const ax = pos[o + 3] - pos[o], ay = pos[o + 4] - pos[o + 1], az = pos[o + 5] - pos[o + 2];
+    const bx = pos[o + 6] - pos[o], by = pos[o + 7] - pos[o + 1], bz = pos[o + 8] - pos[o + 2];
+    const x = ay * bz - az * by, y = az * bx - ax * bz, z = ax * by - ay * bx, l = Math.sqrt(x * x + y * y + z * z);
+    face[t * 3] = x; face[t * 3 + 1] = y; face[t * 3 + 2] = z;
+    if (l > 1e-12) { unit[t * 3] = x / l; unit[t * 3 + 1] = y / l; unit[t * 3 + 2] = z / l; }
+  }
+  // Corners at the same point (to half a millimetre), as chains in a hash table.
+  const size = 1 << Math.ceil(Math.log2(Math.max(16, tris * 6))), head = new Int32Array(size).fill(-1), next = new Int32Array(tris * 3);
+  const kx = new Int32Array(tris * 3), ky = new Int32Array(tris * 3), kz = new Int32Array(tris * 3);
+  const slot = i => ((kx[i] * 73856093) ^ (ky[i] * 19349663) ^ (kz[i] * 83492791)) & (size - 1);
+  for (let i = 0; i < tris * 3; i++) {
+    kx[i] = Math.round(pos[i * 3] * 2000); ky[i] = Math.round(pos[i * 3 + 1] * 2000); kz[i] = Math.round(pos[i * 3 + 2] * 2000);
+    const s = slot(i); next[i] = head[s]; head[s] = i;
+  }
+  for (let i = 0; i < tris * 3; i++) {
+    const t = (i / 3 | 0) * 3, ux = unit[t], uy = unit[t + 1], uz = unit[t + 2];
+    let x = 0, y = 0, z = 0;
+    for (let j = head[slot(i)]; j >= 0; j = next[j]) {
+      if (kx[j] !== kx[i] || ky[j] !== ky[i] || kz[j] !== kz[i]) continue;
+      const q = (j / 3 | 0) * 3;
+      if (unit[q] * ux + unit[q + 1] * uy + unit[q + 2] * uz >= CREASE) { x += face[q]; y += face[q + 1]; z += face[q + 2]; }
+    }
+    const l = Math.sqrt(x * x + y * y + z * z);
+    if (l > 1e-12) { nor[i * 3] = x / l; nor[i * 3 + 1] = y / l; nor[i * 3 + 2] = z / l; } else { nor[i * 3] = ux; nor[i * 3 + 1] = uy || 1; nor[i * 3 + 2] = uz; }
+  }
+  if (plain) uv.fill(PLAIN_AT);
+  else {
+    const at = p => (toPlane ? toPlane(p) : p);
+    for (let t = 0; t < tris; t++) {
+      const o = t * 9, p = [0, 3, 6].map(k => at([pos[o + k], pos[o + k + 1], pos[o + k + 2]]));
+      const a = p[1].map((v, k) => v - p[0][k]), b = p[2].map((v, k) => v - p[0][k]);
+      const x = Math.abs(a[1] * b[2] - a[2] * b[1]), y = Math.abs(a[2] * b[0] - a[0] * b[2]), z = Math.abs(a[0] * b[1] - a[1] * b[0]);
+      for (let k = 0; k < 3; k++) {
+        uv[t * 6 + k * 2] = z > 2 * Math.max(x, y) ? p[k][1] : p[k][2];
+        uv[t * 6 + k * 2 + 1] = z > 2 * Math.max(x, y) ? p[k][0] : x > y ? p[k][1] : p[k][0];
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  for (const gr of source.groups || []) g.addGroup(gr.start, gr.count, gr.materialIndex);
+  g.userData = { ...source.userData };
+  return g;
+}
+
+/** Corner-to-corner size of a mesh's points. */
+export function sizeOf(points) {
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < points.length; i++) { const k = i % 3, v = points[i]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
+  return points.length ? Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) : 0;
+}
+
+/** A soft sky and ground for the paint, metal and glass to reflect. */
+export function skyEnvironment(renderer) {
+  const scene = new THREE.Scene();
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(50, 48, 24), new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false,
+    vertexShader: 'varying vec3 d; void main() { d = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `varying vec3 d; void main() {
+      vec3 n = normalize(d);
+      vec3 up = mix(vec3(0.95, 0.97, 1.0), vec3(0.32, 0.44, 0.62), pow(max(n.y, 0.0), 0.55));
+      vec3 down = mix(vec3(0.55, 0.53, 0.50), vec3(0.16, 0.16, 0.17), pow(max(-n.y, 0.0), 0.4));
+      vec3 c = mix(down, up, smoothstep(-0.03, 0.03, n.y));
+      float s = max(dot(n, normalize(vec3(-0.45, 0.75, 0.5))), 0.0);
+      c += vec3(1.0, 0.95, 0.86) * (pow(s, 24.0) * 1.2 + smoothstep(0.985, 0.995, s) * 14.0);
+      gl_FragColor = vec4(c, 1.0); }`,
+  }));
+  scene.add(sky);
+  const p = new THREE.PMREMGenerator(renderer);
+  const env = p.fromScene(scene, 0.02).texture;
+  p.dispose(); sky.geometry.dispose(); sky.material.dispose();
+  return env;
+}

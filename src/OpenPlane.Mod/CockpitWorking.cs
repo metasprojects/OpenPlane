@@ -19,7 +19,9 @@ namespace OpenPlane.Mod
         private bool _logged;
         private float _next;
 
-        private void Start() { _aircraft = GetComponentInParent<Aircraft>(); }
+        private Cockpit? _cockpit;
+
+        private void Start() { _aircraft = LivePlane.Of(this); }
 
         private void Update()
         {
@@ -27,7 +29,8 @@ namespace OpenPlane.Mod
             _next = Time.time + 0.5f;
             try
             {
-                var cockpit = _aircraft.GetComponentInChildren<Cockpit>(true);
+                if (_cockpit == null) _cockpit = LivePlane.CockpitOf(_aircraft);
+                var cockpit = _cockpit;
                 var stock = cockpit != null ? cockpit.tacScreenRender : null;
                 // 0.2.1: the tactical screen's live picture is its TacScreen's render texture (the stock screen's shared
                 // material doesn't hold it, so 0.2.0 showed a blank screen).
@@ -77,6 +80,46 @@ namespace OpenPlane.Mod
             }
             catch (Exception e) { Plugin.Log.LogInfo("Stock screen picture stopped: " + e.Message); enabled = false; }
         }
+
+        /// <summary>Developer check: what this screen shows right now.</summary>
+        internal string Describe()
+        {
+            try
+            {
+                var m = Target != null ? Target.sharedMaterial : null;
+                var rt = m != null ? m.mainTexture as RenderTexture : null;
+                string what = rt != null ? $"live picture {rt.width}x{rt.height} ({ScreenCheck.Levels(rt)})" : $"no live picture (material {(m != null ? m.name : "none")})";
+                return $"screen \"{Mode}\" {(isActiveAndEnabled ? "on" : "off")}, stock cockpit {(_cockpit != null ? "found" : "NOT found")}, "
+                     + $"tactical screen {(_cockpit != null && _cockpit.tacScreen != null ? "found" : "NOT found")}: {what}";
+            }
+            catch (Exception e) { return $"screen \"{Mode}\" check failed: {e.Message}"; }
+        }
+    }
+
+    internal static class ScreenCheck
+    {
+        /// <summary>The brightest and the average level (0 to 1) of a live picture: a blank one has next to no difference.</summary>
+        internal static string Levels(RenderTexture rt)
+        {
+            var before = RenderTexture.active;
+            var small = RenderTexture.GetTemporary(64, 64, 0);
+            Texture2D? t = null;
+            try
+            {
+                Graphics.Blit(rt, small);
+                RenderTexture.active = small;
+                t = new Texture2D(64, 64, TextureFormat.RGB24, false);
+                t.ReadPixels(new Rect(0, 0, 64, 64), 0, 0);
+                var levels = t.GetPixels().Select(p => p.maxColorComponent).ToArray();
+                return $"brightest {levels.Max():0.00}, darkest {levels.Min():0.00}, average {levels.Average():0.000}";
+            }
+            finally
+            {
+                RenderTexture.active = before;
+                RenderTexture.ReleaseTemporary(small);
+                if (t != null) UnityEngine.Object.Destroy(t);
+            }
+        }
     }
 
     /// <summary>Cycles a screen's pages with the screen-page key (one page shows at a time).</summary>
@@ -106,18 +149,16 @@ namespace OpenPlane.Mod
         public string Reads = "master";
         public Renderer? Lit;
         private Aircraft? _aircraft;
-        private CockpitWarningLights? _missiles;
         private float _next;
         private bool _on;
 
         private void Start()
         {
-            _aircraft = GetComponentInParent<Aircraft>();
-            _missiles = _aircraft != null ? _aircraft.GetComponentInChildren<CockpitWarningLights>(true) : null;
+            _aircraft = LivePlane.Of(this);
             if (Lit != null) Lit.enabled = false;
         }
 
-        private bool Missile() => _missiles?.knownMissiles != null && _missiles.knownMissiles.Count > 0;
+        private bool Missile() => _aircraft != null && LivePlane.KnownMissiles(_aircraft).Count > 0;
         private bool FuelLow(Aircraft a) => InstrumentDriver.Value(a, "fuel", out _, out _) < 0.15f;
         private bool Stall(Aircraft a) => a.radarAlt > 5f && InstrumentDriver.Value(a, "aoa", out _, out _) > 18f && a.speed < 90f;
         private bool Damage(Aircraft a) => a.partLookup != null && a.partLookup.Any(p => p != null && p.IsDetached());
@@ -155,25 +196,70 @@ namespace OpenPlane.Mod
             => a != null && a.definition is AircraftDefinition def ? Registry.Find(def)?.Design?.Cockpit : null;
     }
 
-    /// <summary>A plane whose design has no HUD ("none") hides the game's HUD while the player flies it.</summary>
-    [HarmonyPatch(typeof(FlightHud), nameof(FlightHud.SetAircraft))]
+    /// <summary>
+    /// A design without a HUD ("none"), or with its helmet display off, hides the game's while its cockpit is looked out of. The
+    /// game draws them as things out in front of the glass; this hides those.
+    /// </summary>
+    [HarmonyPatch(typeof(NuclearOption.PhysicalHUD.PhysicalHUDRoot), "LateUpdate")]
     internal static class HudChoicePatch
     {
-        private static bool _hidden;
+        private static bool _hud, _hmd;
 
-        private static void Postfix(FlightHud __instance, Aircraft __0)
+        private static void Postfix(NuclearOption.PhysicalHUD.PhysicalHUDRoot __instance)
         {
             try
             {
-                bool hide = CockpitChoices.For(__0)?.Hud == OpenPlane.Core.Design.CockpitDef.HudNone;
-                if (hide) { FlightHud.EnableCanvas(false); _hidden = true; }
-                else if (_hidden) { FlightHud.EnableCanvas(true); _hidden = false; }
+                var choice = CockpitChoices.For(__instance.CurrentAircraft);
+                Hide(__instance.HUDCenterController, choice?.Hud == OpenPlane.Core.Design.CockpitDef.HudNone, ref _hud);
+                Hide(__instance.HMDCenterController, choice?.Hmd == false, ref _hmd);
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("HUD choice skipped: " + e.Message); }
+        }
+
+        private static void Hide(Component? what, bool hide, ref bool hidden)
+        {
+            if (what == null || (!hide && !hidden)) return;
+            if (what.gameObject.activeSelf == hide) what.gameObject.SetActive(!hide);
+            hidden = hide;
+        }
+    }
+
+    /// <summary>
+    /// The game shows the flat speed, height, fuel and so on for each piece of its HUD that isn't there, so a design without a HUD
+    /// got those instead: seen in the game on 2026-12-23. The weapon and flare counts in the corner stay.
+    /// </summary>
+    [HarmonyPatch(typeof(HUDAppManager), nameof(HUDAppManager.EvaluateGranularFallback))]
+    internal static class FlatPiecesChoicePatch
+    {
+        private static void Postfix(HUDAppManager __instance)
+        {
+            try
+            {
+                if (__instance.apps == null || CockpitChoices.For(__instance.aircraft)?.Hud != OpenPlane.Core.Design.CockpitDef.HudNone) return;
+                foreach (var app in __instance.apps)
+                    if (app != null && !(app is WeaponIndicator) && !(app is CountermeasureIndicator)) app.gameObject.SetActive(false);
             }
             catch (Exception e) { Plugin.Log.LogWarning("HUD choice skipped: " + e.Message); }
         }
     }
 
-    /// <summary>A plane whose design turns the helmet display off hides it while the player flies it.</summary>
+    /// <summary>The same for the game's flat HUD, which it still has as a setting (the cockpit view turns it on last).</summary>
+    [HarmonyPatch(typeof(CameraCockpitState), nameof(CameraCockpitState.EnterState))]
+    internal static class FlatHudChoicePatch
+    {
+        private static void Postfix(CameraStateManager __0)
+        {
+            try
+            {
+                var mode = SceneSingleton<NuclearOption.PhysicalHUD.HUDModeManager>.i;
+                if (mode == null || mode.IsPhysical3D || !GameManager.GetLocalAircraft(out var mine) || __0.followingUnit != mine) return;
+                if (CockpitChoices.For(mine)?.Hud == OpenPlane.Core.Design.CockpitDef.HudNone) FlightHud.EnableCanvas(false);
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("HUD choice skipped: " + e.Message); }
+        }
+    }
+
+    /// <summary>And its flat helmet display.</summary>
     [HarmonyPatch(typeof(HeadMountedDisplay), "Update")]
     internal static class HmdChoicePatch
     {

@@ -17,7 +17,8 @@ const norm = a => { const l = len(a); return l > 1e-12 ? mul(a, 1 / l) : [0, 0, 
 const dist = (a, b) => len(sub(a, b));
 export const mirrorPoint = p => [-p[0], p[1], p[2]];
 const clamp = (v, lo, hi) => (Number.isNaN(v) ? lo : Math.max(lo, Math.min(hi, v)));
-export const vec = { add, sub, mul, lerp, len, norm };
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+export const vec = { add, sub, mul, dot, lerp, len, norm };
 
 // ---------------------------------------------------------------- rotations (Unity's quaternion maths)
 

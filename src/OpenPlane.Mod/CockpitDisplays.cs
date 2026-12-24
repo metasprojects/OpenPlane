@@ -33,6 +33,11 @@ namespace OpenPlane.Mod
             return _font;
         }
 
+        // How far the layers of a screen's page stand off its glass (whose front is at 1 mm). Far from its centre the game rounds places to a
+        // millimetre or so, differently as the plane moves: layers 0.2 to 0.6 mm apart cut through each other and
+        // flickered (seen in a clip on 2026-12-23). The dials, 2 mm apart, did not.
+        private const float Under = 0.003f, Over = 0.0055f, Print = 0.0075f;
+
         /// <summary>
         /// Plans a line of text on an instrument face at (x, y) in the face's own frame (x is to the pilot's left). The text
         /// itself is made when the plane spawns (<see cref="ScreenDriver"/>): TextMesh Pro can't be set up on the inactive
@@ -58,7 +63,7 @@ namespace OpenPlane.Mod
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
             var t = go.AddComponent<TextMeshPro>();
-            go.transform.localPosition = new Vector3(x, y, 0.0025f);
+            go.transform.localPosition = new Vector3(x, y, Print);
             go.transform.localRotation = Quaternion.Euler(0, 180f, 0);   // TextMesh Pro reads from its -z side; the pilot looks along -z
             t.font = font;
             t.enableAutoSizing = false;
@@ -91,10 +96,10 @@ namespace OpenPlane.Mod
                     float r = h * 0.32f;
                     var sky = mats.Glow(new Color(0.12f, 0.32f, 0.68f), 0.7f);
                     var ground = mats.Glow(new Color(0.4f, 0.24f, 0.1f), 0.7f);
-                    var ball = Part(root, "horizon", new Mesh { name = "openplane-horizon" }, sky, new Vector3(0, -h * 0.02f, 0.0015f), Quaternion.identity);
+                    var ball = Part(root, "horizon", new Mesh { name = "openplane-horizon" }, sky, new Vector3(0, -h * 0.02f, Under), Quaternion.identity);
                     ball.GetComponent<MeshRenderer>().sharedMaterials = new[] { sky, ground };
                     ball.AddComponent<AttitudeFace>().Radius = r;
-                    Part(root, "wings", Box(new Vector3(r * 0.9f, r * 0.07f, 0.001f)), glow, new Vector3(0, -h * 0.02f, 0.0028f), Quaternion.identity);
+                    Part(root, "wings", Box(new Vector3(r * 0.9f, r * 0.07f, 0.001f)), glow, new Vector3(0, -h * 0.02f, Over), Quaternion.identity);
                     Text(driver, "speed", w * 0.38f, 0, th, w * 0.26f, "speed");
                     Text(driver, "altitude", -w * 0.38f, 0, th, w * 0.26f, "altitude");
                     Text(driver, "heading", 0, h * 0.40f, th, w * 0.6f, "heading");
@@ -111,10 +116,10 @@ namespace OpenPlane.Mod
                     for (int i = 0; i < 3; i++)
                     {
                         float x = (1 - i) * w * 0.3f;   // left to right as the pilot sees it
-                        Part(root, labels[i] + " track", Box(new Vector3(barW, barH, 0.0005f), new Vector3(0, barH / 2, 0)), dim, new Vector3(x, y0, 0.0012f), Quaternion.identity);
+                        Part(root, labels[i] + " track", Box(new Vector3(barW, barH, 0.0005f), new Vector3(0, barH / 2, 0)), dim, new Vector3(x, y0, Under), Quaternion.identity);
                         var pivot = new GameObject(labels[i] + " bar").transform;
                         pivot.SetParent(root, false);
-                        pivot.localPosition = new Vector3(x, y0, 0.0018f);
+                        pivot.localPosition = new Vector3(x, y0, Over);
                         Part(pivot, "fill", Box(new Vector3(barW * 0.8f, barH, 0.0005f), new Vector3(0, barH / 2, 0)), glow, Vector3.zero, Quaternion.identity);
                         driver.Bars[i] = pivot;
                         Text(driver, labels[i] + " label", x, y0 - th * 0.9f, th * 0.75f, w * 0.3f, "", labels[i]);
@@ -125,7 +130,7 @@ namespace OpenPlane.Mod
                 case "tactical":
                 case "camera":
                 {
-                    var picture = Part(root, "picture", Box(new Vector3(w * 0.98f, h * 0.98f, 0.0005f)), mats.Glow(new Color(0.05f, 0.12f, 0.08f), 0.6f), new Vector3(0, 0, 0.0014f), Quaternion.identity);
+                    var picture = Part(root, "picture", Box(new Vector3(w * 0.98f, h * 0.98f, 0.0005f)), mats.Glow(new Color(0.05f, 0.12f, 0.08f), 0.6f), new Vector3(0, 0, Under), Quaternion.identity);
                     var s = root.gameObject.AddComponent<StockScreen>();
                     s.Mode = reads; s.Target = picture.GetComponent<MeshRenderer>();
                     break;
@@ -149,9 +154,9 @@ namespace OpenPlane.Mod
                 case "nav":
                 {
                     float r = h * 0.3f;
-                    Part(root, "rose", Disc(r, 32, 0.0012f), dim, new Vector3(0, h * 0.05f, 0), Quaternion.identity);
+                    Part(root, "rose", Disc(r, 32, Under), dim, new Vector3(0, h * 0.05f, 0), Quaternion.identity);
                     var needle = Part(root, "needle", Box(new Vector3(r * 0.1f, r * 0.9f, 0.0005f), new Vector3(0, r * 0.45f, 0)), mats.Glow(new Color(1f, 0.35f, 0.25f), 2f),
-                                      new Vector3(0, h * 0.05f, 0.002f), Quaternion.identity);
+                                      new Vector3(0, h * 0.05f, Over), Quaternion.identity);
                     var drive = needle.AddComponent<InstrumentDriver>();
                     drive.Kind = "compass"; drive.Reads = "heading";
                     Text(driver, "north", 0, h * 0.05f + r * 1.15f, th * 0.7f, w * 0.2f, "", "N");
@@ -183,12 +188,11 @@ namespace OpenPlane.Mod
         private TextMeshPro? Speed, Altitude, Heading, Bottom;
         private TextMeshPro?[] BarTexts = new TextMeshPro?[3];
         private Aircraft? _aircraft;
-        private CockpitWarningLights? _warn;
         private float _next;
 
         private void Start()
         {
-            _aircraft = GetComponentInParent<Aircraft>();
+            _aircraft = LivePlane.Of(this);
             try
             {
                 var green = new Color(0.45f, 1f, 0.55f);
@@ -261,13 +265,12 @@ namespace OpenPlane.Mod
                         break;
                     case "threat":
                         {
-                            _warn ??= a.GetComponentInChildren<CockpitWarningLights>(true);
-                            var list = _warn?.knownMissiles;
-                            int n = list?.Count(m => m != null) ?? 0;
+                            var list = LivePlane.KnownMissiles(a);
+                            int n = list.Count(m => m != null);
                             Set(Speed, n > 0 ? $"{n} MSL" : "CLEAR");
                             if (n > 0)
                             {
-                                var near = list!.Where(m => m != null).OrderBy(m => (m.transform.position - a.transform.position).sqrMagnitude).First();
+                                var near = list.Where(m => m != null).OrderBy(m => (m.transform.position - a.transform.position).sqrMagnitude).First();
                                 var d = near.transform.position - a.transform.position;
                                 float brg = (Mathf.Atan2(d.x, d.z) * Mathf.Rad2Deg + 360f) % 360f;
                                 Set(Bottom, $"BRG {brg:000}  {d.magnitude / 1000f:0.0} KM");
@@ -299,7 +302,7 @@ namespace OpenPlane.Mod
         private Quaternion _rest;
         private float _gear;
 
-        private void Start() { _aircraft = GetComponentInParent<Aircraft>(); _rest = transform.localRotation; }
+        private void Start() { _aircraft = LivePlane.Of(this); _rest = transform.localRotation; }
 
         private void LateUpdate()
         {

@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
+using OpenPlane.Core.Skin;
+
 namespace OpenPlane.Core.Design
 {
     /// <summary>
@@ -25,10 +27,12 @@ namespace OpenPlane.Core.Design
         public double Smoothness { get; set; } = 0.3;
         /// <summary>The original surface finish when it had a texture OpenPlane approximates (Flyout's "CarbonFiber", "Fabric").</summary>
         public string? Finish { get; set; }
+        /// <summary>Its own skin detail (see <see cref="PaintDef.Skin"/>); null for the plane's.</summary>
+        public string? Skin { get; set; }
 
         public MaterialDef Clone() => new MaterialDef
         {
-            Id = Id, Name = Name, Kind = Kind, Color = (double[])Color.Clone(), Metallic = Metallic, Smoothness = Smoothness, Finish = Finish,
+            Id = Id, Name = Name, Kind = Kind, Color = (double[])Color.Clone(), Metallic = Metallic, Smoothness = Smoothness, Finish = Finish, Skin = Skin,
         };
 
         /// <summary>The default see-through canopy glass.</summary>
@@ -115,6 +119,23 @@ namespace OpenPlane.Core.Design
     /// <summary>How a design's meshes, wings and surfaces resolve to palette materials.</summary>
     public static class DesignMaterials
     {
+        public const string DefaultSkin = "panels";
+        public const int DefaultWear = 1;
+        /// <summary>Pieces smaller than this from corner to corner (wheels, probes, aerials) are drawn without skin detail.</summary>
+        public const double PlainBelowM = 0.9;
+
+        /// <summary>The skin detail a material is drawn with: its own, else the plane's (a material with a finish of its own,
+        /// such as fabric, stays plain). Glass and lights have none.</summary>
+        public static string SkinOf(AircraftDesign d, MaterialDef m)
+        {
+            if (m.Kind != MaterialDef.Paint) return SkinTexture.Smooth;
+            if (SkinTexture.IsStyle(m.Skin)) return m.Skin!;
+            if (m.Finish != null) return SkinTexture.Smooth;
+            return SkinTexture.IsStyle(d.Paint?.Skin) ? d.Paint!.Skin! : DefaultSkin;
+        }
+
+        public static int WearOf(AircraftDesign d) => System.Math.Max(0, System.Math.Min(SkinTexture.MaxWear, d.Paint?.Wear ?? DefaultWear));
+
         /// <summary>
         /// The material a triangle uses: its slot through the mesh's <see cref="MeshData.Materials"/> into the palette. Older
         /// files have no table: slot 0 is the plane's paint, any other slot is glass.
@@ -147,7 +168,7 @@ namespace OpenPlane.Core.Design
             for (int i = 0; i < palette.Count; i++)
             {
                 var p = palette[i];
-                if (p.Kind == m.Kind && p.Finish == m.Finish && Near(p.Metallic, m.Metallic) && Near(p.Smoothness, m.Smoothness)
+                if (p.Kind == m.Kind && p.Finish == m.Finish && p.Skin == m.Skin && Near(p.Metallic, m.Metallic) && Near(p.Smoothness, m.Smoothness)
                     && p.Color.Length == m.Color.Length && p.Color.Zip(m.Color, (a, b) => Near(a, b)).All(x => x))
                     return i;
             }

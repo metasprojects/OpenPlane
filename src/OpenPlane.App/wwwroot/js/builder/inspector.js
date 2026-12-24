@@ -1,5 +1,6 @@
 // Properties: the settings of whatever is selected (or of the plane), plus Edit-mode tools for the part being edited.
 // Number boxes scrub like Blender's: drag sideways on one to change it, click to type.
+import { SKIN_STYLES, WEAR_LEVELS } from './skin.js';
 import { html, esc, fmt, fmtKg, donorLabel, DONORS, HELI_DONORS } from '../ui.js';
 import { icon } from '../icons.js';
 import { buildWing, quadArea, propThrustN, hasTwin, engineThrust, shapeFaces, triangulate, eulerToQuat, quatToEuler } from './geometry.js';
@@ -473,6 +474,8 @@ function paintSection(ctx, set) {
     html(`<span class="faint small" style="align-self:end">For every part without a material of its own${(s.materials || []).some(m => (m?.kind || 'paint') === 'paint') ? ' (parts with their own colours below keep them)' : ''}.</span>`)));
   g.append(row2(slider('Metallic', paint.metallic ?? 0, (v, f) => pset(pp => { pp.metallic = v; }, f)),
     slider('Smoothness', paint.smoothness ?? 0.3, (v, f) => pset(pp => { pp.smoothness = v; }, f), 'Rough (0 %) to glossy (100 %)')));
+  g.append(row2(select('Skin detail', paint.skin || 'panels', SKIN_STYLES, v => set(p => { p.paint = { ...(p.paint || {}), skin: v }; }, true)),
+    select('Wear', String(paint.wear ?? 1), WEAR_LEVELS.map(([k, n]) => [String(k), n]), v => set(p => { p.paint = { ...(p.paint || {}), wear: +v }; }, true))));
   g.append(check('Use the stock livery in the game instead of these colours', paint.stock_livery, v => set(p => { p.paint = { ...(p.paint || {}), stock_livery: v }; }, true)));
   g.append(html(`<span class="faint small">${paint.stock_livery
     ? 'The game paints the plane with the stock plane\'s liveries (and Workshop liveries), mapped on from above. The builder still shows your colours.'
@@ -523,6 +526,7 @@ function materialEditor(ctx, m, i) {
     kind === 'glass' ? slider('Opacity', color[3] ?? 0.25, (v, f) => at(x => { x.color = [...(x.color || color).slice(0, 3), v]; }, f), 'How solid the glass is: 0 % is clear (the view shows at least 20 %)') : null));
   el.append(row2(slider('Metallic', m.metallic ?? 0, (v, f) => at(x => { x.metallic = v; }, f)),
     slider('Smoothness', m.smoothness ?? 0.3, (v, f) => at(x => { x.smoothness = v; }, f), 'Rough (0 %) to glossy (100 %)')));
+  if (kind === 'paint') el.append(select('Skin detail', m.skin || '', [['', 'Same as the plane'], ...SKIN_STYLES], v => at(x => { if (v) x.skin = v; else delete x.skin; })));
   if (m.finish) el.append(html(`<span class="faint small">Surface in Flyout: ${esc(m.finish)}. OpenPlane draws it as this plain colour.</span>`));
   const use = materialUse(ctx.spec, ctx.sourceMeshes, i);
   const kept = i <= use.lastKept;

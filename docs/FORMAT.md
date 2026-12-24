@@ -65,10 +65,13 @@ x right, y up, z forward. Points are `[x, y, z]` arrays in the plane's own space
   "handling": { "g_limit": 9, "aoa_limit_deg": 25 },   // 0 means "use the donor's value"
   "mass": { "empty_kg": 0, "fuel_kg": 0, "center_of_mass": null },   // 0/null means "estimate it"
   "paint": { "base_color": [0.6, 0.62, 0.64, 1], "metallic": 0, "smoothness": 0.3,
-             "stock_livery": false },      // optional: true = the stock plane's livery in the game instead of these colours
+             "stock_livery": false,        // optional: true = the stock plane's livery in the game instead of these colours
+             "skin": "panels",             // optional: "smooth", "panels" (default), "riveted" or "stealth": detail drawn over the paint
+             "wear": 1 },                  // optional: 0 factory new, 1 in service (default), 2 worn
   "materials": [{                     // optional palette; meshes, panels and surfaces point at it by index
     "id": "m0", "name": "Paint", "kind": "paint",   // "paint", "glass" (see-through: alpha is opacity) or "light" (glows)
-    "color": [0.7, 0.7, 0.7, 1], "metallic": 1, "smoothness": 0.15, "finish": null }],   // finish: an original textured finish, drawn as colour
+    "color": [0.7, 0.7, 0.7, 1], "metallic": 1, "smoothness": 0.15, "finish": null,      // finish: an original textured finish, drawn as colour
+    "skin": null }],                    // optional: this paint's own skin detail; left out = the plane's
   "instruments": [{                   // optional: cockpit instruments OpenPlane draws and animates
     "name": "Speed", "kind": "gauge", // gauge, attitude, compass, screen, hud, mirror, lever
     "reads": "airspeed",               // gauges: airspeed (km/h), altitude (m), radar-altitude, vertical-speed (m/s), rpm (%), throttle, fuel (0-1), g, aoa (deg), heading, clock;

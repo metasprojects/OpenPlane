@@ -81,12 +81,13 @@ namespace OpenPlane.Mod
             var tr = _aircraft.transform;
             var lv = tr.InverseTransformDirection(v);
             float aoa = lv.sqrMagnitude > 1f ? -Mathf.Atan2(lv.y, lv.z) * Mathf.Rad2Deg : 0f;
+            float slip = lv.sqrMagnitude > 1f ? Mathf.Atan2(lv.x, lv.z) * Mathf.Rad2Deg : 0f;
             float pitch = Mathf.Asin(Mathf.Clamp(tr.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
             float roll = Mathf.Atan2(-tr.right.y, tr.up.y) * Mathf.Rad2Deg;
             var inp = _aircraft.GetInputs();
             _sb.Clear();
             _sb.Append($"[OwnDiag] {Name} t={t:0.00}: speed {v.magnitude:0} m/s, radar alt {_aircraft.radarAlt:0}, pitch {pitch:0} roll {roll:0} aoa {aoa:0.0}, " +
-                       $"input p{inp.pitch:0.00} r{inp.roll:0.00} y{inp.yaw:0.00} t{inp.throttle:0.00}, g {g:0.0}, disabled {_aircraft.disabled}");
+                       $"slip {slip:0.0}, input p{inp.pitch:0.00} r{inp.roll:0.00} y{inp.yaw:0.00} t{inp.throttle:0.00}, g {g:0.0}, disabled {_aircraft.disabled}");
             foreach (var p in _aircraft.pilots ?? new Pilot[0]) if (p != null) _sb.Append($", pilot hp {p.hitPoints:0}");
             var rt = GetComponent<OwnAirframeRuntime>();
             if (rt != null)
@@ -105,6 +106,7 @@ namespace OpenPlane.Mod
                         q.ToAngleAxis(out float ang, out Vector3 ax);
                         if (ang > 180f) ang -= 360f;
                         if (Vector3.Dot(ax, Vector3.right) < 0) ang = -ang;
+                        if (cs.maxSplit > 0) ang = cs.splitAmount;
                         surfaces.Add($"{p.name.Replace("OpenPlane ", "").Replace("Main wing ", "").Replace("Tailplane ", "tail ")}{(cs.flap ? "(flap)" : "")} {ang:0}");
                     }
                 }

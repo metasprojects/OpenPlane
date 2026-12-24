@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using OpenPlane.Core.Design;
+using OpenPlane.Core.Math;
+using OpenPlane.Core.Skin;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
@@ -32,12 +34,26 @@ namespace OpenPlane.Mod
         {
             public readonly List<Vector3> V = new List<Vector3>();
             public readonly Dictionary<int, List<int>> T = new Dictionary<int, List<int>>();
-            public void Add(int key, Vector3 a, Vector3 b, Vector3 c)
+            /// <summary>Wing pieces: finished meshes with their own normals and skin coordinates.</summary>
+            private readonly List<(int key, SkinMesh mesh)> _pieces = new List<(int, SkinMesh)>();
+            public bool Empty => V.Count == 0 && _pieces.Count == 0;
+            /// <summary>For each triangle: no skin detail (interiors, wheels and other small pieces).</summary>
+            private readonly List<bool> _plain = new List<bool>();
+            public void Add(int key, Vector3 a, Vector3 b, Vector3 c, bool plain = false)
             {
+                _plain.Add(plain);
                 if (!T.TryGetValue(key, out var list)) T[key] = list = new List<int>();
                 int i = V.Count;
                 V.Add(a); V.Add(b); V.Add(c);
                 list.Add(i); list.Add(i + 1); list.Add(i + 2);
+            }
+
+            public void Add(int key, SkinMesh piece) { if (piece.Triangles.Count > 0) _pieces.Add((key, piece)); }
+
+            public IEnumerable<Vector3> Points()
+            {
+                foreach (var p in V) yield return p;
+                foreach (var (_, m) in _pieces) for (int i = 0; i + 2 < m.Positions.Count; i += 3) yield return new Vector3(m.Positions[i], m.Positions[i + 1], m.Positions[i + 2]);
             }
 
             /// <summary>
@@ -76,22 +92,49 @@ namespace OpenPlane.Mod
                 return normals;
             }
 
-            public Group Build(string name, Bounds uvBounds)
+            /// <summary>
+            /// The mesh, one submesh per material. Skin coordinates are metres along the surface (panel lines and rivets keep
+            /// their size on every part); in the stock livery they are the plane seen from above instead, as the game's skins expect.
+            /// </summary>
+            public Group Build(string name, Bounds uvBounds, bool livery)
             {
                 var g = new Group();
-                if (V.Count == 0) return g;
+                if (Empty) return g;
+                var normals = Normals();
+                var uv = new List<Vector2>(V.Count);
+                for (int i = 0; i < V.Count; i += 3)
+                {
+                    var n = Vector3.Cross(V[i + 1] - V[i], V[i + 2] - V[i]);
+                    for (int k = 0; k < 3; k++) uv.Add(_plain[i / 3] ? new Vector2((float)SkinTexture.PlainAt, (float)SkinTexture.PlainAt) : SkinUv(V[i + k], n));
+                }
+                var points = new List<Vector3>(V);
+                var tris = T.ToDictionary(k => k.Key, k => new List<int>(k.Value));
+                foreach (var (key, m) in _pieces)
+                {
+                    int at = points.Count;
+                    for (int i = 0; i + 2 < m.Positions.Count; i += 3)
+                    {
+                        points.Add(new Vector3(m.Positions[i], m.Positions[i + 1], m.Positions[i + 2]));
+                        normals.Add(new Vector3(m.Normals[i], m.Normals[i + 1], m.Normals[i + 2]));
+                        uv.Add(new Vector2(m.Uvs[i / 3 * 2], m.Uvs[i / 3 * 2 + 1]));
+                    }
+                    if (!tris.TryGetValue(key, out var list)) tris[key] = list = new List<int>();
+                    foreach (int i in m.Triangles) list.Add(at + i);
+                }
+                if (livery)
+                {
+                    var size = uvBounds.size;
+                    for (int i = 0; i < uv.Count; i++)
+                        uv[i] = new Vector2(size.x > 0 ? (points[i].x - uvBounds.min.x) / size.x : 0, size.z > 0 ? (points[i].z - uvBounds.min.z) / size.z : 0);
+                }
                 var mesh = new Mesh { name = name };
-                if (V.Count > 65000) mesh.indexFormat = IndexFormat.UInt32;
-                mesh.SetVertices(V);
-                mesh.SetNormals(Normals());
-                var size = uvBounds.size;
-                var uv = new Vector2[V.Count];
-                for (int i = 0; i < uv.Length; i++)
-                    uv[i] = new Vector2(size.x > 0 ? (V[i].x - uvBounds.min.x) / size.x : 0, size.z > 0 ? (V[i].z - uvBounds.min.z) / size.z : 0);
-                mesh.uv = uv;
-                mesh.subMeshCount = T.Count;
+                if (points.Count > 65000) mesh.indexFormat = IndexFormat.UInt32;
+                mesh.SetVertices(points);
+                mesh.SetNormals(normals);
+                mesh.SetUVs(0, uv);
+                mesh.subMeshCount = tris.Count;
                 int s = 0;
-                foreach (var kv in T.OrderBy(k => k.Key))
+                foreach (var kv in tris.OrderBy(k => k.Key))
                 {
                     mesh.SetTriangles(kv.Value, s++);
                     g.Keys.Add(kv.Key);
@@ -100,6 +143,15 @@ namespace OpenPlane.Mod
                 mesh.RecalculateTangents();
                 g.Mesh = mesh;
                 return g;
+            }
+
+            /// <summary>Metres along the plane and across the face, looking at it from the axis it faces most (the builder's
+            /// preview does the same: skin.js, boxUv). Lines across the body then meet all the way round it.</summary>
+            private static Vector2 SkinUv(Vector3 p, Vector3 n)
+            {
+                float x = Mathf.Abs(n.x), y = Mathf.Abs(n.y), z = Mathf.Abs(n.z);
+                if (z > 2f * Mathf.Max(x, y)) return new Vector2(p.y, p.x);
+                return x > y ? new Vector2(p.z, p.y) : new Vector2(p.z, p.x);
             }
         }
 
@@ -126,15 +178,18 @@ namespace OpenPlane.Mod
             {
                 var target = m.Role == MeshData.Interior ? interior : body;
                 var v = m.Vertices; var t = m.Triangles;
+                bool plain = m.Role == MeshData.Interior || SizeOf(v) < DesignMaterials.PlainBelowM;
                 for (int i = 0; i + 2 < t.Length; i += 3)
                 {
                     int slot = m.TriangleMaterials != null && i / 3 < m.TriangleMaterials.Length ? m.TriangleMaterials[i / 3] : 0;
                     int key = m.Materials != null && slot >= 0 && slot < m.Materials.Length ? m.Materials[slot] : slot == 0 ? PaintKey : LegacyGlassKey;
                     Vector3 P(int k) => new Vector3(v[k * 3], v[k * 3 + 1], v[k * 3 + 2]);
-                    target.Add(key, P(t[i]), P(t[i + 1]), P(t[i + 2]));
+                    target.Add(key, P(t[i]), P(t[i + 1]), P(t[i + 2]), plain);
                 }
             }
             Vector3 V3(double[] p) => new Vector3((float)p[0], (float)p[1], (float)p[2]);
+            LastShapes = WingShape.Of(design);
+            LastLivery = design.Paint?.StockLivery == true || design.Materials == null || design.Materials.Count == 0;
             for (int wi = 0; wi < design.Wings.Count; wi++)
             {
                 var w = design.Wings[wi];
@@ -147,28 +202,39 @@ namespace OpenPlane.Mod
                     panelB = new Builder();
                     moving.Add(($"w{wi}", panelB, Vector3.Lerp(V3(w.RootLeading), V3(w.RootTrailing), 0.25f), Vector3.Lerp(V3(w.TipLeading), V3(w.TipTrailing), 0.25f)));
                 }
-                AddSlab(panelB, wk, w.RootLeading, w.RootTrailing, w.TipTrailing, w.TipLeading, w.Up);
+                panelB.Add(wk, LastShapes[wi].Panel());
                 for (int si = 0; si < w.Surfaces.Count; si++)
                 {
                     var s = w.Surfaces[si];
                     var target = panelB;
+                    bool turns = false;
                     if (!wholePanel && s.Role != "fixed" && s.Inputs != null && s.Inputs.Count > 0)
                     {
                         // A hinged strip turns about its edge against the wing: its leading edge, or a slat's trailing edge.
                         target = new Builder();
+                        turns = true;
                         bool lead = s.Edge == "leading";
                         moving.Add(($"w{wi}s{si}", target, V3(lead ? s.RootTrailing : s.RootLeading), V3(lead ? s.TipTrailing : s.TipLeading)));
                     }
-                    AddSlab(target, s.Material ?? wk, s.RootLeading, s.RootTrailing, s.TipTrailing, s.TipLeading, w.Up);
+                    target.Add(s.Material ?? wk, LastShapes[wi].Surface(s, turns));
                 }
             }
             var all = new Bounds(); bool any = false;
             foreach (var b in new[] { body, interior, wings }.Concat(moving.Select(m => m.b)))
-                foreach (var p in b.V) { if (!any) { all = new Bounds(p, Vector3.zero); any = true; } else all.Encapsulate(p); }
+                foreach (var p in b.Points()) { if (!any) { all = new Bounds(p, Vector3.zero); any = true; } else all.Encapsulate(p); }
             LastUvBounds = all;
-            LastMoving = moving.Select(m => new MovingPiece { Key = m.key, Group = m.b.Build($"{design.Name} surface {m.key} (OpenPlane)", all), HingeA = m.a, HingeB = m.c })
+            LastMoving = moving.Select(m => new MovingPiece { Key = m.key, Group = m.b.Build($"{design.Name} surface {m.key} (OpenPlane)", all, LastLivery), HingeA = m.a, HingeB = m.c })
                                .Where(m => m.Group.Mesh != null).ToList();
-            return (body.Build(design.Name + " (OpenPlane)", all), interior.Build(design.Name + " interior (OpenPlane)", all), wings.Build(design.Name + " wings (OpenPlane)", all));
+            return (body.Build(design.Name + " (OpenPlane)", all, LastLivery), interior.Build(design.Name + " interior (OpenPlane)", all, LastLivery), wings.Build(design.Name + " wings (OpenPlane)", all, LastLivery));
+        }
+
+        /// <summary>Corner-to-corner size of a mesh's points.</summary>
+        private static float SizeOf(float[] v)
+        {
+            if (v.Length < 3) return 0;
+            var lo = new Vector3(v[0], v[1], v[2]); var hi = lo;
+            for (int i = 3; i + 2 < v.Length; i += 3) { var p = new Vector3(v[i], v[i + 1], v[i + 2]); lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p); }
+            return (hi - lo).magnitude;
         }
 
         /// <summary>Whether a palette key is drawn as the plane's paint (as opposed to glass or a light).</summary>
@@ -207,39 +273,19 @@ namespace OpenPlane.Mod
             return m;
         }
 
-        /// <summary>A thin closed slab for a wing panel or surface, wound outwards.</summary>
-        /// <summary>The texture-mapping box of the last <see cref="Build"/> (the whole design), for meshes made later to match it.</summary>
+        /// <summary>The box around the whole design at the last <see cref="Build"/>, for the stock livery's texture mapping.</summary>
         internal static Bounds LastUvBounds;
+        /// <summary>The wing shapes of the last <see cref="Build"/>, by wing panel, and whether it wears the stock livery.</summary>
+        internal static List<WingShape> LastShapes = new List<WingShape>();
+        internal static bool LastLivery;
 
-        /// <summary>Wing pieces as slabs (each quad with its palette key), one mesh grouped by material: a plane's own wing part.</summary>
-        internal static Group Slabs(IEnumerable<(Vector3[] quad, int key)> quads, Vector3 up, string name)
+        /// <summary>Parts of one wing panel (each quad with its palette key), one mesh grouped by material: a plane's own wing part.</summary>
+        internal static Group WingPieces(int wing, IEnumerable<(Vector3[] quad, int key)> quads, string name)
         {
             var b = new Builder();
-            double[] D(Vector3 v) => new double[] { v.x, v.y, v.z };
-            foreach (var (q, key) in quads) AddSlab(b, key, D(q[0]), D(q[1]), D(q[2]), D(q[3]), D(up));
-            return b.Build(name, LastUvBounds);
-        }
-
-        private static void AddSlab(Builder b, int key, double[] rl, double[] rt, double[] tt, double[] tl, double[] up)
-        {
-            Vector3 P(double[] p) => new Vector3((float)p[0], (float)p[1], (float)p[2]);
-            var n = new Vector3((float)up[0], (float)up[1], (float)up[2]).normalized;
-            var a = P(rl); var bb = P(rt); var c = P(tt); var d = P(tl);
-            float chord = ((a - bb).magnitude + (d - c).magnitude) / 2;
-            var h = n * Mathf.Clamp(chord * 0.04f, 0.015f, 0.25f);
-            var corners = new[] { a + h, bb + h, c + h, d + h, a - h, bb - h, c - h, d - h };
-            var centre = (a + bb + c + d) / 4;
-            var faces = new[] { new[] { 0, 1, 2, 3 }, new[] { 4, 7, 6, 5 }, new[] { 0, 3, 7, 4 }, new[] { 1, 5, 6, 2 }, new[] { 0, 4, 5, 1 }, new[] { 3, 2, 6, 7 } };
-            foreach (var f in faces)
-            {
-                var q = f.Select(i => corners[i]).ToArray();
-                var normal = Vector3.Cross(q[1] - q[0], q[2] - q[0]) + Vector3.Cross(q[2] - q[0], q[3] - q[0]);
-                if (normal.sqrMagnitude < 1e-12f) continue;
-                var mid = (q[0] + q[1] + q[2] + q[3]) / 4;
-                bool outward = Vector3.Dot(normal, mid - centre) >= 0;
-                if (outward) { b.Add(key, q[0], q[1], q[2]); b.Add(key, q[0], q[2], q[3]); }
-                else { b.Add(key, q[0], q[2], q[1]); b.Add(key, q[0], q[3], q[2]); }
-            }
+            Vec3 D(Vector3 v) => new Vec3(v.x, v.y, v.z);
+            foreach (var (q, key) in quads) b.Add(key, LastShapes[wing].Piece(D(q[0]), D(q[1]), D(q[2]), D(q[3]), false, false));
+            return b.Build(name, LastUvBounds, LastLivery);
         }
 
         // ---------------------------------------------------------------- materials
@@ -284,6 +330,7 @@ namespace OpenPlane.Mod
                     if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", (float)def.Metallic);
                     if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", (float)def.Smoothness);
                     if (m.HasProperty("_Glossiness")) m.SetFloat("_Glossiness", (float)def.Smoothness);
+                    if (!twoSided && !stockLivery) AddSkin(m, def, c, SkinTextures.Get(DesignMaterials.SkinOf(d, def), DesignMaterials.WearOf(d)));
                     if (def.Kind == MaterialDef.Light)
                     {
                         m.EnableKeyword("_EMISSION");
@@ -296,13 +343,32 @@ namespace OpenPlane.Mod
                 return m;
             }
 
+            /// <summary>Panel lines, rivets and wear over a paint: the shade over its colour, the bumps, and how metallic and shiny it is
+            /// (the game ships the lit shader with these maps together: _METALLICSPECGLOSSMAP and _NORMALMAP).</summary>
+            private static void AddSkin(Material m, MaterialDef def, Color c, SkinTextures.Tile? tile)
+            {
+                if (tile == null || !m.HasProperty("_BaseMap") || !m.HasProperty("_BumpMap") || !m.HasProperty("_MetallicGlossMap")) return;
+                m.SetTexture("_BaseMap", tile.Shade);
+                m.SetTextureScale("_BaseMap", Vector2.one / (float)SkinTexture.TileM);
+                m.SetTextureOffset("_BaseMap", Vector2.zero);
+                float k = 1f / (float)SkinTexture.Level;
+                SetColor(m, new Color(c.r * k, c.g * k, c.b * k, 1));
+                m.SetTexture("_BumpMap", tile.Normal);
+                if (m.HasProperty("_BumpScale")) m.SetFloat("_BumpScale", 1f);
+                m.EnableKeyword("_NORMALMAP");
+                m.SetTexture("_MetallicGlossMap", SkinTextures.MetalMap(tile, def.Metallic));
+                m.EnableKeyword("_METALLICSPECGLOSSMAP");
+                if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", Mathf.Min(1f, (float)(def.Smoothness / SkinTexture.ShineLevel)));
+            }
+
             /// <summary>A copy of the game's lit material in a plain colour, without the stock textures.</summary>
             private Material Plain(string name, Color c)
             {
                 var m = new Material(_lit ?? _skin!) { name = name };
                 foreach (var tex in new[] { "_BaseMap", "_MainTex" }) if (m.HasProperty(tex)) m.SetTexture(tex, Texture2D.whiteTexture);
                 foreach (var tex in new[] { "_BumpMap", "_MetallicGlossMap", "_OcclusionMap", "_EmissionMap", "_DetailAlbedoMap", "_DetailNormalMap" }) if (m.HasProperty(tex)) m.SetTexture(tex, null);
-                foreach (var kw in new[] { "_NORMALMAP", "_METALLICSPECGLOSSMAP", "_OCCLUSIONMAP", "_DETAIL_MULX2" }) m.DisableKeyword(kw);
+                foreach (var kw in new[] { "_NORMALMAP", "_METALLICSPECGLOSSMAP", "_OCCLUSIONMAP", "_DETAIL_MULX2", "_DETAIL_SCALED", "_PARALLAXMAP", "_SPECULAR_SETUP",
+                                           "_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A" }) m.DisableKeyword(kw);
                 SetColor(m, c);
                 return m;
             }
@@ -445,7 +511,7 @@ namespace OpenPlane.Mod
                 bool major = k % majorEvery == 0;
                 float len = r * (major ? 0.2f : 0.11f);
                 var rot = Quaternion.Euler(0, 0, deg);
-                Part(root, "tick", Box(new Vector3(r * (major ? 0.06f : 0.035f), len, 0.0006f)), mat, rot * new Vector3(0, r * 0.92f - len / 2, -0.0012f), rot);
+                Part(root, "tick", Box(new Vector3(r * (major ? 0.06f : 0.035f), len, 0.0006f)), mat, rot * new Vector3(0, r * 0.92f - len / 2, 0), rot);
             }
         }
 
@@ -537,9 +603,9 @@ namespace OpenPlane.Mod
                     {
                         // A lamp in a dark housing; the lamp lights when its condition holds (WarningDriver).
                         var colour = ins.Reads == "gear" ? new Color(0.2f, 1f, 0.3f) : ins.Reads == "master" || ins.Reads == "fuel-low" ? new Color(1f, 0.7f, 0.1f) : new Color(1f, 0.12f, 0.08f);
-                        Part(root, "housing", Disc(r * 1.2f, 16, -0.002f), bezel, Vector3.zero, Quaternion.identity);
+                        Part(root, "housing", Disc(r * 1.2f, 16, -0.003f), bezel, Vector3.zero, Quaternion.identity);
                         Part(root, "lens", Disc(r, 16, -0.001f), mats.Glow(colour * 0.25f, 0.4f), Vector3.zero, Quaternion.identity);
-                        var lit = Part(root, "lit", Disc(r, 16, 0.0005f), mats.Glow(colour, 4f), Vector3.zero, Quaternion.identity);
+                        var lit = Part(root, "lit", Disc(r, 16, 0.001f), mats.Glow(colour, 4f), Vector3.zero, Quaternion.identity);
                         var wd = root.gameObject.AddComponent<WarningDriver>();
                         wd.Reads = ins.Reads ?? "master"; wd.Lit = lit.GetComponent<MeshRenderer>();
                         break;
@@ -727,7 +793,7 @@ namespace OpenPlane.Mod
         public float Min, Max = 1, MinDeg = 30, MaxDeg = 330;
         private Aircraft? _aircraft;
 
-        private void Start() { _aircraft = GetComponentInParent<Aircraft>(); }
+        private void Start() { _aircraft = LivePlane.Of(this); }
 
         private void LateUpdate()
         {
@@ -753,6 +819,15 @@ namespace OpenPlane.Mod
 
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Aircraft, Turbojet[]> _jetTable = new System.Runtime.CompilerServices.ConditionalWeakTable<Aircraft, Turbojet[]>();
 
+        /// <summary>How fast its engines turn (1 = full speed): what turns propellers, fans and rotors if it has any, else its jets.</summary>
+        internal static float EngineShare(Aircraft a)
+        {
+            float best = 0;
+            if (a.engines != null && a.engines.Count > 0) { foreach (var e in a.engines) if (e != null) best = Mathf.Max(best, e.GetRPMRatio()); }
+            else if (a.engineStates != null) foreach (var e in a.engineStates) if (e != null) best = Mathf.Max(best, e.GetRPMRatio());
+            return best;
+        }
+
         internal static float Value(Aircraft a, string reads, out float lo, out float hi)
         {
             lo = 0; hi = 1;
@@ -765,16 +840,21 @@ namespace OpenPlane.Mod
                 case "rpm":
                 {
                     lo = 0; hi = 110;
-                    float best = 0;
-                    if (a.engines != null) foreach (var e in a.engines) if (e != null) best = Mathf.Max(best, e.GetRPMRatio());
+                    float best = EngineShare(a);
                     // Jet engines (Turbojet) never join aircraft.engines (only propellers, fans and rotors do): read them directly.
-                    var jets = _jetTable.GetValue(a, x => x.GetComponentsInChildren<Turbojet>(true));
+                    // They sit on parts, which are off the plane's root in full physics. The list is kept once the plane has its parts.
+                    if (!_jetTable.TryGetValue(a, out var jets))
+                    {
+                        jets = LivePlane.All<Turbojet>(a);
+                        if (a.partLookup != null && a.partLookup.Count > 0) _jetTable.Add(a, jets);
+                    }
                     foreach (var j in jets) if (j != null) best = Mathf.Max(best, j.GetRPMRatio());
                     return best * 100;
                 }
                 case "throttle": return a.controlInputs.throttle;
                 case "fuel": return a.GetFuelLevel();
-                case "g": lo = -3; hi = 9; return a.pilots != null && a.pilots.Length > 0 && a.pilots[0] != null ? a.pilots[0].GetAccel().magnitude / 9.81f : 1f;
+                case "g": lo = -3; hi = 9; return a.pilots != null && a.pilots.Length > 0 && a.pilots[0] != null
+                    ? Vector3.Dot(a.pilots[0].GetAccel() + Vector3.up, a.transform.up) : 1f;   // the game's own G meter's sum
                 case "aoa":
                 {
                     lo = -10; hi = 30;
@@ -809,7 +889,7 @@ namespace OpenPlane.Mod
 
         private void Start()
         {
-            _aircraft = GetComponentInParent<Aircraft>();
+            _aircraft = LivePlane.Of(this);
             _mesh = GetComponent<MeshFilter>().mesh;
             Draw(0, 0);
         }
@@ -902,7 +982,7 @@ namespace OpenPlane.Mod
 
         private void Start()
         {
-            _aircraft = GetComponentInParent<Aircraft>();
+            _aircraft = LivePlane.Of(this);
             _blades = transform.Find("blades");
             _bladeRenderers = _blades != null ? _blades.GetComponentsInChildren<Renderer>(true) : new Renderer[0];
             var blur = transform.Find("blur");
@@ -1012,7 +1092,7 @@ namespace OpenPlane.Mod
 
         private void Start()
         {
-            _aircraft = GetComponentInParent<Aircraft>();
+            _aircraft = LivePlane.Of(this);
             if (_aircraft == null) Plugin.Log.LogWarning("OpenPlane stock pieces: no plane above " + name);
         }
 

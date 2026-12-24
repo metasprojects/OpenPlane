@@ -60,6 +60,8 @@ namespace OpenPlane.Mod
             public string LastState = "";
             public readonly StringBuilder Trace = new StringBuilder();
             public readonly StringBuilder States = new StringBuilder();
+            public FlightRecorder? Recorder;
+            public CockpitSteadiness? Steady;
         }
 
         private SelfTestFilm? _film;
@@ -302,7 +304,7 @@ namespace OpenPlane.Mod
 
         /// <summary>
         /// Logs where the game applies each lifting part's lift on a plane in flight (its body's centre of mass plus the part's lift
-        /// offset, as AeroPart does in full physics), measured from the whole plane's real centre of mass, and the pitch numbers
+        /// offset in full physics, its lift marker plus the offset in simple physics, as AeroPart does), measured from the whole plane's real centre of mass, and the pitch numbers
         /// OpenPlane's balance works with: stiffness (area x distance behind the centre of mass) and the pitch controls' share.
         /// Also the weapons it carries and whether it is in full or simple physics.
         /// </summary>
@@ -328,7 +330,7 @@ namespace OpenPlane.Mod
                     if (!(p.wingArea > 0) || p.rb == null) continue;
                     var ln = p.liftNormal != null ? p.liftNormal : p.transform;
                     if (Vector3.Dot(ln.up, up) < 0.5f) continue;   // fins and other parts that don't lift upwards
-                    var point = p.rb.worldCenterOfMass + ln.rotation * p.centerOfLift;
+                    var point = p.simplePhysics ? ln.TransformPoint(p.centerOfLift) : p.rb.worldCenterOfMass + ln.rotation * p.centerOfLift;
                     float behind = Vector3.Dot(com - point, fwd);
                     stiff += p.wingArea * behind; area += p.wingArea;
                     bool control = pitchParts.Contains(p);
@@ -462,7 +464,7 @@ namespace OpenPlane.Mod
                 _cam.transform.rotation = Quaternion.LookRotation(plane.transform.forward, plane.transform.up) * Quaternion.Euler(8f, 0, 0);
                 Take("7 cockpit view");
                 // A close look at the design's own instruments from the eye: are they the right way up, and do they read?
-                var instruments = plane.GetComponentsInChildren<Transform>(true).Where(t => t.name.StartsWith("OpenPlane instrument ", StringComparison.Ordinal)).Select(t => t.position).ToList();
+                var instruments = LivePlane.All<Transform>(plane).Where(t => t.name.StartsWith("OpenPlane instrument ", StringComparison.Ordinal)).Select(t => t.position).ToList();
                 if (instruments.Count > 0)
                 {
                     var centre = instruments.Aggregate(Vector3.zero, (s, p) => s + p) / instruments.Count;
@@ -605,6 +607,7 @@ namespace OpenPlane.Mod
                 if (t.Note.Length == 0) t.Note = $"(destroyed by t={since:0.00} s; last seen at {t.LastAlt:0} m, {t.LastSpeed:0} m/s)";
                 return;
             }
+            if (t.Recorder == null) { t.Recorder = FlightRecorder.Attach(t.Plane); t.Steady = CockpitSteadiness.On(t.Plane); }
             float alt = t.Plane.transform.position.GlobalY();
             float spd = t.Plane.rb != null ? t.Plane.rb.velocity.magnitude : 0;
             t.LastAlt = alt; t.LastSpeed = spd;
@@ -646,6 +649,8 @@ namespace OpenPlane.Mod
         {
             if (t.Trace.Length > 0) Line($"    {t.Label} {(t.FullTrace ? "trace" : "first 10 s")} (t:alt m/speed m/s/angle of attack/pitch input):{t.Trace}");
             if (t.States.Length > 0) Line($"    {t.Label} AI:{t.States}");
+            if (t.Steady is object && t.Steady.Frames > 0) Line($"    {t.Label} {t.Steady.Report()}");   // its numbers outlive the plane
+            if (t.Lost && t.Recorder != null) Line($"    {t.Label} last 20 s ({FlightRecorder.Header}):{t.Recorder}");
         }
     }
 }

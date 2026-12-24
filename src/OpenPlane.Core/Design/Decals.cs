@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using OpenPlane.Core.Math;
+using OpenPlane.Core.Skin;
 
 namespace OpenPlane.Core.Design
 {
@@ -64,8 +65,7 @@ namespace OpenPlane.Core.Design
         }
 
         /// <summary>
-        /// The skin triangles a decal can land on: the body's outside meshes, and each wing panel's slab as the game draws it
-        /// (its corners moved up and down by 4 % of its chord, 0.015 to 0.25 m, along its up).
+        /// The skin triangles a decal can land on: the body's outside meshes, and each wing panel as the game draws it.
         /// </summary>
         public static IEnumerable<(Vec3 a, Vec3 b, Vec3 c)> Skin(IEnumerable<MeshData> meshes, IEnumerable<WingPanel> wings)
         {
@@ -80,22 +80,13 @@ namespace OpenPlane.Core.Design
                     yield return (new Vec3(v[i], v[i + 1], v[i + 2]), new Vec3(v[j], v[j + 1], v[j + 2]), new Vec3(v[k], v[k + 1], v[k + 2]));
                 }
             }
-            foreach (var w in wings ?? Enumerable.Empty<WingPanel>())
+            // The wings as the game draws them: the panel and its fixed strips (a moving surface would turn away from under a picture).
+            foreach (var w in (wings ?? Enumerable.Empty<WingPanel>()).Where(w => w != null))
             {
-                if (w == null) continue;
-                var n = Vec3.FromArray(w.Up).Normalized;
-                if (n.Length < 1e-9) n = Vec3.Up;
-                Vec3 rl = Vec3.FromArray(w.RootLeading), rt = Vec3.FromArray(w.RootTrailing), tt = Vec3.FromArray(w.TipTrailing), tl = Vec3.FromArray(w.TipLeading);
-                double chord = ((rl - rt).Length + (tl - tt).Length) / 2;
-                var h = n * System.Math.Max(0.015, System.Math.Min(0.25, chord * 0.04));
-                // Top and bottom faces (the edges are too thin to carry a picture), each wound outwards.
-                foreach (var (sign, off) in new[] { (1.0, h), (-1.0, -h) })
-                {
-                    Vec3 a = rl + off, b = rt + off, c = tt + off, d = tl + off;
-                    bool outward = Vec3.Dot(Vec3.Cross(b - a, c - a), n * sign) >= 0;
-                    if (outward) { yield return (a, b, c); yield return (a, c, d); }
-                    else { yield return (a, c, b); yield return (a, d, c); }
-                }
+                var shape = new WingShape(w, false);
+                foreach (var m in w.Surfaces.Where(s => s.Inputs == null || s.Inputs.Count == 0).Select(s => shape.Surface(s, false)).Prepend(shape.Panel()))
+                    for (int t = 0; t + 2 < m.Triangles.Count; t += 3)
+                        yield return (m.P(m.Triangles[t]), m.P(m.Triangles[t + 1]), m.P(m.Triangles[t + 2]));
             }
         }
 

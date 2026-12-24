@@ -335,6 +335,11 @@ namespace OpenPlane.Core.Design
         /// <summary>Use the stock plane's livery (and Workshop liveries) instead of the plane's own colours.</summary>
         public bool StockLivery { get; set; }
         public bool ShouldSerializeStockLivery() => StockLivery;
+        /// <summary>The detail drawn over the paint: "smooth", "panels" (panel lines and hatches), "riveted" (riveted metal
+        /// sheet) or "stealth" (few, large panels); null for the usual <see cref="DesignMaterials.DefaultSkin"/>.</summary>
+        public string? Skin { get; set; }
+        /// <summary>0 factory new, 1 in service, 2 worn; null for in service.</summary>
+        public int? Wear { get; set; }
     }
 
     public sealed class DesignStatsResult

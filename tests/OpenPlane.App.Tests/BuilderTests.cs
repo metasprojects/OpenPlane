@@ -407,6 +407,47 @@ public class PreviewParityTests
         finally { TestPaths.TryDelete(dir); }
     }
 
+    /// <summary>The builder's wings (wingshape.js) are the shapes the game draws (OpenPlane.Core's WingShape), point for point.</summary>
+    [Fact]
+    public void WingShapesMatchCSharp()
+    {
+        var dir = TestPaths.NewScratch("wingshape");
+        try
+        {
+            var designs = Templates.All.Select(t => (t.Id, Design: DesignGenerator.Generate(t.Create()).Design)).ToList();
+            var module = Path.Combine(TestPaths.RepoRoot, "src", "OpenPlane.App", "wwwroot", "js", "builder", "wingshape.js");
+            var js = RunNode(dir, $$"""
+                const W = await import({{Js(new Uri(module).AbsoluteUri)}});
+                console.log(JSON.stringify({ all: planes.map(wings => W.wingShapes(wings).map((s, i) =>
+                    [s.panel(), ...wings[i].surfaces.map(x => s.surface(x, (x.inputs || []).length > 0))].map(m => ({ p: m.positions, n: m.normals, u: m.uvs, t: m.indices })))) }));
+                """, ("planes", designs.Select(d => d.Design.Wings).ToList()));
+            if (js == null) return;
+            for (int d = 0; d < designs.Count; d++)
+            {
+                var wings = designs[d].Design.Wings;
+                var shapes = OpenPlane.Core.Skin.WingShape.Of(designs[d].Design);
+                Assert.Equal(wings.Count, shapes.Count);
+                for (int i = 0; i < shapes.Count; i++)
+                {
+                    var pieces = new[] { shapes[i].Panel() }.Concat(wings[i].Surfaces.Select(s => shapes[i].Surface(s, s.Inputs.Count > 0))).ToList();
+                    for (int k = 0; k < pieces.Count; k++)
+                    {
+                        var j = js["all"]![d]![i]![k]!;
+                        Assert.Equal(pieces[k].Triangles, j["t"]!.Select(x => (int)x));
+                        foreach (var (mine, theirs, what) in new[] { (pieces[k].Positions, j["p"]!, "point"), (pieces[k].Normals, j["n"]!, "normal"), (pieces[k].Uvs, j["u"]!, "skin") })
+                        {
+                            var b = theirs.Select(x => (double)x).ToArray();
+                            Assert.Equal(mine.Count, b.Length);
+                            for (int q = 0; q < b.Length; q++)
+                                Assert.True(Math.Abs(mine[q] - b[q]) < 1e-3, $"{designs[d].Id} {wings[i].Name} piece {k} {what} {q}: {mine[q]} and {b[q]}");
+                        }
+                    }
+                }
+            }
+        }
+        finally { TestPaths.TryDelete(dir); }
+    }
+
     /// <summary>Runs a node script that imports geometry.js as `G` and prints JSON; null when Node.js isn't installed.</summary>
     private Newtonsoft.Json.Linq.JObject? RunNode(string dir, string body, params (string name, object value)[] inputs)
     {

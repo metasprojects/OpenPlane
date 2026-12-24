@@ -31,6 +31,7 @@ namespace OpenPlane.Mod
         public static string RequestPath => Path.Combine(BepInEx.Paths.BepInExRootPath, "OpenPlane-testfly.json");
         public static string ResultPath => Path.Combine(BepInEx.Paths.BepInExRootPath, "OpenPlane-testfly-result.txt");
 
+        private const int BurstFrames = 24;
         private bool _done;
         private float _checkAt;
 
@@ -166,12 +167,45 @@ namespace OpenPlane.Mod
             if (Plugin.TestFlyShot.Value) StartCoroutine(Shot());
         }
 
-        /// <summary>Developer check (config Developer/TestFlyShot): a screenshot 15 s into the flight, and who controls the plane.</summary>
+        /// <summary>
+        /// Developer check (config Developer/TestFlyShot), 15 s into the flight: a screenshot, a row of consecutive frames (does
+        /// the panel flicker?), how far the panel moves against the eye, what the radar screens show and who controls the plane.
+        /// </summary>
         private IEnumerator Shot()
         {
-            yield return new WaitForSeconds(15f);
+            CockpitSteadiness? steady = null;
+            if (GameManager.GetLocalPlayer<Player>(out var me) && me.Aircraft != null) steady = CockpitSteadiness.On(me.Aircraft);
+            yield return new WaitForSeconds(12f);
+            var frames = new List<Texture2D>();
+            for (int i = 0; i < BurstFrames; i++)
+            {
+                yield return new WaitForEndOfFrame();
+                var t = ScreenCapture.CaptureScreenshotAsTexture();
+                if (t != null) frames.Add(t);
+            }
+            for (int i = 0; i < frames.Count; i++)
+            {
+                try
+                {
+                    var dir = Path.Combine(BepInEx.Paths.BepInExRootPath, "OpenPlane-shots");
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllBytes(Path.Combine(dir, $"testfly-frame-{i:00}.jpg"), frames[i].EncodeToJPG(92));
+                }
+                catch (Exception e) { Plugin.Log.LogWarning("[TestFly] frame: " + e.Message); }
+                Destroy(frames[i]);
+                yield return null;
+            }
+            yield return new WaitForSeconds(3f);
             try
             {
+                if (me != null && me.Aircraft != null)
+                {
+                    var a = me.Aircraft;
+                    if (steady != null) Plugin.Log.LogInfo("[TestFly] " + steady.Report() + ".");
+                    foreach (var s in LivePlane.All<StockScreen>(a)) Plugin.Log.LogInfo("[TestFly] " + s.Describe() + ".");
+                    Plugin.Log.LogInfo($"[TestFly] jet or engine speed reads {InstrumentDriver.Value(a, "rpm", out _, out _):0} %, throttle {a.controlInputs.throttle:0.00}, "
+                         + $"{LivePlane.KnownMissiles(a).Count} known missiles, {(a.simplePhysics ? "simple" : "full")} physics, view {CameraStateManager.cameraMode}.");
+                }
                 var file = Path.Combine(BepInEx.Paths.BepInExRootPath, "OpenPlane-testfly.png");
                 ScreenCapture.CaptureScreenshot(file);
                 string who = GameManager.GetLocalPlayer<Player>(out var p) && p.Aircraft != null

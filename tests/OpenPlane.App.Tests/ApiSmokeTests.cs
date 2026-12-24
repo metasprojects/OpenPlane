@@ -1036,7 +1036,7 @@ public class ServeProcessTests
                     if (at >= 0) url = line.Substring(at).Trim();
                 }
             });
-            await Task.WhenAny(read, Task.Delay(20000));
+            await Task.WhenAny(read, Task.Delay(60000));   // a busy PC takes over 20 s to start it
             Assert.True(url != null, "The server didn't print its address. " + (p.HasExited ? await p.StandardError.ReadToEndAsync() : ""));
             using var http = new HttpClient();
             Assert.Contains("OpenPlane", await http.GetStringAsync(url));

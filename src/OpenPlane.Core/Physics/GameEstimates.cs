@@ -65,6 +65,26 @@ namespace OpenPlane.Core.Physics
             return 1.5 * v * v / (2 * a);
         }
 
+        /// <summary>
+        /// The throttle the game's AI cruises and joins its landing pattern with. Since game 0.35 a stock plane does that without
+        /// its afterburner, on plenty of dry thrust; a design with weak engines of its own then can't hold its speed in a turn
+        /// (the HG-II slowed from 160 to 80 m/s and fell). So a design gets the stock plane's thrust for its weight: the
+        /// lowest throttle from the stock setting up that gives it, or full throttle. Players set their own throttle.
+        /// </summary>
+        public static double CruiseThrottle(double stockCruise, JetPlant stock, double stockKg, JetPlant ours, double ourKg)
+        {
+            if (!(stockKg > 0) || !(ourKg > 0) || double.IsInfinity(stockKg) || double.IsInfinity(ourKg)) return stockCruise;
+            if (!(stockCruise >= 0) || !(stockCruise < 1) || !stock.HasEngines || !ours.HasEngines) return stockCruise;
+            double want = stock.ThrustAt(stockCruise) / stockKg * ourKg;
+            const int steps = 400;
+            for (int i = 0; i < steps; i++)
+            {
+                double t = stockCruise + (1 - stockCruise) * i / steps;
+                if (ours.ThrustAt(t) >= want) return t;
+            }
+            return 1;
+        }
+
         /// <summary>Which Heartland airbases can launch a plane needing <paramref name="runwayM"/> of runway, in plain words.</summary>
         public static string WhereItCanTakeOff(double runwayM)
         {

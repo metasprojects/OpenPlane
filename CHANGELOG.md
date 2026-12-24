@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.2.3 (2026-12-23)
+
+Fixes for the plane you fly yourself, and for AI pilots on game 0.35.
+
+- The cockpit panel no longer shakes against your view. In flight the game treats each part of your own plane as a
+  separate body; the panel hung on the plane's root while your eye rode on the cockpit. The panel, dials and screens now
+  ride on the cockpit too.
+- Radar and map screen, threat page, missile light and jet RPM work on the plane you fly. They looked for the game's
+  systems in the wrong place, so the radar stayed blank, THREATS always said CLEAR, the missile light never lit and RPM
+  read zero.
+- The horizon, bars and compass on the cockpit screens could flicker far from the middle of the map: their layers sat too close.
+- "No HUD" and "helmet display off" do what they say again (the game draws both in a new way since 0.35).
+- The G dial shows the game's own G; it stayed near 0. RPM works on planes built on the bombers too.
+- AI pilots have enough thrust to cruise. They fly at a fixed throttle that left some planes too slow on game 0.35 (the
+  HG-II and AF-02 lost height and crashed); it is now set from each plane's own engines and drag.
+- Lift sits where the design has it when the game flies a plane in its simple physics (AI planes far from you).
+- Own airframe (preview): split rudders work. They neither turned nor braked the plane, so a flying wing swapped ends
+  after 20 to 35 seconds; the fly-by-wire now also holds a finless plane's nose into the wind.
+- Own airframe (preview): weapons stay on the wings. 0.2.1 said so too, but its fix never ran: stores still hung on stock
+  wing parts that the own airframe switches off.
+
+New look:
+
+- Wings, tails and fins have a real wing's thickness, rounded front and thin back edge, in the builder and in the game
+  (they were flat slabs). Control surfaces are cut out of that shape.
+- Skin detail on painted parts: panel lines and hatches, riveted sheet, stealth panels, or smooth, with a wear setting
+  (new, in service, worn). It's set for the whole plane or per paint, and shows in the builder and in the game.
+- The builder fits a 1280-pixel-wide window.
+
 ## 0.2.2
 
 Works with Nuclear Option 0.35 "Cold Front" (Unity 6) and Blueprinter 2.2.1. 0.2.1 and older don't load planes on game

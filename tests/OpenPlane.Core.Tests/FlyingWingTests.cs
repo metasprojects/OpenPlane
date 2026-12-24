@@ -23,6 +23,19 @@ namespace OpenPlane.Core.Tests
             Assert.Equal(0, SplitRudder.SplitDrag(0, 45));
         }
 
+        /// <summary>The nose hold brings the nose back at the same pace whatever the rudders' strength, within sane limits.</summary>
+        [Fact]
+        public void TheNoseHoldSuitsTheRuddersStrength()
+        {
+            // The Swift (1.64 rad/s2 for full yaw) comes out at the 0.05 per degree the game's own flying wing uses.
+            Assert.InRange(SplitRudder.NoseHold(1.64), 0.045, 0.055);
+            Assert.Equal(SplitRudder.NoseHold(1.2) * 1.2, SplitRudder.NoseHold(2.4) * 2.4, 6);
+            Assert.Equal(0.1, SplitRudder.NoseHold(0.05), 6);
+            Assert.Equal(0.02, SplitRudder.NoseHold(50), 6);
+            Assert.Equal(0, SplitRudder.NoseHold(0));
+            Assert.Equal(0, SplitRudder.NoseHold(double.NaN));
+        }
+
         [Fact]
         public void TheSwiftIsATaillessPlaneThatPassesItsChecks()
         {

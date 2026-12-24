@@ -1,7 +1,7 @@
 /* The builder: a dense, Blender-like workspace in the Open Skies look. Top bar, viewport header, labelled tool shelf,
    3D view, outliner + properties on the right, flight readouts and a status bar of shortcut hints at the bottom. */
 
-.builder { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; min-height: 0; font-size: 13px; }
+.builder { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto auto; min-height: 0; font-size: 13px; }
 .builder .btn { min-height: 26px; padding: 3px 10px; font-size: 12.5px; }
 .builder .icon-btn { width: 26px; height: 26px; }
 .builder input[type="text"], .builder input[type="number"], .builder select, .builder textarea { min-height: 26px; padding: 3px 7px; font-size: 13px; }
@@ -202,7 +202,7 @@
 
 /* ---------------------------------------------------------------- readouts and status bar */
 .readout-bar { background: var(--panel); border-top: 1px solid var(--line); padding: 4px 8px; display: flex; gap: 8px; align-items: center; min-height: 44px; }
-.readout-bar .readouts { flex: 1; flex-wrap: nowrap; overflow-x: auto; gap: 4px; scrollbar-width: thin; }
+.readout-bar .readouts { flex: 1; min-width: 0; flex-wrap: nowrap; overflow-x: auto; gap: 4px; scrollbar-width: thin; }
 .readout-bar .gauge { min-width: 82px; padding: 2px 8px; }
 .readout-bar .gauge .k { font-size: 10px; }
 .readout-bar .gauge .v { font-size: 13.5px; }

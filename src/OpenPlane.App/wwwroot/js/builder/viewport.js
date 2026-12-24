@@ -10,6 +10,8 @@ import { icon } from '../icons.js';
 import {
   buildWing, loft, meshCenter, isSelfMirrored, fuselageTransform, shapeMesh, shapeTransform, quatMul, CENTRE_TOL, decalFrames, vec,
 } from './geometry.js';
+import { wingShapes } from './wingshape.js';
+import { skinOf, wearOf, skinMaterial, skinGeometry, sizeOf, skyEnvironment, isSkinTexture, PLAIN_BELOW_M } from './skin.js';
 import { materialById, materialAt, glassOf, paintOf, shapeMaterial, eyeOf } from './parts.js';
 
 export const u2w = p => new THREE.Vector3(-p[0], p[1], p[2]);
@@ -65,9 +67,11 @@ export class Viewport {
     this.scene = new THREE.Scene();
     this.rig = new CameraRig();
     this.quadRigs = QUAD_VIEWS.map(v => { const q = new CameraRig(); q.setView(v); return q; });
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x4a4d55, 1.5));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.8); sun.position.set(-8, 14, 10); this.scene.add(sun);
-    const fill = new THREE.DirectionalLight(0xffffff, 0.55); fill.position.set(10, -4, -12); this.scene.add(fill);
+    // Daylight: a sky the paint and glass reflect, a sun, and a weak fill from below and behind.
+    this.scene.environment = skyEnvironment(r);
+    this.anisotropy = Math.min(8, r.capabilities.getMaxAnisotropy());
+    const sun = new THREE.DirectionalLight(0xfff6ea, 1.9); sun.position.set(-8, 14, 10); this.scene.add(sun);
+    const fill = new THREE.DirectionalLight(0xdfe8ff, 0.45); fill.position.set(10, -4, -12); this.scene.add(fill);
 
     this.planeRoot = new THREE.Group();
     this.planeRoot.scale.set(-1, 1, 1);
@@ -280,8 +284,8 @@ export class Viewport {
     this.spec = spec;
     const paint = spec.paint?.base_color || [0.6, 0.62, 0.64, 1];
     // Every part's colour depends on the plane paint and the palette, so a change to either redraws them.
-    const looks = (spec.materials || []).map(m => [m?.id, m?.kind, m?.color, m?.metallic, m?.smoothness]);   // not the names
-    const paintKey = paint.join(',') + '|' + (spec.paint?.smoothness ?? 0.3) + '|' + (spec.paint?.metallic ?? 0) + '|' + JSON.stringify(looks) + '|' + this.shading.wire + this.shading.xray;
+    const looks = (spec.materials || []).map(m => [m?.id, m?.kind, m?.color, m?.metallic, m?.smoothness, m?.skin, m?.finish]);   // not the names
+    const paintKey = paint.join(',') + '|' + (spec.paint?.smoothness ?? 0.3) + '|' + (spec.paint?.metallic ?? 0) + '|' + (spec.paint?.skin || '') + wearOf(spec) + '|' + JSON.stringify(looks) + '|' + this.shading.wire + this.shading.xray;
     const wanted = new Map();
     const add = (kind, item) => wanted.set(`${kind}:${item.id}`, { kind, item, sig: paintKey + signature(item) });
     (spec.fuselages || []).forEach(f => add('fuselage', f));
@@ -338,12 +342,14 @@ export class Viewport {
    * A three.js material for a palette entry ({ kind, color [r,g,b,a] 0..1, metallic, smoothness }): paint is solid, glass is
    * see-through (its alpha, at least 0.2), a light colour glows. `shade` lightens (+) or darkens (-) it a little.
    */
-  surfaceMaterial(def, shade = 0) {
+  surfaceMaterial(def, shade = 0, skinned = true) {
     const c = def?.color || [0.6, 0.62, 0.64, 1];
     // Colours are stored as the game (and the colour picker) sees them: sRGB.
     const color = new THREE.Color().setRGB(clamp01(c[0]), clamp01(c[1]), clamp01(c[2]), THREE.SRGBColorSpace);
     if (shade) color.offsetHSL(0, 0, shade);
-    const m = new THREE.MeshStandardMaterial({ color, roughness: 1 - 0.7 * clamp01(def?.smoothness ?? 0.3), metalness: Math.min(0.8, clamp01(def?.metallic ?? 0)) });
+    const style = skinned ? skinOf(this.spec, def) : 'smooth';
+    const m = style === 'smooth' ? new THREE.MeshStandardMaterial({ color }) : skinMaterial(color, def, style, wearOf(this.spec), this.anisotropy, () => this.requestRender());
+    m.roughness = Math.max(0.06, 1 - clamp01(def?.smoothness ?? 0.3)); m.metalness = clamp01(def?.metallic ?? 0);
     if (def?.kind === 'glass') { m.transparent = true; m.opacity = Math.max(0.2, Math.min(1, c[3] ?? 0.25)); m.depthWrite = false; }
     if (def?.kind === 'light') { m.emissive.copy(color); m.emissiveIntensity = 1; }
     m.polygonOffset = true; m.polygonOffsetFactor = 1; m.polygonOffsetUnits = 1;
@@ -414,7 +420,7 @@ export class Viewport {
             geo.setIndex(new THREE.BufferAttribute(index, 1));
             geo.userData.slots = slots;
             geo.userData.hasSlots = !!tm;
-            geo.computeVertexNormals();
+            geo = skinGeometry(geo, { plain: src.role === 'interior' || sizeOf(src.vertices) < PLAIN_BELOW_M });
             geo.computeBoundingSphere();
             this.meshGeoCache.set(item.mesh_index, geo);
           }
@@ -432,10 +438,10 @@ export class Viewport {
         } else {
           const { positions, indices } = loft(item);
           if (!indices.length) return g;
-          const geo = new THREE.BufferGeometry();
+          let geo = new THREE.BufferGeometry();
           geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
           geo.setIndex(new THREE.BufferAttribute(indices, 1));
-          geo.computeVertexNormals();
+          geo = skinGeometry(geo, { plain: !!item.interior || sizeOf(positions) < PLAIN_BELOW_M });
           const pos = item.position || [0, 0, 0];
           twin(new THREE.Mesh(geo, look(materialById(spec, item.material_id) || paint)), pos, item.mirror);
         }
@@ -444,43 +450,42 @@ export class Viewport {
       case 'shape': {
         const m = shapeMesh(item);
         if (!m.indices.length) return g;
-        const geo = new THREE.BufferGeometry();
+        const t = shapeTransform(item);
+        const placed = []; for (let i = 0; i < m.positions.length; i += 3) placed.push(...t.toPlane([m.positions[i], m.positions[i + 1], m.positions[i + 2]]));
+        let geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.BufferAttribute(m.positions, 3));
         geo.setIndex(new THREE.BufferAttribute(m.indices, 1));
-        geo.computeVertexNormals();
+        geo = skinGeometry(geo, { toPlane: t.toPlane, plain: !!item.interior || sizeOf(placed) < PLAIN_BELOW_M });
         const mesh = new THREE.Mesh(geo, look(shapeMaterial(spec, item)));
         mesh.matrixAutoUpdate = false;
-        const t = shapeTransform(item);
         mesh.matrix.fromArray(t.matrix);
         let twinNeeded = !!item.mirror;
-        if (twinNeeded) {
-          const v = []; for (let i = 0; i < m.positions.length; i += 3) v.push(...t.toPlane([m.positions[i], m.positions[i + 1], m.positions[i + 2]]));
-          twinNeeded = !isSelfMirrored(v);
-        }
+        if (twinNeeded) twinNeeded = !isSelfMirrored(placed);
         twin(mesh, [twinNeeded ? 1 : 0, 0, 0], twinNeeded, 0.5);
         break;
       }
       case 'wing': {
         // Panels in the wing's material (or, kept from a converted plane, each panel's own); a surface in its own
-        // material or else its panel's. Moving surfaces are drawn a shade darker so their hinge lines show.
-        const panels = buildWing(item);
+        // material or else its panel's. The shapes are the game's (wingshape.js): a real wing section with hinge gaps.
+        const panels = buildWing(item), shapes = wingShapes(panels);
         const wingDef = materialById(spec, item.material_id);
         const fixed = item.kind === 'panels';
-        const slabs = new Map();   // "material json|shade" -> { def, shade, verts }
-        const into = (def, shade) => {
-          const k = `${JSON.stringify(def)}|${shade}`;
-          if (!slabs.has(k)) slabs.set(k, { def, shade, verts: [] });
-          return slabs.get(k).verts;
+        const parts = new Map();   // material json -> { def, meshes }
+        const into = (def, m) => {
+          const k = JSON.stringify(def);
+          if (!parts.has(k)) parts.set(k, { def, meshes: [] });
+          parts.get(k).meshes.push(m);
         };
-        for (const p of panels) {
+        panels.forEach((p, i) => {
           const pDef = wingDef || (fixed ? materialAt(spec, p.material) : null) || paint;
-          slab(into(pDef, 0.04), p.root_leading, p.root_trailing, p.tip_trailing, p.tip_leading, p.up, 0.085);
+          into(pDef, shapes[i].panel());
+          const whole = (p.inputs || []).length > 0;
           for (const s of p.surfaces || []) {
             const sDef = (fixed ? materialAt(spec, s.material) : materialById(spec, s.material_id)) || pDef;
-            slab(into(sDef, s.role === 'fixed' ? 0.04 : -0.07), s.root_leading, s.root_trailing, s.tip_trailing, s.tip_leading, p.up, 0.05);
+            into(sDef, shapes[i].surface(s, !whole && s.role !== 'fixed' && (s.inputs || []).length > 0));
           }
-        }
-        for (const { def, shade, verts } of slabs.values()) if (verts.length) g.add(slabMesh(verts, look(def, shade)));
+        });
+        for (const { def, meshes } of parts.values()) g.add(new THREE.Mesh(joined(meshes), look(def)));
         break;
       }
       case 'engine': {
@@ -1332,32 +1337,22 @@ function signature(item) {
   return JSON.stringify(item, (k, val) => (k === 'vertices' || k === 'faces' ? `#${id(val)}` : val));
 }
 
-/** A thin slab (box) between four corners, `t` thick as a fraction of the local chord, along `up`. */
-function slab(out, rl, rt, tt, tl, up, t) {
-  const rc = Math.hypot(rt[0] - rl[0], rt[1] - rl[1], rt[2] - rl[2]);
-  const tc = Math.hypot(tt[0] - tl[0], tt[1] - tl[1], tt[2] - tl[2]);
-  const hr = Math.min(0.35, rc * t) / 2, ht = Math.min(0.35, tc * t) / 2;
-  const o = (p, h) => [p[0] + up[0] * h, p[1] + up[1] * h, p[2] + up[2] * h];
-  const top = [o(rl, hr), o(rt, hr), o(tt, ht), o(tl, ht)];
-  const bot = [o(rl, -hr), o(rt, -hr), o(tt, -ht), o(tl, -ht)];
-  const quad = (a, b, c, d) => out.push(a, b, c, a, c, d);
-  quad(top[0], top[1], top[2], top[3]);
-  quad(bot[3], bot[2], bot[1], bot[0]);
-  quad(top[0], top[3], bot[3], bot[0]);
-  quad(top[1], bot[1], bot[2], top[2]);
-  quad(top[0], bot[0], bot[1], top[1]);
-  quad(top[3], top[2], bot[2], bot[3]);
-}
-
-function slabMesh(points, material) {
-  const arr = new Float32Array(points.length * 3);
-  points.forEach((p, i) => { arr[i * 3] = p[0]; arr[i * 3 + 1] = p[1]; arr[i * 3 + 2] = p[2]; });
+/** Finished wing pieces (wingshape.js) as one mesh. */
+function joined(meshes) {
+  const n = k => meshes.reduce((a, m) => a + m[k].length, 0);
+  const pos = new Float32Array(n('positions')), nor = new Float32Array(pos.length), uv = new Float32Array(n('uvs')), idx = new Uint32Array(n('indices'));
+  let v = 0, x = 0;
+  for (const m of meshes) {
+    pos.set(m.positions, v * 3); nor.set(m.normals, v * 3); uv.set(m.uvs, v * 2);
+    for (const i of m.indices) idx[x++] = i + v;
+    v += m.positions.length / 3;
+  }
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
-  geo.computeVertexNormals();
-  material.side = THREE.DoubleSide;
-  material.flatShading = true;
-  return new THREE.Mesh(geo, material);
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  return geo;
 }
 
 let checker = null;
@@ -1381,7 +1376,7 @@ function clearAndDispose(group, keepTextures = new Set()) {
     child.traverse(o => {
       o.geometry?.dispose?.();
       for (const m of [].concat(o.material || [])) {
-        if (m.map && !keepTextures.has(m.map)) m.map.dispose();
+        if (m.map && !keepTextures.has(m.map) && !isSkinTexture(m.map)) m.map.dispose();
         m.dispose();
       }
     });

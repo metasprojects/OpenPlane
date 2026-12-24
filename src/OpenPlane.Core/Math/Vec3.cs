@@ -25,6 +25,7 @@ namespace OpenPlane.Core.Math
         public static Vec3 operator /(Vec3 a, double s) => new Vec3(a.X / s, a.Y / s, a.Z / s);
 
         public double Length => System.Math.Sqrt(X * X + Y * Y + Z * Z);
+        public double LengthSquared => X * X + Y * Y + Z * Z;
         public Vec3 Normalized { get { var l = Length; return l > 1e-12 ? this / l : Zero; } }
 
         /// <summary>Reflection across the aircraft's centre plane (x = 0).</summary>

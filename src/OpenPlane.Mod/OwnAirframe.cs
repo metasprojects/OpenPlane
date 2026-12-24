@@ -65,6 +65,8 @@ namespace OpenPlane.Mod
             public double Mass;
             /// <summary>Fuel this piece carries when full (kg): the design's tanks, or its main wing (as the app's flight model has it).</summary>
             public double FuelKg;
+            /// <summary>The heaviest stores its weapon stations may carry (kg): its joint holds them too.</summary>
+            public double StoresKg;
             public OwnPart? Parent;
             public readonly Dictionary<string, double> Gains = new Dictionary<string, double>();
             public double Travel, Servo;
@@ -580,10 +582,15 @@ namespace OpenPlane.Mod
                     // The game puts a part's lift at its centre of mass plus this offset; the runtime helper pins the centre of mass
                     // to the part's pivot, its lift point.
                     ap.centerOfLift = Vector3.zero;
+                    // The same point for the game itself, which since 0.35 makes the bodies anew each time a plane goes from its
+                    // simple to its full physics (and balances the whole plane by these markers in simple physics).
+                    MarkCentre(ap, W(op.LiftPoint));
                     op.Part = ap;
                     op.Lift = lift;
                     built.Add(op);
                 }
+
+                HangStores(prefab, plan, built, donorParts, offset, notes);
 
                 // Joints strong enough, with margin: each carries its own piece and everything hanging on it. A piece's air load
                 // is the larger of its share of the lift at the g limit and what it makes at top speed (a moving surface fully
@@ -595,7 +602,7 @@ namespace OpenPlane.Mod
                 if (!(liftArea > 0)) liftArea = built.Sum(p => p.LiftArea);
                 double vmax = def.aircraftInfo != null && def.aircraftInfo.maxSpeed > 0 ? def.aircraftInfo.maxSpeed / 3.6 : 300;
                 double qmax = 0.5 * 1.225 * Math.Pow(Math.Max(120, Math.Min(340, vmax)), 2);
-                double Load(OwnPart p) => 3 * (Math.Max(p.Vertical ? 0 : n * weight * p.LiftArea / liftArea, qmax * p.LiftArea * (p.Moving ? 0.8 : 0.3)) + n * 9.81 * (p.Mass + p.FuelKg));
+                double Load(OwnPart p) => 3 * (Math.Max(p.Vertical ? 0 : n * weight * p.LiftArea / liftArea, qmax * p.LiftArea * (p.Moving ? 0.8 : 0.3)) + n * 9.81 * (p.Mass + p.FuelKg + p.StoresKg));
                 bool Under(OwnPart x, OwnPart top) { for (var q = x; q != null; q = q.Parent) if (q == top) return true; return false; }
                 foreach (var op in built)
                 {
@@ -629,6 +636,7 @@ namespace OpenPlane.Mod
             var touched = donorParts.ToList();
             var touchedCom = touched.Select(p => p.transform.InverseTransformPoint(PartCentreWorld(p))).ToArray();
             var touchedBox = touched.Select(LocalBox).ToArray();
+            for (int i = 0; i < touched.Count; i++) MarkCentre(touched[i], touched[i].transform.TransformPoint(touchedCom[i]));
             float donorSum = donorParts.Sum(p => Mathf.Max(0, p.mass));
             float own = (float)built.Sum(p => p.Mass);
             float bodySum = bodyParts.Sum(p => Mathf.Max(0, p.mass));
@@ -697,6 +705,13 @@ namespace OpenPlane.Mod
                     if (op.Split && op.Control != null && op.Control.maxSplit > 0 && SplitHalves(pivot, op.Hinge != null ? op.Hinge.right : pivot.right, op.Control)) splitDrawn++;
                     linked++;
                 }
+            // Without its halves the game leaves a split surface out of the plane: no yaw, no braking. Never pass over that quietly.
+            foreach (var op in built.Where(o => o.Control != null && o.Control.maxSplit > 0 && (o.Control.splitUpper == null || o.Control.splitLower == null)))
+            {
+                op.Control!.maxSplit = 0;
+                notes.Add($"split rudder {op.Name} has no halves: it doesn't work");
+                Plugin.Log.LogWarning($"{design.Name}: the split rudder {op.Name} could not be split, so it can't yaw the plane.");
+            }
 
             // The fuel goes into the design's own tanks: each fuel piece gets a tank (leaks and fires as the stock tanks do), the stock
             // tanks are emptied. The plane then balances where the design does, full or nearly empty.
@@ -730,7 +745,7 @@ namespace OpenPlane.Mod
             {
                 foreach (var b in built.Where(x => !x.Moving))
                 {
-                    var g = DesignVisuals.Slabs(b.Quads.Zip(b.QuadKeys, (q, key) => (q, key)), b.Up, $"{design.Name} {b.Name} (OpenPlane)");
+                    var g = DesignVisuals.WingPieces(b.Wing, b.Quads.Zip(b.QuadKeys, (q, key) => (q, key)), $"{design.Name} {b.Name} (OpenPlane)");
                     if (g.Mesh == null) continue;
                     var go = new GameObject("OpenPlane drawn " + b.Name);
                     go.transform.SetParent(_drawn.Visual, false);
@@ -756,27 +771,6 @@ namespace OpenPlane.Mod
                     decalsOn++;
                 }
                 if (decalsOn > 0) notes.Add($"own airframe: {decalsOn} decals ride on their wing pieces");
-            }
-
-            // Weapon pylons the weapons step hung on stock wing parts that are now dead (1 kg, hit boxes off) go onto the own wing
-            // piece nearest them, else the nearest live body part: on a dead part the store floated off the wing and one fell off
-            // (the OP-1 Wren in the 2026-12-05 run).
-            {
-                int rehung = 0;
-                var live = donorParts.Where(p => p != null && !dead.Contains(p)).ToList();
-                foreach (var hp in prefab.GetComponentsInChildren<Hardpoint>(true))
-                {
-                    if (hp?.transform == null || !(hp.part is AeroPart hpPart) || !dead.Contains(hpPart)) continue;
-                    var at = hp.transform.position;
-                    var best = built.Where(b => b.Part != null && !b.Moving).OrderBy(b => (W(b.Centroid) - at).sqrMagnitude).FirstOrDefault();
-                    UnitPart? target = best != null && (W(best.Centroid) - at).magnitude < 8f ? best.Part : null;
-                    if (target == null) target = live.OrderBy(p => (p.transform.position - at).sqrMagnitude).FirstOrDefault();
-                    if (target == null) continue;
-                    hp.part = target;
-                    hp.transform.SetParent(target.transform, true);
-                    rehung++;
-                }
-                if (rehung > 0) notes.Add($"own airframe: {rehung} weapon pylons moved off dead stock parts onto their wing pieces");
             }
 
             // The design's body gets hit boxes of its own: slices along its length, each on the nearest stock body part (hits near
@@ -863,6 +857,49 @@ namespace OpenPlane.Mod
                 Plugin.Log.LogInfo($"  {design.Name} part {b.Name}: {b.Area:0.00} m2, {b.Mass:0} kg, wing {b.Group}{(b.Main ? " main" : "")} AR {b.AspectRatio:0.0} slope {b.LiftSlope:0.00}/rad{(b.Downwash != null ? " in downwash" : "")}, lifts with {b.LiftArea:0.00} m2 at {Fmt(R(b.LiftPoint))}, pivot {Fmt(R(b.Origin))}, " +
                                    $"joint {b.Part!.joints[0].breakForce * 10 / 1000:0} kN / {b.Part.joints[0].breakTorque * 10 / 1000:0} kNm to {b.Part.joints[0].connectedPart.name}");
             Change($"It flies on its own wings, tail and control surfaces (OpenPlane 0.2 preview): {built.Count} parts, each with its own lift, weight, hit box and joint; the {_donorName} only lends its body and systems.");
+        }
+
+        /// <summary>
+        /// Weapon stations under the design's wings hang on the wing piece above them: they bend, sweep and break off with it.
+        /// Any other station the weapons step left on a stock part that is dead now goes to the nearest live body part (on a dead
+        /// part, 1 kg and without hit boxes, the store floated off the wing and one fell off the OP-1 Wren).
+        /// </summary>
+        private static void HangStores(GameObject prefab, OwnPlan plan, List<OwnPart> built, List<AeroPart> donorParts, Vector3 offset, List<string> notes)
+        {
+            var root = prefab.transform;
+            var live = donorParts.Where(p => p != null && !plan.Dead.Contains(p)).ToList();
+            int onWing = 0, toBody = 0;
+            // The stations are plain data in the weapon manager's sets, not components: they can't be searched for in the prefab.
+            foreach (var set in prefab.GetComponentInChildren<WeaponManager>(true)?.hardpointSets ?? new HardpointSet[0])
+            {
+                if (set?.hardpoints == null) continue;
+                var options = set.weaponOptions?.Where(m => m != null).ToList() ?? new List<WeaponMount>();
+                bool hook = options.Count > 0 && options.All(m => m.tailHook);
+                double kg = options.Select(m => (double)Mathf.Max(m.mass, m.emptyMass + (m.info != null ? m.info.massPerRound * m.ammo : 0f))).DefaultIfEmpty(0).Max();
+                foreach (var hp in set.hardpoints)
+                {
+                    if (hp?.transform == null) continue;
+                    var at = root.InverseTransformPoint(hp.transform.position) - offset;   // design space
+                    bool bay = hp.bayDoors != null && hp.bayDoors.Length > 0;
+                    var wing = bay || hook || options.Count == 0 ? null
+                        : built.Where(b => b.Part != null && !b.Moving && !b.Vertical && b.Quads.Any(q => OnQuad(q, b.Up, at, 1.2f)))
+                               .OrderBy(b => (b.Centroid - at).sqrMagnitude).FirstOrDefault();
+                    UnitPart? target = wing?.Part;
+                    if (target == null)
+                    {
+                        if (!(hp.part is AeroPart on && plan.Dead.Contains(on))) continue;
+                        target = live.OrderBy(p => (PartCentre(root, p) - offset - at).sqrMagnitude).FirstOrDefault();
+                        if (target == null) continue;
+                        toBody++;
+                    }
+                    else { wing!.StoresKg += Math.Min(kg, 5000); onWing++; }
+                    foreach (var r in PylonRenderers(hp))
+                        if (!r.transform.IsChildOf(hp.transform) && r.GetComponent<UnitPart>() == null) r.transform.SetParent(target.transform, true);
+                    hp.part = target;
+                    hp.transform.SetParent(target.transform, true);
+                }
+            }
+            if (onWing + toBody > 0) notes.Add($"own airframe: {onWing} weapon stations hang on their wing pieces, {toBody} moved off dead stock parts onto the body");
         }
 
         /// <summary>
@@ -1000,6 +1037,24 @@ namespace OpenPlane.Mod
                 Scale("pFactorFast", ratio["pitch"]); Scale("dFactorFast", ratio["pitch"]); Scale("iFactor", ratio["pitch"]);
                 Scale("rollTightness", ratio["roll"]); Scale("yawTightness", ratio["yaw"]);
             }
+            // Split rudders mean no fin holds the nose into the wind: the fly-by-wire does it, as on the game's own flying wing.
+            double splitPower = 0;
+            foreach (var b in built)
+                if (b.Control != null && b.Control.maxSplit > 0)
+                    splitPower += SplitRudder.Force(b.Control.splitDrag, b.Control.maxSplit, SplitRudder.HoldAirDensity, SplitRudder.HoldSpeed) * Math.Abs(R(b.LiftPoint).x - cg.x) / 2;
+            double yawInertia = Inertia(masses, cg, Vector3.up);
+            if (splitPower > 0 && yawInertia > 0)
+            {
+                double accel = splitPower / yawInertia;
+                float hold = (float)SplitRudder.NoseHold(accel);
+                var f = fbw == null ? null : HarmonyLib.Traverse.Create(fbw).Field("yawWeathervaning");
+                if (f != null && f.FieldExists())
+                {
+                    f.SetValue(Mathf.Max(f.GetValue<float>(), hold));
+                    notes.Add($"split rudders: {accel:0.00} rad/s2 of yaw at {SplitRudder.HoldSpeed:0} m/s; the fly-by-wire holds the nose into the wind ({f.GetValue<float>():0.000} per degree of sideslip)");
+                }
+                else notes.Add("split rudders: no fly-by-wire to hold the nose into the wind");
+            }
             var ap = prefab.GetComponentInChildren<AutopilotPlane>(true);
             var ffc = ap == null ? null : HarmonyLib.Traverse.Create(ap).Field("forwardFlightController").GetValue();
             if (ffc != null)
@@ -1105,27 +1160,46 @@ namespace OpenPlane.Mod
         /// </summary>
         private static bool SplitHalves(Transform pivot, Vector3 hingeWorld, ControlSurface cs)
         {
-            var mf = pivot.GetComponent<MeshFilter>();
-            var mr = pivot.GetComponent<MeshRenderer>();
-            if (mf == null || mf.sharedMesh == null || mr == null) return false;
+            // The surface's drawing hangs under its pivot (paint and glass apart), it isn't on the pivot itself. Looking for it there
+            // found nothing, so no halves were made, and the game leaves a split surface without halves out of the plane: until
+            // 0.2.3 the split rudders neither yawed nor braked. The halves are made even with nothing drawn, for the same reason.
+            var drawn = pivot.GetComponentsInChildren<MeshRenderer>(true)
+                             .Where(r => r != null && r.GetComponent<MeshFilter>() != null && r.GetComponent<MeshFilter>().sharedMesh != null).ToList();
             var axisLocal = Quaternion.Inverse(pivot.rotation) * hingeWorld;
             if (axisLocal.sqrMagnitude < 1e-6f) return false;
             var frame = Quaternion.FromToRotation(Vector3.right, axisLocal.normalized);
+            var copies = new List<(MeshRenderer from, MeshRenderer to)>();
             Transform Half(string name)
             {
                 var t = new GameObject(name).transform;
                 t.SetParent(pivot, false);
                 t.localRotation = frame;
-                var inner = new GameObject(name + " mesh").transform;
-                inner.SetParent(t, false);
-                inner.localRotation = Quaternion.Inverse(frame);
-                inner.gameObject.AddComponent<MeshFilter>().sharedMesh = mf.sharedMesh;
-                inner.gameObject.AddComponent<MeshRenderer>().sharedMaterials = mr.sharedMaterials;
+                foreach (var r in drawn)
+                {
+                    var inner = new GameObject(name + " mesh").transform;
+                    inner.SetParent(t, false);
+                    inner.SetPositionAndRotation(r.transform.position, r.transform.rotation);
+                    inner.gameObject.AddComponent<MeshFilter>().sharedMesh = r.GetComponent<MeshFilter>().sharedMesh;
+                    var half = inner.gameObject.AddComponent<MeshRenderer>();
+                    half.sharedMaterials = r.sharedMaterials;
+                    half.shadowCastingMode = r.shadowCastingMode;
+                    copies.Add((r, half));
+                }
                 return t;
             }
             cs.splitUpper = Half("split upper");
             cs.splitLower = Half("split lower");
-            mr.enabled = false;
+            // The halves take the whole surface's place wherever the game looks after it (livery, damage, the cockpit view).
+            var aircraft = pivot.GetComponentInParent<Aircraft>(true);
+            foreach (var (from, to) in copies)
+            {
+                if (aircraft != null)
+                    foreach (var p in aircraft.GetComponentsInChildren<UnitPart>(true))
+                        if (p.damageMaterial?.renderers != null && p.damageMaterial.renderers.Contains(from)) p.damageMaterial.renderers.Add(to);
+                if (aircraft?.exteriorRenderers != null && Array.IndexOf(aircraft.exteriorRenderers, from) >= 0)
+                    aircraft.exteriorRenderers = aircraft.exteriorRenderers.Append(to).ToArray();
+            }
+            foreach (var r in drawn) r.enabled = false;
             return true;
         }
 
@@ -1163,6 +1237,15 @@ namespace OpenPlane.Mod
             m.RecalculateNormals();
             try { Physics.BakeMesh(m.GetInstanceID(), true); } catch (Exception e) { Plugin.Log.LogWarning("Baking a hit box: " + e.Message); }
             return m;
+        }
+
+        private static void MarkCentre(UnitPart part, Vector3 world)
+        {
+            if (part.CenterOfMass != null || !Finite(world)) return;
+            var marker = new GameObject("op_centre").transform;
+            marker.SetParent(part.transform, false);
+            marker.position = world;
+            part.centerOfMass = marker;
         }
 
         /// <summary>Damage settings for a new part, copied from a stock part of the same kind (new objects: nothing is shared).</summary>
@@ -1306,6 +1389,12 @@ namespace OpenPlane.Mod
         {
             Downwash();
             bool newRb = false;
+            // In simple physics the parts have no bodies of their own; back in full physics they get new ones, pinned again below.
+            if (_unit is Aircraft plane && plane.simplePhysics)
+            {
+                Array.Clear(_comSet, 0, _comSet.Length);
+                Array.Clear(_bodySet, 0, _bodySet.Length);
+            }
             for (int i = 0; i < Parts.Length && i < _comSet.Length; i++)
             {
                 if (_comSet[i]) continue;

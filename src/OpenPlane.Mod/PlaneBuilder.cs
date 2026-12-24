@@ -46,6 +46,8 @@ namespace OpenPlane.Mod
             public Mesh? Body;
         }
         private static Drawn? _drawn;
+        /// <summary>The object that holds a design's cockpit, on the stock cockpit part.</summary>
+        internal const string CabinName = "OpenPlane Cockpit";
 
         /// <summary>The decals' pictures of the plane being built (by name).</summary>
         private static IReadOnlyDictionary<string, byte[]>? _decalImages;
@@ -150,6 +152,8 @@ namespace OpenPlane.Mod
             // After the weapons and gear steps: it needs to know which weapon stations stay open and where they went.
             Step("stock pieces", notes, () => { var pass = _stockPiecesPass; _stockPiecesPass = null; pass?.Invoke(); });
             Step("handling", notes, () => TuneParameters(def, donor, design, flight, notes));
+            // Last: every step above works with the lift points as full physics places them.
+            Step("lift markers", notes, () => AlignLiftMarkers(prefab, notes));
 
             Plugin.Log.LogInfo($"  {design.Name}: span {stats.SpanM:0.0} m, length {stats.LengthM:0.0} m, empty {flight.EmptyMassKg:0} kg, " +
                                $"stability {flight.Stability} ({flight.StaticMarginPercent:0}%), T/W {flight.ThrustToWeight:0.00}. " + string.Join("; ", notes));
@@ -268,6 +272,13 @@ namespace OpenPlane.Mod
             var visual = new GameObject("OpenPlane Visual");
             visual.transform.SetParent(prefab.transform, false);
             visual.transform.localPosition = offset;
+            // The cockpit (interior pieces, the hull's inside, instruments) rides on the stock cockpit part, as the pilot's eye does.
+            // In full physics that part flies on its own joints, so a panel on the plane's root moved against the eye: the dials
+            // shook and flickered in motion (0.2.0 to 0.2.2).
+            var cabin = new GameObject(CabinName).transform;
+            cabin.SetParent(prefab.transform, false);
+            cabin.localPosition = offset;
+            if (aircraft != null && aircraft.cockpit != null) cabin.SetParent(aircraft.cockpit.transform, true);
             MeshRenderer Renderer(string name, Mesh mesh, Material[] materials, bool shadows = true)
             {
                 var go = new GameObject(name);
@@ -337,11 +348,11 @@ namespace OpenPlane.Mod
             // 0.2.1: the cockpit (interior pieces, the hull's inside) neither casts nor receives shadows: self-shadowing between
             // layers millimetres apart made the panel and dials flicker in motion.
             foreach (var r in interiorRenderers)
-                if (r != null) { r.shadowCastingMode = ShadowCastingMode.Off; r.receiveShadows = false; }
+                if (r != null) { r.shadowCastingMode = ShadowCastingMode.Off; r.receiveShadows = false; r.transform.SetParent(cabin, false); }
             int instruments = 0, lamps = 0;
             if (mats.CanPaint)
             {
-                try { instruments = DesignVisuals.AddInstruments(visual.transform, design, mats); }
+                try { instruments = DesignVisuals.AddInstruments(cabin, design, mats); }
                 catch (Exception e) { notes.Add("instruments FAILED: " + e.Message); }
                 try { lamps = DesignVisuals.AddLights(visual.transform, design, mats); }
                 catch (Exception e) { notes.Add("lights FAILED: " + e.Message); }
@@ -450,7 +461,7 @@ namespace OpenPlane.Mod
                 {
                     if (!(r is MeshRenderer || r is SkinnedMeshRenderer)) continue;
                     if (ours.Contains(r) || IsSkin(r) || cockpitList.Contains(r) || keepRenderers.Contains(r)) continue;
-                    if (r.transform.IsChildOf(visual.transform)) continue;
+                    if (r.transform.IsChildOf(visual.transform) || r.transform.IsChildOf(cabin)) continue;
                     if (keep.Any(k => r.transform == k || r.transform.IsChildOf(k))) continue;
                     var mf = r.GetComponent<MeshFilter>();
                     var mesh = r is SkinnedMeshRenderer smr ? smr.sharedMesh : mf != null ? mf.sharedMesh : null;
@@ -553,12 +564,15 @@ namespace OpenPlane.Mod
         /// Where a part's own rigidbody has its centre of mass, in root space: the volume-weighted centre of the part's
         /// enabled, solid colliders (not triggers, not the disabled gear collider, not those of child parts), as Unity works
         /// it out. Centres come from the colliders' own data through TransformPoint (Collider.bounds is empty on inactive
-        /// objects), weighted by their volume at the colliders' scale; the part's pivot if it has none.
+        /// objects), weighted by their volume at the colliders' scale; the part's pivot if it has none. A part with a centre of
+        /// mass marker of its own balances there instead (AeroPart.CreateRB, game 0.35), except the plane's root, which the game
+        /// puts back to its colliders' centre (Aircraft.SetComplexPhysics).
         /// </summary>
         internal static Vector3 PartCentre(Transform root, UnitPart part) => root.InverseTransformPoint(PartCentreWorld(part));
 
         private static Vector3 PartCentreWorld(UnitPart part)
         {
+            if (part.CenterOfMass != null && part.GetComponent<Aircraft>() == null) return part.CenterOfMass.position;
             var sum = Vector3.zero; float weight = 0;
             foreach (var c in part.GetComponentsInChildren<Collider>(true))
             {
@@ -911,6 +925,34 @@ namespace OpenPlane.Mod
             public double Area, ControlArea;
             /// <summary>How hard the controls can pitch the plane compared with how hard it resists: the AoA reach of the elevator.</summary>
             public double Ratio => Stiffness > 1e-6 ? Control / Stiffness : double.PositiveInfinity;
+        }
+
+        /// <summary>
+        /// Makes both of the game's flight models put each part's lift at the same point. Up close (full physics) the lift acts
+        /// at the part's centre of mass plus centerOfLift. Far away, and for every AI plane when it spawns, game 0.35 uses one
+        /// body for the whole plane (simple physics) and puts the lift at liftNormal's own position plus centerOfLift. OpenPlane's
+        /// markers sat at the lift point already, so there the offset counted twice: wings lifted up to metres from where the
+        /// design has them. Each lifting part gets a marker placed so that marker plus offset is the full-physics point; it hangs
+        /// under the old one, so hinges and flaps still turn it.
+        /// </summary>
+        private static void AlignLiftMarkers(GameObject prefab, List<string> notes)
+        {
+            int n = 0; float most = 0;
+            foreach (var p in prefab.GetComponentsInChildren<AeroPart>(true))
+            {
+                if (!(p.wingArea > 0)) continue;
+                var frame = LiftFrame(p);
+                var point = PartCentreWorld(p) + frame.rotation * p.centerOfLift;
+                float off = (frame.TransformPoint(p.centerOfLift) - point).magnitude;
+                if (!Finite(point) || !(off > 0.01f)) continue;
+                var marker = new GameObject("op_liftPoint").transform;
+                marker.SetParent(frame, false);
+                marker.rotation = frame.rotation;
+                marker.position = point - marker.TransformVector(p.centerOfLift);
+                p.liftNormal = marker;
+                n++; most = Mathf.Max(most, off);
+            }
+            if (n > 0) notes.Add($"lift markers lined up on {n} parts (up to {most:0.00} m off in simple physics)");
         }
 
         private static Transform LiftFrame(AeroPart p) => p.liftNormal != null ? p.liftNormal : p.transform;
@@ -2047,6 +2089,41 @@ namespace OpenPlane.Mod
             }
             if (design.Handling.GLimit > 3) p.aircraftGLimit = Mathf.Clamp((float)design.Handling.GLimit, 4f, 12f);
             TuneFlyByWire(def.unitPrefab, design, notes);
+            MatchCruiseThrust(def, donor, flight, notes);
+        }
+
+        /// <summary>The AI's cruise throttle, high enough to give the plane the stock plane's thrust for its weight.</summary>
+        private static void MatchCruiseThrust(AircraftDefinition def, AircraftDefinition donor, FlightReport flight, List<string> notes)
+        {
+            var p = def.aircraftParameters;
+            var stock = Plant(donor.unitPrefab, out float litFrom);
+            var ours = Plant(def.unitPrefab, out _);
+            if (!stock.HasEngines || !ours.HasEngines) return;
+            float was = p.cruiseThrottle;
+            // The same loaded weight for the stock plane as for its AI speeds above.
+            float now = (float)GameEstimates.CruiseThrottle(was, stock, donor.mass * 1.3, ours, flight.GrossMassKg);
+            if (float.IsNaN(now)) return;
+            p.cruiseThrottle = Mathf.Clamp(now, was, 1f);
+            notes.Add($"AI cruise throttle {was:0.00} -> {p.cruiseThrottle:0.00} (afterburner from {litFrom:0.00}; thrust there {ours.ThrustAt(was) / 1000:0} -> {ours.ThrustAt(p.cruiseThrottle) / 1000:0} kN, stock {stock.ThrustAt(was) / 1000:0} kN)");
+        }
+
+        private static JetPlant Plant(GameObject prefab, out float litFrom)
+        {
+            var plant = new JetPlant();
+            litFrom = float.NaN;
+            foreach (var j in prefab.GetComponentsInChildren<Turbojet>(true))
+                plant.AddEngine(j.maxThrust, j.throttleRemap.x, j.throttleRemap.y, j.minRPM, j.maxRPM);
+            foreach (var nz in prefab.GetComponentsInChildren<JetNozzle>(true))
+                if (HarmonyLib.Traverse.Create(nz).Field("afterburners").GetValue() is Array arr)
+                    foreach (var b in arr)
+                    {
+                        if (b == null) continue;
+                        var t = HarmonyLib.Traverse.Create(b);
+                        float from = t.Field("throttleStart").GetValue<float>();
+                        if (float.IsNaN(litFrom) || from < litFrom) litFrom = from;
+                        plant.AddAfterburner(t.Field("thrust").GetValue<float>(), from, t.Field("throttleEnd").GetValue<float>());
+                    }
+            return plant;
         }
 
         /// <summary>

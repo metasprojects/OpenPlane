@@ -1,3 +1,4 @@
+using OpenPlane.Core.Skin;
 using System.Collections.Concurrent;
 using System.IO.Compression;
 using OpenPlane.App.Services;
@@ -380,6 +381,23 @@ public static class Endpoints
                 return ThreeView.RenderPng(g.Design, g.Meshes, 220);
             });
             return Results.File(png, "image/png");
+        });
+
+        // A skin tile for the 3D view, as raw pixels: the paint's shade (r, g, b) and shine, then the surface's direction (x, y, z, 255).
+        app.MapGet("/api/skin/{style}/{wear:int}", (string style, int wear, HttpContext http) =>
+        {
+            var t = SkinTexture.Make(style, wear) ?? throw new UserFacingException("That skin doesn't exist.", 404);
+            int n = t.Size * t.Size;
+            var px = new byte[n * 8];
+            for (int i = 0; i < n; i++)
+            {
+                int o = i * 4, k = i * 3;
+                px[o] = t.Shade[k]; px[o + 1] = t.Shade[k + 1]; px[o + 2] = t.Shade[k + 2]; px[o + 3] = t.Shine[i];
+                o += n * 4;
+                px[o] = t.Normal[k]; px[o + 1] = t.Normal[k + 1]; px[o + 2] = t.Normal[k + 2]; px[o + 3] = 255;
+            }
+            http.Response.Headers.CacheControl = "private, max-age=86400";
+            return Results.Bytes(px, "application/octet-stream");
         });
 
         app.MapPost("/api/analyze", async (HttpRequest req) =>

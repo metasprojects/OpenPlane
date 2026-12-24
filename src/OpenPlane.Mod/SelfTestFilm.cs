@@ -138,11 +138,21 @@ namespace OpenPlane.Mod
             var cam = rig.Cam;
             float start = Time.unscaledTime, next = start, last = start;
             int frames = 0;
-            float fov = cam.fieldOfView, near = cam.nearClipPlane;
+            float fov = cam.fieldOfView, near = cam.nearClipPlane, away = 0;
+            // The game keeps its world's centre by its own camera, not by this one: kilometres from it, places are rounded to a millimetre
+            // or so, which bent the letters on the cockpit screens and made them flicker. (The game keeps a player within about a kilometre of it.)
+            bool locked = FloatingOrigin.LockOrigin;
             while (Time.unscaledTime - start < seconds && !(a == null))
             {
                 yield return new WaitForEndOfFrame();
                 if (a == null) break;
+                if (kind == Kind.Cockpit && FloatingOrigin.Instance != null)
+                {
+                    FloatingOrigin.LockOrigin = false;
+                    FloatingOrigin.Instance.OriginShift(a.transform.position);
+                    FloatingOrigin.LockOrigin = true;
+                }
+                away = Mathf.Max(away, a.transform.position.magnitude);
                 float now = Time.unscaledTime;
                 heading = Vector3.Slerp(heading, Heading(a), 1f - Mathf.Exp(-Time.unscaledDeltaTime * 1.5f));
                 if (now < next) continue;
@@ -159,12 +169,13 @@ namespace OpenPlane.Mod
                 }
                 catch (Exception e) { Plugin.Log.LogWarning($"[SelfTest] filming {r.Label} failed: {e.Message}"); break; }
             }
+            if (kind == Kind.Cockpit) FloatingOrigin.LockOrigin = locked;
             cam.fieldOfView = fov; cam.nearClipPlane = near;
             _frames += frames;
             try
             {
                 File.WriteAllText(Path.Combine(dir, "clip.txt"),
-                    $"label={r.Label}\nshot={kind.ToString().ToLowerInvariant()}\nframes={frames}\nseconds={Math.Max(0.01, last - start + 1.0 / Fps):0.000}\n" +
+                    $"label={r.Label}\nshot={kind.ToString().ToLowerInvariant()}\nframes={frames}\nseconds={Math.Max(0.01, last - start + 1.0 / Fps):0.000}\nfrom centre={away:0} m\n" +
                     $"fps={(frames > 1 ? (frames - 1) / Math.Max(0.01, last - start) : Fps):0.00}\n");
             }
             catch { }

@@ -23,6 +23,21 @@ namespace OpenPlane.Core.Physics
         public static double SplitDrag(double areaM2, double maxHalfDeg)
             => areaM2 > 0 && maxHalfDeg > 0 ? 0.5 * areaM2 * DragCoefficient(maxHalfDeg) / maxHalfDeg : 0;
 
+        /// <summary>
+        /// The game's fly-by-wire setting (yawWeathervaning: yaw input per degree of sideslip) that keeps a plane steered by split
+        /// rudders pointing into the wind. Without a fin nothing does: in a bank gravity slides the plane sideways, the nose stays
+        /// behind and, pulling g, the wings' tilted lift pushes it further out until the plane swaps ends (OP-5 Swift, 18 to 35 s
+        /// after an air start). The game's own flying wing has 0.05. The gain is set so the nose swings back at the same pace
+        /// whatever the rudders' strength (<paramref name="yawAccelPerInput"/>: rad/s2 for full yaw at <see cref="HoldSpeed"/>).
+        /// </summary>
+        public static double NoseHold(double yawAccelPerInput)
+            => !(yawAccelPerInput > 0) ? 0 : System.Math.Max(0.02, System.Math.Min(0.1, HoldStiffness * System.Math.PI / 180 / yawAccelPerInput));
+
+        /// <summary>Speed (m/s) and air density the nose hold is worked out at.</summary>
+        public const double HoldSpeed = 215, HoldAirDensity = 1.05;
+        /// <summary>How hard the nose is brought back, rad/s2 per radian of sideslip (about 2.2 rad/s, well within the rudders' own speed).</summary>
+        private const double HoldStiffness = 4.7;
+
         /// <summary>Drag force (N) of a surface opened <paramref name="halfDeg"/>, as the game computes it.</summary>
         public static double Force(double splitDrag, double halfDeg, double airDensity, double speed) => splitDrag * halfDeg * airDensity * speed * speed;
     }

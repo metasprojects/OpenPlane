@@ -70,6 +70,7 @@ namespace OpenPlane.Core.Design
                 if (System.Array.IndexOf(InstrumentDef.Kinds, n.Kind) < 0) n.Kind = "gauge";
                 if (n.Reads != null && !InstrumentDef.ReadsFits(n.Kind, n.Reads)) n.Reads = null;
                 n.Size = System.Math.Min(System.Math.Max(n.Size, 0.01), 2);
+                if (n.Aspect is double tall) n.Aspect = n.Kind != "screen" || double.IsNaN(tall) || double.IsInfinity(tall) ? (double?)null : System.Math.Max(InstrumentDef.LeastAspect, System.Math.Min(InstrumentDef.MostAspect, tall));
                 if (n.Readouts != null) { var fit = Readouts.For(n); n.Readouts = fit.Count > 0 ? fit : null; }
                 n.Name ??= "Instrument";
             }

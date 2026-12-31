@@ -381,15 +381,42 @@ namespace OpenPlane.Core.Design
         /// <summary>A stock plane's cockpit brought into this one by the mod, from the player's own game; null for none.</summary>
         public StockCockpitDef? Stock { get; set; }
 
+        /// <summary>The size of a fitted canopy (<see cref="OpenPlane.Core.Builder.CanopyFit"/>); null for the usual one.</summary>
+        public CanopyDef? Canopy { get; set; }
+
         /// <summary>A copy with only what counts (settings at their defaults are left out).</summary>
         public CockpitDef Clone() => new CockpitDef
         {
             Position = (double[])(Position ?? new double[3]).Clone(), Eye = Eye != null ? (double[])Eye.Clone() : null, OwnView = OwnView, Open = Open == true ? true : (bool?)null,
             Hud = Hud == HudNone ? HudNone : null, Hmd = Hmd == false ? false : (bool?)null, Stock = Stock?.Any() == true ? Stock.Clone() : null,
+            Canopy = Canopy?.Clone(),
         };
 
         /// <summary>The eye position to use.</summary>
         public double[] EyeOrDefault() => Eye != null && Eye.Length == 3 ? Eye : new[] { Position[0], Position[1] + 0.7, Position[2] };
+    }
+
+    /// <summary>How big a fitted canopy is, measured from the pilot's eye, and how many bows stand in it.</summary>
+    public sealed class CanopyDef
+    {
+        public double AheadM { get; set; } = 1.12;
+        public double BehindM { get; set; } = 1.40;
+        public double WidthM { get; set; } = 0.76;
+        public double AboveM { get; set; } = 0.24;
+        /// <summary>0: one piece of glass; 1: a bow behind the seat; 2: one ahead of the panel's sides too.</summary>
+        public int Bows { get; set; } = 2;
+        /// <summary>How wide the frame's rails and bows are, metres; null: slim tubes.</summary>
+        public double? FrameM { get; set; }
+        /// <summary>How wide the bows of a broad frame are, metres; null: a good half of the rails, so the pilot sees past them.</summary>
+        public double? BowM { get; set; }
+        public CanopyDef Clone() => (CanopyDef)MemberwiseClone();
+        public CanopyDef Within() => new CanopyDef
+        {
+            AheadM = Clamp(AheadM, 0.6, 3), BehindM = Clamp(BehindM, 0.6, 5), WidthM = Clamp(WidthM, 0.4, 2), AboveM = Clamp(AboveM, 0.12, 0.8), Bows = Bows < 0 ? 0 : Bows > 2 ? 2 : Bows,
+            FrameM = FrameM is double f && !double.IsNaN(f) ? Clamp(f, 0.02, 0.12) : (double?)null,
+            BowM = BowM is double b && !double.IsNaN(b) ? Clamp(b, 0.015, 0.12) : (double?)null,
+        };
+        private static double Clamp(double v, double lo, double hi) => double.IsNaN(v) ? lo : v < lo ? lo : v > hi ? hi : v;
     }
 
     /// <summary>

@@ -16,6 +16,7 @@ namespace OpenPlane.Core.Tests
         [Theory]
         [InlineData(CockpitKits.AnalogJet)]
         [InlineData(CockpitKits.Glass)]
+        [InlineData(CockpitKits.StrikeFighter)]
         [InlineData(CockpitKits.Helicopter)]
         public void EachKitBuildsAWorkingCockpit(string kind)
         {
@@ -47,6 +48,7 @@ namespace OpenPlane.Core.Tests
         [Theory]
         [InlineData(CockpitKits.AnalogJet)]
         [InlineData(CockpitKits.Glass)]
+        [InlineData(CockpitKits.StrikeFighter)]
         [InlineData(CockpitKits.Helicopter)]
         public void KitPartsAreSolid(string kind)
         {
@@ -54,8 +56,10 @@ namespace OpenPlane.Core.Tests
             CockpitKits.Apply(spec, kind);
             var eye = spec.Cockpit!.EyeOrDefault();
             var parts = spec.Shapes.Where(s => s.Id.StartsWith(CockpitKits.IdPrefix)).ToList();
-            Assert.InRange(parts.Count, 8, 18);
+            Assert.InRange(parts.Count, 8, 20);
             int triangles = 0;
+            var front = parts.First(s => s.Id == "ck-panel");
+            double nose = PolyMesh.FromShape(front).Vertices.Min(v => front.Position[2] + v.Z - eye[2]) + 0.63;
             foreach (var s in parts)
             {
                 Assert.True(s.Interior);
@@ -71,10 +75,10 @@ namespace OpenPlane.Core.Tests
                 {
                     Assert.InRange(System.Math.Abs(s.Position[0] + v.X - eye[0]), 0, 0.50);
                     Assert.InRange(s.Position[1] + v.Y - eye[1], -1.05, 0.12);      // on the tub's floor, and not in the way of the view
-                    Assert.InRange(s.Position[2] + v.Z - eye[2], -0.75, 0.90);
+                    Assert.InRange(s.Position[2] + v.Z - eye[2], -0.75, s.Id == CockpitKits.IdPrefix + "cowl" ? nose : 0.90);      // the panel's surround runs on under the windscreen, at most 62 cm past the board
                 }
             }
-            Assert.InRange(triangles, 4000, 16000);
+            Assert.InRange(triangles, 4000, kind == CockpitKits.StrikeFighter ? 45000 : 16000);
             // Sticks and throttles stand up (an instrument's face looks along its rotation's up axis).
             foreach (var l in spec.Instruments.Where(i => i.Kind == "lever" && i.Reads != "gear"))
             {
@@ -85,6 +89,38 @@ namespace OpenPlane.Core.Tests
             var board = PolyMesh.FromShape(parts.First(s => s.Id == "ck-panel"));
             double face = parts.First(s => s.Id == "ck-panel").Position[2] + board.Vertices.Min(v => v.Z);
             Assert.All(spec.Instruments.Where(i => i.Id.StartsWith(CockpitKits.IdPrefix) && i.Kind != "lever"), i => Assert.True(i.Position[2] < face, $"{i.Name} is behind the panel's face"));
+        }
+
+        /// <summary>The front and back walls of the opened cockpit are whole: no slits beside the sill where the body curves away.</summary>
+        [Theory]
+        [InlineData("fighter")]
+        [InlineData("strike")]
+        public void TheTubsEndWallsAreWhole(string template)
+        {
+            var spec = Templates.Find(template)!.Create();
+            spec.Cockpit!.Open = true;
+            var g = DesignGenerator.Generate(spec);
+            var o = OpenPlane.Core.Skin.CockpitOpening.Plan(g.Design, g.Meshes)!;
+            foreach (double z in new[] { o.Z0, o.Z1 })
+            {
+                var edges = new Dictionary<(int, int, int, int), int>();
+                (int, int) At(int i) => ((int)System.Math.Round(o.Tub.Vertices[i * 3] * 5000), (int)System.Math.Round(o.Tub.Vertices[i * 3 + 1] * 5000));
+                for (int t = 0; t < o.Tub.Triangles.Length; t += 3)
+                {
+                    var c = new[] { o.Tub.Triangles[t], o.Tub.Triangles[t + 1], o.Tub.Triangles[t + 2] };
+                    if (c.Any(i => System.Math.Abs(o.Tub.Vertices[i * 3 + 2] - z) > 1e-4)) continue;
+                    if (c.Max(i => o.Tub.Vertices[i * 3]) - c.Min(i => o.Tub.Vertices[i * 3]) < 0.012) continue;      // the stringers' ends
+                    for (int k = 0; k < 3; k++)
+                    {
+                        var (a, b) = (At(c[k]), At(c[(k + 1) % 3]));
+                        if (a.CompareTo(b) > 0) (a, b) = (b, a);
+                        if (a != b) edges[(a.Item1, a.Item2, b.Item1, b.Item2)] = edges.GetValueOrDefault((a.Item1, a.Item2, b.Item1, b.Item2)) + 1;
+                    }
+                }
+                // Only the outline is open: 12 pieces along the sill, 12 along the floor and up to three down each side.
+                Assert.InRange(edges.Values.Count(n => n == 1), 26, 30);
+                Assert.All(edges.Values, n => Assert.InRange(n, 1, 2));
+            }
         }
 
         [Fact]

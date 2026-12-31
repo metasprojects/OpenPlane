@@ -99,6 +99,55 @@ namespace OpenPlane.Core.Tests
         }
 
         [Fact]
+        public void WeaponsOutsideAreCountedAndInsideTheyAreNot()
+        {
+            var g = Of("strike").plane; var d = g.Design;
+            d.Hardpoints.Clear(); d.Munitions.Clear();
+            var bare = Signature.Estimate(d, g.Meshes);
+            Assert.Equal(0, bare.StoresM2); Assert.Equal(bare.FrontRangeKm, bare.ArmedFrontRangeKm);
+            foreach (double x in new[] { -2.0, 2.0 })
+                d.Hardpoints.Add(new HardpointDef { Position = new[] { x, -0.3, 0 }, Allows = new System.Collections.Generic.List<string> { WeaponKinds.IrMissile, WeaponKinds.Bomb } });
+            var outside = Signature.Estimate(d, g.Meshes);
+            Assert.Equal(0.01, outside.StoresM2, 9);
+            Assert.Equal(bare.FrontRangeKm, outside.FrontRangeKm);
+            Assert.True(outside.ArmedFrontRangeKm > outside.FrontRangeKm);
+            foreach (var h in d.Hardpoints) h.Internal = true;
+            Assert.Equal(0, Signature.StoresOf(d));
+            // The research's example: a plane seen at 18 km with one missile outside is seen at 28 km.
+            Assert.Equal(28, Signature.DetectionKm(System.Math.Pow(0.18, 4) + 0.005), 0);
+        }
+
+        [Fact]
+        public void OpenBaysAndGearShowFromBelowAndTheSide()
+        {
+            var s = new SignatureEstimate { BaysOpenM2 = 0.06, GearDownM2 = 0.06 };
+            double Bay(double x, double y, double z) => Signature.OpenedM2(s, x, y, z, 1, false);
+            Assert.Equal(0, Signature.OpenedM2(s, 0, 0, 1, 0, false));
+            Assert.True(Bay(0, -1, 0) > Bay(0, 0, 1) && Bay(1, 0, 0) > Bay(0, 0, 1) && Bay(0, 0, 1) > 0, "a bay shows most from below and beside");
+            Assert.Equal(0, Bay(0, 1, 0));
+            Assert.Equal(Bay(0, -1, 0) / 2, Signature.OpenedM2(s, 0, -1, 0, 0.5, false), 9);
+            Assert.True(Signature.OpenedM2(s, 0, 0, 1, 0, true) > 0);
+        }
+
+        [Fact]
+        public void ThePlotShowsTheSpikesAndNamesTheParts()
+        {
+            var (g, s) = Of("strike");
+            var all = Signature.Around(g.Design, g.Meshes);
+            Assert.Equal(73, all.Length);
+            Assert.All(all, v => Assert.InRange(v, Signature.MinM2, Signature.MaxM2));
+            Assert.True(all.Max() >= s.ByDirection[1].Max() * 0.9, "the fine plot keeps the biggest flash");
+            foreach (double az in new[] { 0.0, 90, 180 })
+            {
+                var hot = Signature.Hot(g.Design, g.Meshes, az);
+                Assert.NotEmpty(hot);
+                Assert.All(hot, h => Assert.False(string.IsNullOrWhiteSpace(h.part)));
+                Assert.InRange(hot.Sum(h => h.share), 0.8, 1.0001);
+                for (int i = 1; i < hot.Count; i++) Assert.True(hot[i].share <= hot[i - 1].share);
+            }
+        }
+
+        [Fact]
         public void RangeFollowsTheGamesRadarRule()
         {
             // RadarParams.GetSignalStrength: maxRange / distance x size^0.25 reaches the bar (0.5) at 2 x range x size^0.25, and

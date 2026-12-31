@@ -2,6 +2,7 @@
 // "Put on the skin" sets it down the right way, and it can be reshaped, scaled and painted like any other shape. Metres.
 import { newId, newMaterialId, paletteOf } from './parts.js';
 import { vec } from './geometry.js';
+import { remake } from './recipes.js';
 
 const SINK = -0.01;                 // how far the foot goes into the skin, so no gap shows on a curved one
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -78,6 +79,46 @@ function stub(z) {
   return loft([at(0, 0.036), at(0.4, 0.036), at(0.75, 0.034), at(1, 0.033), at(1.005, 0.028), at(0.5, 0.027)]);
 }
 
+/** A jet nozzle's petal: a curved plate, 0.95 m long, that ends in a point (a ring of 15 fits a nozzle 1 m wide). */
+function petal() {
+  const at = (z, w, t, n = 6) => { const y = x => -x * x / 1.0, xs = Array.from({ length: n + 1 }, (_, k) => (2 * k / n - 1) * w); return [...xs.map(x => [x, y(x) + t, z]), ...xs.reverse().map(x => [x, y(x) + SINK, z])]; };
+  const seam = plate([[0.40, 0.008], [0.36, 0.028], [-0.22, 0.026], [-0.30, 0.004]], 0.016);
+  return [loft([at(0.48, 0.099, 0.002), at(0.45, 0.099, 0.012), at(0, 0.093, 0.012), at(-0.30, 0.083, 0.011), at(-0.47, 0.012, 0.004)]), seam];
+}
+
+/** A faceted window standing off the skin, as under a stealth jet's nose: a six-sided foot, a smaller flat face, slanted panes between. */
+const facets = (length, w, h) => { const six = (l, b, y, z) => [[0, l * 0.5], [b / 2, l * 0.2], [b / 2, -l * 0.25], [0, -l * 0.5], [-b / 2, -l * 0.25], [-b / 2, l * 0.2]].map(([x, q]) => [x, y, q + z]); return loft([six(length, w, SINK * 3, 0), six(length, w, 0.004, 0), six(length * 0.5, w * 0.5, h, -length * 0.04)]); };
+
+/** A gear door lying shut in the skin, saw-toothed at both ends, with the frame and hinge arms it shows inside when it hangs open. */
+function gearDoor(long = 1.3, wide = 0.42) {
+  const t = 0.09, l = long / 2, w = wide / 2, at = y => [[-w, l - t], [0, l], [w, l - t], [w, t - l], [0, -l], [-w, t - l]].map(([x, z]) => [x, y, z]);
+  const lid = loft([at(SINK), at(0.008)].map(r => r.map(p => p)));
+  return [lid, ...[-1, 1].map(s => box([s * (w - 0.03), -0.028, 0], [0.022, 0.05, long - 0.3])), ...row(4, (long - 0.32) / 3, z => box([0, -0.024, z], [wide - 0.09, 0.04, 0.018])),
+    ...[-1, 1].map(s => box([-w + 0.02, -0.033, s * long * 0.27], [0.05, 0.05, 0.05]))];
+}
+
+/** The fairing over a flap's hinge and jack: a slim pod under the wing. */
+const track = () => blister(1.7, 0.13, 0.17);
+// Sits half in the skin: on a thin fin it shows on both sides, as the real pods for lights and warning aerials do.
+const pod = () => tube([[0, 0, 0.42, 0.012], [0, 0, 0.38, 0.034], [0, 0, 0.26, 0.05], [0, 0, -0.25, 0.052], [0, 0, -0.52, 0.04], [0, 0, -0.56, 0.016]], 14);
+/** The board that keeps the body's slow air out of an intake: it stands off the skin on a wedge, its front edge raked. */
+const splitter = () => {
+  const slab = (low, high, side) => loft([low, high].map(y => side.map(([x, z]) => [x, y, z])));
+  return [slab(0.04, 0.054, [[-0.36, 0.62], [0.35, 0.02], [0.37, -0.42], [-0.38, -0.42]]), slab(SINK, 0.041, [[0, 0.2], [0.12, -0.1], [0.12, -0.4], [-0.12, -0.4], [-0.12, -0.1]])];
+};
+
+/** An arrestor hook lying along the belly: the pivot, the bar and the hook. */
+const hook = () => solid(box([0, 0.03, 0.95], [0.16, 0.09, 0.22]), tube([[0, 0.05, 0.95, 0.034], [0, 0.07, -0.75, 0.028]], 12), plate([[-0.70, 0.02], [-0.70, 0.10], [-0.86, 0.17], [-0.95, 0.17], [-0.95, 0.13], [-0.88, 0.11], [-0.84, 0.02]], 0.10));
+
+/** The mouth a gun fires through: a raised blast plate with a trough and its three gas slots. */
+function gunMouth() {
+  // The plate bends down towards its edges and has round corners: a nose is round, and a flat plate stood off it.
+  const bend = x => -0.045 * (x / 0.13) ** 2, corner = x => 0.14 * (Math.abs(x) / 0.13) ** 3;
+  const lip = loft([-0.13, -0.11, -0.08, -0.04, 0, 0.04, 0.08, 0.11, 0.13].map(x => [[0.42 - corner(x), SINK], [0.34 - corner(x), 0.010], [-0.52 + corner(x), 0.010], [-0.60 + corner(x), SINK]].map(([z, y]) => [x, y + bend(x), z])));
+  const slot = (z, xs) => loft(xs.map(x => [[z + 0.013, -0.004], [z + 0.013, 0.016], [z - 0.013, 0.016], [z - 0.013, -0.004]].map(([at, y]) => [x, y + bend(x), at])));
+  return [lip, tube([[0, 0.012, 0.36, 0.034], [0, 0.018, 0.10, 0.040], [0, 0.012, -0.30, 0.030]], 14), ...row(3, 0.07, z => slot(z - 0.36, [0.05, 0.075, 0.1])), ...row(3, 0.07, z => slot(z - 0.36, [-0.1, -0.075, -0.05]))];
+}
+
 /** The list. `look`: 'dark' for bare dark metal, 'glass' for see-through; otherwise the plane's paint. */
 export const DETAILS = [
   { id: 'blade', group: 'Aerials', label: 'Blade aerial', make: () => solid(blade([[SINK, 0.12, -0.12, 0.024], [0, 0.12, -0.12, 0.024], [0.17, 0.01, -0.12, 0.012]])) },
@@ -96,10 +137,24 @@ export const DETAILS = [
   { id: 'ball', group: 'Probes and sensors', label: 'Camera ball', look: 'dark', make: () => solid(turned([[0.12, SINK], [0.12, 0.03], [0.1, 0.05]], 20), turned([[0, 0.02], [0.06, 0.032], [0.11, 0.075], [0.125, 0.135], [0.11, 0.195], [0.06, 0.238], [0, 0.25]], 20), box([0, 0.15, 0.115], [0.1, 0.075, 0.03])) },
   { id: 'probe', group: 'Probes and sensors', label: 'Refuelling probe', make: () => solid(tube([[0, SINK, -0.1, 0.05], [0, 0.1, 0.02, 0.045], [0, 0.17, 0.2, 0.04], [0, 0.19, 0.5, 0.036], [0, 0.19, 1.15, 0.032], [0, 0.19, 1.2, 0.024]], 14), tube([[0, 0.19, 1.19, 0.02], [0, 0.19, 1.25, 0.022], [0, 0.19, 1.3, 0.012]], 14)) },
   { id: 'flares', group: 'Probes and sensors', label: 'Flare dispenser', look: 'dark', make: () => solid(box([0, 0, 0], [0.24, 0.012, 0.3]), row(5, 0.055, z => row(4, 0.052, x => box([x, 0.008, z], [0.042, 0.01, 0.045])))) },
+  { id: 'facets', group: 'Fighter jet', label: 'Faceted sensor window', look: 'sensor', make: () => solid(facets(0.95, 0.52, 0.17)) },
+  { id: 'eye', group: 'Fighter jet', label: 'Skin camera', look: 'sensor', make: () => solid(facets(0.24, 0.17, 0.022)) },
+  { id: 'petal', group: 'Fighter jet', label: 'Nozzle petal', look: 'burnt', make: () => solid(petal()) },
+  { id: 'gear-door', group: 'Fighter jet', label: 'Gear door, saw-toothed', hinge: [-0.21, 0, 0], make: () => solid(...gearDoor()) },
+  { id: 'track', group: 'Fighter jet', label: 'Flap jack fairing', make: () => solid(track()) },
+  { id: 'pod', group: 'Fighter jet', label: 'Tail pod', make: () => solid(pod()) },
+  { id: 'splitter', group: 'Fighter jet', label: 'Splitter plate for an intake', make: () => solid(...splitter()) },
+  { id: 'hook', group: 'Fighter jet', label: 'Arrestor hook', look: 'dark', make: hook },
+  { id: 'gun-mouth', group: 'Fighter jet', label: 'Gun mouth with gas slots', look: 'burnt', make: () => solid(...gunMouth()) },
+  { id: 'glow', group: 'Fighter jet', label: 'Formation light strip', look: 'glow', make: () => solid(box([0, 0, 0], [0.075, 0.012, 0.95])) },
+  { id: 'rail', group: 'Fighter jet', label: 'Missile rail', make: () => solid(plate([[1.35, 0.02], [1.2, SINK], [-1.2, SINK], [-1.3, 0.03], [-1.3, 0.09], [-1.2, 0.115], [1.05, 0.115], [1.3, 0.06]], 0.075), row(2, 0.05, x => box([x, 0.125, -0.05], [0.012, 0.03, 2.2]))) },
 ];
 
 const LOOKS = {
   dark: { name: 'Dark metal', kind: 'paint', color: [0.09, 0.092, 0.1, 1], metallic: 0.6, smoothness: 0.35 },
+  sensor: { name: 'Sensor glass', kind: 'paint', color: [0.075, 0.05, 0.028, 1], metallic: 0.85, smoothness: 0.92 },
+  burnt: { name: 'Burnt metal', kind: 'paint', color: [0.33, 0.29, 0.26, 1], metallic: 0.9, smoothness: 0.45 },
+  glow: { name: 'Formation light', kind: 'light', color: [0.70, 0.74, 0.55, 1], metallic: 0, smoothness: 0.5 },
   glass: { name: 'Clear glass', kind: 'glass', color: [0.55, 0.65, 0.72, 0.25], metallic: 0.2, smoothness: 0.95 },
 };
 const sameLook = (a, b) => a && a.kind === b.kind && (a.finish || null) === (b.finish || null) && (a.skin || null) === (b.skin || null) && Math.abs((a.metallic || 0) - (b.metallic || 0)) < 0.005
@@ -114,10 +169,58 @@ export function materialLike(spec, m) {
   return copy.id;
 }
 
+/** What is drawn along clicked points. lift: how far its middle is off the skin, in its own heights (so no gap shows on a curved one). */
+export const LINES = [
+  { id: 'pipe', label: 'Pipe', look: 'dark', lift: 0.35, pipe: { width_m: 0.04, height_m: 0.04, sides: 12, curved: true } },
+  { id: 'wire', label: 'Wire', look: 'dark', lift: 0.35, pipe: { width_m: 0.012, height_m: 0.012, sides: 8, curved: true } },
+  { id: 'strip', label: 'Flat strip', lift: 0.2, pipe: { width_m: 0.08, height_m: 0.01, sides: 4, curved: true } },
+];
+
+const EACH = 'One name for each, with commas between them. Letters, digits and - / . + can be drawn.';
+/** The cockpit kits' fittings one at a time (made by the server, CockpitPieces). ask: the piece carries the player's own words. */
+export const PIECES = [
+  { kind: 'words', label: 'Your own words…', name: 'Words', ask: 'Raised white lettering for the panel. Letters, digits and - / . + can be drawn.', box: 'Words', value: 'MASTER ARM' },
+  { kind: 'placard', label: 'Placard with your words…', name: 'Placard', ask: 'A small black plate with these words on it. Letters, digits and - / . + can be drawn.', box: 'Words', value: 'NO SMOKING' },
+  { kind: 'switches', label: 'Switch panel', name: 'Switch panel' },
+  { kind: 'keys', label: 'Breaker panel', name: 'Breaker panel' },
+  { kind: 'knobs', label: 'Row of knobs…', name: 'Knobs', ask: EACH, box: 'Names', value: 'BRT, VOL, COM' },
+  { kind: 'buttons', label: 'Row of buttons…', name: 'Buttons', ask: EACH, box: 'Names', value: 'FIRE, L, R' },
+  { kind: 'keypad', label: 'Keypad', name: 'Keypad' },
+  { kind: 'frame', label: 'Screen frame with keys', name: 'Screen frame' },
+  { kind: 'arming', label: 'Arming panel', name: 'Arming panel' },
+  { kind: 'handles', label: 'Hook handle and switches', name: 'Handle panel' },
+  { kind: 'stripes', label: 'Warning stripes', name: 'Warning stripes' },
+];
+
+/** Where the middle of a line runs over points of the skin ({ point, normal }), in plane space. */
+export const lineOver = (line, pts) => pts.map(p => vec.add(p.point, vec.mul(p.normal, line.lift * line.pipe.height_m)));
+
+/** A pipe, wire or strip as a shape for this plane, over points of the skin. */
+export function lineShape(spec, line, pts) {
+  const r4 = a => a.map(v => Math.round(v * 1e4) / 1e4), mid = lineOver(line, pts), at = r4(mid[0]);
+  return remake({
+    id: newId('shape'), name: line.label, position: at, rotation_deg: [0, 0, 0], scale: [1, 1, 1], mirror: false, material: 'skin',
+    ...(line.look ? { material_id: materialLike(spec, LOOKS[line.look]) } : {}), subdivision: 0, source: 'mesh',
+    recipe: { pipe: { ...line.pipe, points: mid.map(p => r4(vec.sub(p, at))), ups: pts.map(p => r4(p.normal)) } },
+  });
+}
+
+const mark = v => `${v.length} ${[v[0], v[v.length >> 1], v[v.length - 1]].map(p => p.map(x => Math.round(x * 1e3)).join()).join(' ')}`;
+let marks = null;
+/** True for a shape that is one of these, as it was made: its own zero height lies on the skin, however deep its foot goes. */
+export function isDetail(shape) {
+  const v = (shape?.recipe?.copies || shape?.recipe?.round) && shape.recipe.vertices || shape?.vertices;
+  if (!v?.length) return false;
+  marks ||= new Set(DETAILS.map(d => mark(d.make().vertices)));
+  return marks.has(mark(v));
+}
+
 /** One detail as a shape for this plane. */
 export function detailShape(spec, d, position) {
   return {
     id: newId('shape'), name: d.label.replace(/ \(.*\)$/, ''), position, rotation_deg: [0, 0, 0], scale: [1, 1, 1], mirror: false, material: 'skin',
     ...(d.look ? { material_id: materialLike(spec, LOOKS[d.look]) } : {}), subdivision: 0, ...d.make(), source: 'mesh',
+    // A door opens outwards about its edge, with the landing gear.
+    ...(d.hinge ? { motion: { driver: 'gear', pivot: d.hinge.map((v, i) => v + position[i]), axis: [0, 0, 1], amount: 90, seconds: 1.5 } } : {}),
   };
 }

@@ -6,7 +6,7 @@ namespace OpenPlane.Core.Builder
 {
     /// <summary>
     /// Ready-made cockpit interiors placed around the pilot's eye: an analog jet (round dials, a small radar screen, a centre
-    /// stick), a glass cockpit (three big screens with pages, a side stick) and a helicopter cockpit (a wide low panel,
+    /// stick), a glass cockpit (three big screens with pages, a side stick), a strike fighter (square screens round a keypad, a map between the knees, a side stick) and a helicopter cockpit (a wide low panel,
     /// cyclic and collective). Each replaces the kit put in before (its parts have ids starting "ck-"); the pilot's seat,
     /// canopy and anything else stay.
     /// </summary>
@@ -14,8 +14,9 @@ namespace OpenPlane.Core.Builder
     {
         public const string AnalogJet = "analog-jet";
         public const string Glass = "glass";
+        public const string StrikeFighter = "strike";
         public const string Helicopter = "helicopter";
-        public static readonly string[] All = { AnalogJet, Glass, Helicopter };
+        public static readonly string[] All = { AnalogJet, Glass, StrikeFighter, Helicopter };
         public const string IdPrefix = "ck-";
         /// <summary>The templates' starter dials (Templates.AddCockpitKit), replaced by any kit.</summary>
         private static readonly string[] StarterShapes = { "panel", "seat", "seat-back" };
@@ -26,7 +27,7 @@ namespace OpenPlane.Core.Builder
 
         public static string Label(string kind) => kind switch
         {
-            AnalogJet => "Analog jet", Glass => "Glass cockpit", Helicopter => "Helicopter", _ => kind,
+            AnalogJet => "Analog jet", Glass => "Glass cockpit", StrikeFighter => "Strike fighter", Helicopter => "Helicopter", _ => kind,
         };
 
         /// <summary>Puts a kit in the plane's cockpit. Returns false when the plane has no cockpit or the kit is unknown.</summary>
@@ -44,7 +45,10 @@ namespace OpenPlane.Core.Builder
             // The pipes and the canopy's lever run along the tub's walls, wherever the body's width puts them. The panel and the
             // consoles are as wide as the kit's, or as the body lets them be.
             var room = new CockpitRoom(s, eye);
-            double wall = System.Math.Min(Wall(s), room.Half(-0.50, -0.42, -0.44, 0.50) + CockpitRoom.Skin);
+            var opening = Opening(s);
+            // The lines on the walls keep under the sill, which follows the body's slope.
+            System.Func<double, double> Under(double y) => dz => System.Math.Min(y, opening == null ? y : opening.SideSill(eye[2] + dz) - eye[1] - 0.10);
+            double wall = System.Math.Min(opening?.TubHalf ?? 0.435, room.Half(-0.50, -0.42, -0.44, 0.50) + CockpitRoom.Skin);
             double Fit(double half, double low, double high, double face) => System.Math.Max(0.55, System.Math.Min(1, room.Half(low, high, face - 0.02, face + 0.05) / half));
             // A console between the seat and the wall: where its middle is, and how wide.
             (double x, double w) Beside(double x, double w, double y)
@@ -111,12 +115,13 @@ namespace OpenPlane.Core.Builder
                     Ins("hud", "Head-up display", "hud", null, At(0, glass, 0.53), 0.13 / k);
                     Gear(-0.29, -0.40, face);
                     f.EndPanel(k, -0.112, face);
+                    if (opening != null) f.Cowl(room, opening, wall, -0.112, -0.475, face, 0.36, 0.36, k, 0.036, 0.075, CockpitFittings.ShieldDrop);
                     f.Console(-side, -0.55, width, 0.46, -0.28, "tgskn");
                     f.Console(side, -0.55, width, 0.46, -0.28, "tnkg-");
                     f.Pedestal(-0.58, 0.60, 0.17, 0.20);
                     f.Pedals(-0.80, 0.68);
                     f.Seat(14, true);
-                    f.WallLines(wall - 0.02, -0.42, 0.50, -0.45, true);
+                    f.WallLines(wall - 0.02, Under(-0.42), 0.50, -0.45, true);
                     Ins("stick", "Stick", "lever", "stick", At(0, -0.86, 0.30), 0.36, rot: up);
                     Ins("throttle", "Throttle", "lever", "throttle", At(-side, -0.545, 0.09), 0.13, rot: up);
                     break;
@@ -151,13 +156,73 @@ namespace OpenPlane.Core.Builder
                     f.PanelSwitches(0.135, -0.437, face, 0.09, 0.055, 4, 2, true);
                     f.PanelSwitches(0.27, -0.437, face, 0.13, 0.055, 6, 2, false);
                     f.EndPanel(k, -0.112, face);
+                    if (opening != null) f.Cowl(room, opening, wall, -0.112, -0.475, face, 0.375, 0.375, k, 0.036, 0.075, CockpitFittings.ShieldDrop);
                     f.Console(-side, -0.55, width, 0.46, -0.28, "tgskn");
                     f.Console(side, -0.55, width, 0.46, -0.28, "nk-an");
                     f.Pedestal(-0.58, 0.60, 0.17, 0.20);
                     f.Pedals(-0.80, 0.68);
                     f.Seat(18, true);
-                    f.WallLines(wall - 0.02, -0.42, 0.50, -0.45, true);
+                    f.WallLines(wall - 0.02, Under(-0.42), 0.50, -0.45, true);
                     Ins("stick", "Side stick", "lever", "stick", At(side, -0.545, 0.10), 0.14, rot: up);
+                    Ins("throttle", "Throttle", "lever", "throttle", At(-side, -0.545, 0.09), 0.14, rot: up);
+                    break;
+                }
+                case StrikeFighter:
+                {
+                    // Two square screens under a hood that wraps round them, the keypad between, the map below it between the knees, the
+                    // engine page and jettison keys on its left, the standby dials on its right. A side stick leaves the map in view.
+                    const double face = 0.615, glassZ = 0.603, top = -0.112;
+                    double k = Fit(0.375, -0.44, -0.18, face);
+                    var (side, width) = Beside(0.325, 0.17, -0.55);
+                    f.BeginPanel();
+                    f.HoodedBoard(top, -0.368, -0.560, face, 0.375, 0.300);
+                    void Screen(string id, string name, double x, double y, double size, params string[] pages)
+                    {
+                        f.KeyedBezel(x, y, face, size);
+                        Ins(id, name, "screen", pages[0], At(x, y, glassZ), size, pages: pages.ToList());
+                        s.Instruments[s.Instruments.Count - 1].Aspect = 1;
+                    }
+                    Screen("ddi-l", "Left screen: weapons", -0.186, -0.274, 0.128, "weapons", "threat", "flight");
+                    Screen("ddi-r", "Right screen: targeting camera", 0.186, -0.274, 0.128, "camera", "flight", "engine");
+                    Screen("mpcd", "Centre screen: map and radar", 0, -0.452, 0.150, "tactical", "nav");
+                    f.Keypad(0, -0.253, face, 0.158, 0.150);
+                    Ins("ufc", "Readout over the keypad", "screen", "own", At(0, -0.200, 0.584), 0.132);
+                    s.Instruments[s.Instruments.Count - 1].Aspect = 0.2;
+                    s.Instruments[s.Instruments.Count - 1].Readouts = new List<ReadoutDef> { new ReadoutDef { Reads = "radar-altitude-ft", X = -0.38, Y = 0, Size = 0.44 }, new ReadoutDef { Reads = "clock", X = 0.62, Y = 0, Size = 0.5 } };
+                    f.Knobs(0, -0.349, face, 0.150, "BRT", "VOL", "COM", "SYM");
+                    // Left: engines and fuel, then the round buttons.
+                    f.Bezel(-0.198, -0.424, face, 0.112);
+                    Ins("ifei", "Engine and fuel screen", "screen", "engine", At(-0.198, -0.424, 0.608), 0.112, pages: new List<string> { "engine", "fuel" });
+                    f.Buttons(-0.198, -0.516, face, 0.168, "FIRE", "L", "CTR", "R", "TIPS");
+                    // Right: the standby dials and the small threat screen.
+                    void Dial(string id, string name, string kind2, string? reads, double x, double y, double size, double max = 1)
+                    { f.DialPlate(x, y, face, size); Ins(id, name, kind2, reads, At(x, y, 0.606), size, 0, max); }
+                    Dial("standby-att", "Standby horizon", "attitude", null, 0.140, -0.405, 0.056);
+                    Dial("standby-asi", "Standby airspeed", "gauge", "airspeed", 0.146, -0.482, 0.054, 1500);
+                    Dial("standby-alt", "Standby altimeter", "gauge", "altitude", 0.222, -0.482, 0.054, 15000);
+                    f.Bezel(0.228, -0.404, face, 0.068);
+                    Ins("rwr", "Threat screen", "screen", "threat", At(0.228, -0.404, 0.608), 0.068);
+                    f.Knobs(0.198, -0.541, face, 0.168, "RWR", "ALT", "CAGE", "LTS");
+                    f.ArmPanel(-0.325, -0.316, face); f.HandlePanel(0.325, -0.316, face);
+                    // Fire and caution lights along the hood's edge, over the screens.
+                    Ins("warn-missile", "Missile warning", "warning", "missile", At(-0.112, -0.140, 0.526), 0.017);
+                    Ins("warn-stall", "Stall warning", "warning", "stall", At(-0.136, -0.140, 0.526), 0.014);
+                    Ins("warn-master", "Master caution", "warning", "master", At(0.112, -0.140, 0.526), 0.017);
+                    Ins("warn-fuel", "Low fuel", "warning", "fuel-low", At(0.136, -0.140, 0.526), 0.014);
+                    double glass = GlassAt(-0.035, k);
+                    f.StrutHud(glass, 0.545, 0.16 / k, -0.110);
+                    Ins("hud", "Head-up display", "hud", null, At(0, glass, 0.545), 0.16 / k);
+                    Gear(-0.262, -0.345, face);
+                    f.EndPanel(k, top, face);
+                    if (opening != null) f.Cowl(room, opening, wall, top, -0.560, face, 0.375, 0.300, k, 0.032, 0.060, CockpitFittings.HoodDrop);
+                    f.Console(-side, -0.55, width, 0.46, -0.28, "gtksnkt", "EXT LT", "FLAPS", "FUEL", "", "COMM 1", "OXYGEN", "ENG START");
+                    f.Console(side, -0.55, width, 0.46, -0.28, "tkn-ank", "ELEC", "ECS", "NAV", "", "", "SENSOR", "INT LT");
+                    f.Pedestal(-0.655, 0.60, 0.17, 0.18);
+                    f.Pedals(-0.80, 0.68);
+                    f.Seat(24, true);
+                    f.WallLines(wall - 0.02, Under(-0.42), 0.50, -0.45, true);
+                    f.WallPanels(wall - 0.012, Under(-0.46), 0.44, -0.30);
+                    Ins("stick", "Side stick", "lever", "stick", At(side, -0.545, 0.09), 0.14, rot: up);
                     Ins("throttle", "Throttle", "lever", "throttle", At(-side, -0.545, 0.09), 0.14, rot: up);
                     break;
                 }
@@ -191,7 +256,7 @@ namespace OpenPlane.Core.Builder
                     f.Pedestal(-0.64, 0.66, 0.17, 0.18);
                     f.Pedals(-0.84, 0.70);
                     f.Seat(10, false);
-                    f.WallLines(wall - 0.02, -0.48, 0.50, -0.45, false);
+                    f.WallLines(wall - 0.02, Under(-0.48), 0.50, -0.45, false);
                     Ins("cyclic", "Cyclic", "lever", "stick", At(0, -0.88, 0.28), 0.42, rot: up);
                     Ins("collective", "Collective", "lever", "throttle", At(-0.29, -0.84, -0.10), 0.36, rot: new[] { 0.4617, 0, 0, 0.8870 });
                     // A pilot who sits to one side has another next to them, if the cabin reaches that far: the panel goes on across, with
@@ -235,12 +300,49 @@ namespace OpenPlane.Core.Builder
             return true;
         }
 
-        /// <summary>How far to the side of the pilot the cockpit's wall is: the tub cut into this body (CockpitOpening), or a usual one's.</summary>
-        private static double Wall(PlaneSpec s)
+        /// <summary>How far the body's edge lies below the eye in the fighters this was measured on: about the pilot's shoulder.</summary>
+        public const double SillBelowEye = 0.33, SillTooLow = 0.42;
+
+        /// <summary>
+        /// Seats the pilot as in a real fighter, the body's edge at the shoulder: the eye and the seat move up or down, the cockpit
+        /// kit is put in again and the canopy fitted again. Null when it can't, else how far the pilot went up (m).
+        /// </summary>
+        public static double? Seat(PlaneSpec s)
+        {
+            if (s.Cockpit == null) return null;
+            s.Cockpit.Open = true;
+            var eye = s.Cockpit.EyeOrDefault(); double from = eye[1];
+            // (The skin's edge moves as the opening does, so look again from the new place.)
+            for (int i = 0; i < 3; i++)
+            {
+                if (!(Opening(s) is { } o)) return null;
+                double by = o.SideSill(eye[2]) + SillBelowEye - eye[1];
+                if (System.Math.Abs(by) < 0.005) break;
+                eye = new[] { eye[0], System.Math.Round(eye[1] + by, 3), eye[2] };
+                if (s.Cockpit.Position != null) s.Cockpit.Position = new[] { s.Cockpit.Position[0], System.Math.Round(s.Cockpit.Position[1] + by, 3), s.Cockpit.Position[2] };
+                s.Cockpit.Eye = eye;
+            }
+            double up = eye[1] - from;
+            bool Has(string id) => s.Instruments.Any(x => x?.Id == IdPrefix + id);
+            string? kind = Has("ddi-l") ? StrikeFighter : Has("mfd-c") ? Glass : Has("radar") && Has("rpm") ? AnalogJet : null;
+            if (kind == null)
+            {
+                // Any other cockpit goes along as it is: what lies inside, near the pilot.
+                bool Near(double[]? p) => p != null && System.Math.Abs(p[0] - eye[0]) < 1.2 && System.Math.Abs(p[2] - eye[2]) < 1.6;
+                foreach (var x in s.Shapes.Where(x => x != null && x.Interior && Near(x.Position))) x.Position = new[] { x.Position[0], x.Position[1] + up, x.Position[2] };
+                foreach (var x in s.Instruments.Where(x => Near(x?.Position))) x.Position = new[] { x.Position[0], x.Position[1] + up, x.Position[2] };
+            }
+            if (s.Shapes.Any(x => x?.Id == CanopyFit.GlassId)) CanopyFit.Apply(s);
+            if (kind != null) Apply(s, kind);
+            return up;
+        }
+
+        /// <summary>The cockpit cut into this body: its walls and sills; null when there is no body to open.</summary>
+        private static Skin.CockpitOpening? Opening(PlaneSpec s)
         {
             var bare = new PlaneSpec { Name = s.Name, Fuselages = s.Fuselages, Materials = s.Materials, Cockpit = s.Cockpit, Shapes = s.Shapes.Where(x => x != null && !x.Interior).ToList() };
             var g = DesignGenerator.Generate(bare);
-            return Skin.CockpitOpening.Plan(g.Design, g.Meshes)?.TubHalf ?? 0.435;
+            return Skin.CockpitOpening.Plan(g.Design, g.Meshes);
         }
 
         /// <summary>The cockpit checks: what the interior can do in the game, and what it's missing.</summary>

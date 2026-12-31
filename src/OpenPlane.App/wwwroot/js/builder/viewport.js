@@ -535,7 +535,15 @@ export class Viewport {
             mesh.add(lining);
           }
           if (item.tilts) { const zs = (item.rings || []).map(r => +r.z || 0); mesh.userData.tilts = [pos[0], (+pos[2] || 0) + (Math.min(...zs) + Math.max(...zs)) / 2]; }
-          ownPaint(twin(mesh, pos, item.mirror), item);
+          // Near the centre line its shape decides, as in the game: one drawn to one side, or turned, has a twin.
+          let sided = Math.abs(+pos[0] || 0) > CENTRE_TOL;
+          if (item.mirror && !sided) {
+            const v = new THREE.Vector3(), at = new Float32Array(positions.length), o = +pos[0] || 0;
+            mesh.updateMatrix();
+            for (let i = 0; i + 2 < positions.length; i += 3) { v.fromArray(positions, i).applyMatrix4(mesh.matrix); at[i] = v.x - o; at[i + 1] = v.y; at[i + 2] = v.z; }
+            sided = !isSelfMirrored(at);
+          }
+          ownPaint(twin(mesh, [sided ? 1 : 0, 0, 0], item.mirror), item);
         }
         break;
       }
@@ -702,14 +710,10 @@ export class Viewport {
         const pos = item.position || [0, 0, 0];
         const strut = Math.max(0.05, +item.strut_length || 0.5), r = Math.max(0.05, +item.wheel_radius || 0.3);
         const gg = new THREE.Group();
-        const s = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, strut, 12), std({ color: PART_COLORS.gear, roughness: 0.4, metalness: 0.6 }));
-        s.position.y = -strut / 2;
-        const wheel = new THREE.Mesh(new THREE.CylinderGeometry(r, r, r * 0.7, 28), std({ color: PART_COLORS.wheel, roughness: 0.9 }));
-        wheel.rotation.z = Math.PI / 2;
-        wheel.position.y = -strut;
+        const leg = this.wheelLeg(item, strut, r);
         const held = new THREE.Group(); held.name = 'leg-strut';
         this.fitStrut(held, item);
-        gg.add(s, wheel, held);
+        gg.add(leg, held);
         gg.position.set(pos[0], pos[1], pos[2]);
         twin(gg, pos, item.mirror);
         break;
@@ -933,6 +937,7 @@ export class Viewport {
 
   /**
    * Cuts the windows and holes out of the bodies as they are drawn (the file has them cut by SkinOpenings.cs) and draws the panes,
+   * (A gear or bay door stays whole: it lies over the well.)
    * walls and frames as parts of the opening. Only when an opening, a body or what is hidden changed; true when it did something.
    */
   cutWindows() {
@@ -949,7 +954,7 @@ export class Viewport {
       if (it.kind !== 'fuselage' && it.kind !== 'shape') continue;
       it.object.traverse(m => this.uncut(m));
       const item = (it.kind === 'shape' ? this.spec.shapes : this.spec.fuselages)?.find(x => x.id === it.object.userData.id);
-      if (!jobs.length || this.hidden.has(key) || !item || item.interior || (item.kind === 'mesh' && this.sourceMeshes[item.mesh_index]?.role)) continue;
+      if (!jobs.length || this.hidden.has(key) || !item || item.interior || /^(gear|bay)$/.test(item.motion?.driver) || (item.kind === 'mesh' && this.sourceMeshes[item.mesh_index]?.role)) continue;
       it.object.traverse(m => {
         if (!m.isMesh) return;
         const at = this.placeOf(m, it.object, true), p = m.geometry.attributes.position;
@@ -1013,15 +1018,44 @@ export class Viewport {
     for (const { m, mesh, root, back } of this.windowParts || []) { m.matrix.multiplyMatrices(this.placeOf(mesh, root, false), back); m.matrixWorldNeedsUpdate = true; }
   }
 
+  /** Does something with the skins as they are without their windows, so a part can go over the place one was cut out of. */
+  wholeSkins(objs, run) {
+    const cut = [];
+    for (const o of objs) o.traverse(m => { if (m.wholeSkin) { cut.push([m, m.geometry]); m.geometry = m.wholeSkin; } });
+    try { return run(); } finally { for (const [m, g] of cut) m.geometry = g; }
+  }
+
+  /**
+   * The skin closest to a point, looked for against `normal` (null: every way round) and no further than `reach`: { point, normal, key }, all in
+   * plane space, or null. `keys`: the parts to look at.
+   */
+  skinNear(point, normal, keys, reach = 0.6) {
+    const objs = keys.map(k => this.items.get(k)?.object).filter(Boolean), ray = new THREE.Raycaster();
+    const ways = normal ? [normal] : [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], ...[1, -1].flatMap(x => [1, -1].flatMap(y => [[x, y, 0], [x, y, 1], [x, y, -1]]))].map(vec.norm);
+    const back = normal ? reach : 0.05;
+    let best = null;
+    this.wholeSkins(objs, () => {
+      for (const n of ways) {
+        ray.set(u2w(vec.add(point, vec.mul(n, back))), u2w(vec.mul(n, -1))); ray.far = back + reach;
+        for (const h of ray.intersectObjects(objs, true)) {
+          if (!h.face || !h.object.isMesh || (best && Math.abs(h.distance - back) >= best.d)) continue;
+          const turn = new THREE.Matrix3().getNormalMatrix(h.object.matrixWorld), flat = h.face.normal.clone().applyMatrix3(turn);
+          if (flat.dot(ray.ray.direction) >= 0) continue;
+          const m = (h.normal ? h.normal.clone().applyMatrix3(turn) : flat).normalize();
+          let o = h.object;
+          while (o && !o.userData?.key) o = o.parent;
+          best = { d: Math.abs(h.distance - back), point: w2u(h.point), normal: w2u(m), key: o?.userData.key };
+        }
+      }
+    });
+    return best;
+  }
+
   /** The skin under the cursor (decals and reference pictures skipped): its point, the way it faces (plane space, towards the camera) and whose it is. */
   pickSurface(clientX, clientY, skip = k => k.startsWith('decal:')) {
     const ray = this.raycaster(clientX, clientY);
     const objs = [...this.items.entries()].filter(([k]) => !skip(k) && !k.startsWith('opening:') && !this.hidden.has(k)).map(([, it]) => it.object);
-    // The skin as it is without its windows, so one can be moved over the place it was cut out of.
-    const cut = [];
-    for (const o of objs) o.traverse(m => { if (m.wholeSkin) { cut.push([m, m.geometry]); m.geometry = m.wholeSkin; } });
-    const hits = ray.intersectObjects(objs, true);
-    for (const [m, g] of cut) m.geometry = g;
+    const hits = this.wholeSkins(objs, () => ray.intersectObjects(objs, true));
     for (const h of hits) {
       if (!h.face || !h.object.isMesh) continue;
       const n = h.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(h.object.matrixWorld)).normalize();
@@ -1299,6 +1333,31 @@ export class Viewport {
     tower.scale.set(Math.max(r * 1.6, seat.fairing * 0.45), 1, seat.fairing);
     tower.position.y = h * 0.4;
     into.add(tower);
+  }
+
+  /** A landing gear leg as it looks on a jet: cylinder, bright piston, scissor link, brace, axle and one or two wheels with rims. (The game puts the stock plane's own leg there.) */
+  wheelLeg(item, strut, r) {
+    const g = new THREE.Group(), white = this.shade(new THREE.MeshStandardMaterial({ color: 0xd9dcdd, roughness: 0.45, metalness: 0.15 })), bright = this.shade(new THREE.MeshStandardMaterial({ color: 0xc9ced2, roughness: 0.18, metalness: 0.9 }));
+    const rubber = this.shade(new THREE.MeshStandardMaterial({ color: PART_COLORS.wheel, roughness: 0.92 })), dark = this.shade(new THREE.MeshStandardMaterial({ color: 0x3a3e42, roughness: 0.5, metalness: 0.6 }));
+    const nose = item.kind === 'nose', two = nose && r > 0.15, thick = Math.min(0.075, Math.max(0.03, r * 0.17)), w = r * (two ? 0.42 : 0.62), side = two ? w * 0.85 : 0;
+    const rod = (from, to, rad, mat, n = 16) => {
+      const a = new THREE.Vector3(...from), way = new THREE.Vector3(...to).sub(a), m = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad, Math.max(1e-3, way.length()), n), mat);
+      m.position.copy(a).addScaledVector(way, 0.5); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), way.normalize()); g.add(m); return m;
+    };
+    const mid = -Math.max(strut * 0.35, strut - Math.max(0.25, r * 1.5)), back = -thick * 2.6;
+    rod([0, 0, 0], [0, mid, 0], thick, white); rod([0, mid + thick * 0.5, 0], [0, mid - thick * 0.3, 0], thick * 1.22, dark);
+    rod([0, mid, 0], [0, -strut, 0], thick * 0.68, bright);
+    // The scissor link behind it, and a brace up to the body ahead.
+    const knee = (mid - strut) / 2;
+    for (const x of [-thick * 0.55, thick * 0.55]) { rod([x, mid, -thick * 0.8], [x, knee, back], thick * 0.2, white, 8); rod([x, knee, back], [x, -strut + thick, -thick * 0.5], thick * 0.2, white, 8); }
+    if (strut > 0.4) rod([0, mid * 0.72, 0], [0, 0, strut * 0.42], thick * 0.42, white, 12);
+    rod([-(side + w * 0.55), -strut, 0], [side + w * 0.55, -strut, 0], thick * 0.5, dark);
+    for (const x of two ? [-side, side] : [0]) {
+      const h = w / 2, tyre = [[0.60, -0.72], [0.80, -0.96], [0.93, -0.82], [0.99, -0.45], [1, 0], [0.99, 0.45], [0.93, 0.82], [0.80, 0.96], [0.60, 0.72]].map(([a, b]) => new THREE.Vector2(a * r, b * h));
+      const rim = [[0.02, -0.62], [0.20, -0.62], [0.24, -0.30], [0.50, -0.34], [0.56, -0.74], [0.62, -0.74], [0.62, 0.74], [0.56, 0.74], [0.50, 0.34], [0.24, 0.30], [0.20, 0.62], [0.02, 0.62]].map(([a, b]) => new THREE.Vector2(a * r, b * h));
+      for (const [line, mat] of [[tyre, rubber], [rim, white]]) { const m = new THREE.Mesh(new THREE.LatheGeometry(line, 36), mat); m.rotation.z = Math.PI / 2; m.position.set(x, -strut, 0); g.add(m); }
+    }
+    return g;
   }
 
   fitSkidLegs(into, item) {

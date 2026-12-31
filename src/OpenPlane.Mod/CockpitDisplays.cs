@@ -81,20 +81,20 @@ namespace OpenPlane.Mod
         }
 
         /// <summary>The page a screen shows (see the top of this file); nothing for a plain screen.</summary>
-        internal static void AddScreenPage(Transform root, string reads, float size, MaterialFactory mats)
+        internal static void AddScreenPage(Transform root, string reads, float w, float h, MaterialFactory mats)
         {
-            float w = size, h = size * 0.75f;
+            float u = Mathf.Min(h, w * 0.75f);   // letters and round things keep to the smaller side
             var green = new Color(0.45f, 1f, 0.55f);
             var glow = mats.Glow(green, 2.2f);
             var dim = mats.Glow(new Color(0.15f, 0.45f, 0.2f), 1.2f);
             var driver = root.gameObject.AddComponent<ScreenDriver>();
             driver.Page = reads;
-            float th = h * 0.11f;   // text height
+            float th = u * 0.11f;   // text height
             switch (reads)
             {
                 case "flight":
                 {
-                    float r = h * 0.32f;
+                    float r = u * 0.32f;
                     var sky = mats.Glow(new Color(0.12f, 0.32f, 0.68f), 0.7f);
                     var ground = mats.Glow(new Color(0.4f, 0.24f, 0.1f), 0.7f);
                     var ball = Part(root, "horizon", new Mesh { name = "openplane-horizon" }, sky, new Vector3(0, -h * 0.02f, Under), Quaternion.identity);
@@ -154,7 +154,7 @@ namespace OpenPlane.Mod
                     break;
                 case "nav":
                 {
-                    float r = h * 0.3f;
+                    float r = u * 0.3f;
                     Part(root, "rose", Disc(r, 32, Under), dim, new Vector3(0, h * 0.05f, 0), Quaternion.identity);
                     var needle = Part(root, "needle", Box(new Vector3(r * 0.1f, r * 0.9f, 0.0005f), new Vector3(0, r * 0.45f, 0)), mats.Glow(new Color(1f, 0.35f, 0.25f), 2f),
                                       new Vector3(0, h * 0.05f, Over), Quaternion.identity);

@@ -194,6 +194,21 @@ namespace OpenPlane.Mod
             return (float)(Signature.At(s.ByDirection, to.x, to.y, to.z) / s.MeanM2);
         }
 
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Aircraft, BayDoor[]> Doors = new System.Runtime.CompilerServices.ConditionalWeakTable<Aircraft, BayDoor[]>();
+
+        /// <summary>What the plane's open bays and lowered gear add to its size seen from a place (0 for planes that aren't ours).</summary>
+        internal static float Opened(Aircraft a, Vector3 from)
+        {
+            if (!(a.definition is AircraftDefinition def) || !Signatures.TryGetValue(def, out var s)) return 0f;
+            float open = 0f;
+            if (s.BaysOpenM2 > 0)
+                foreach (var d in Doors.GetValue(a, x => LivePlane.All<BayDoor>(x))) if (d != null) open = Mathf.Max(open, PartMover.DoorOpen(d));
+            bool gear = s.GearDownM2 > 0 && a.gearState != LandingGear.GearState.LockedRetracted;
+            if (open <= 0f && !gear) return 0f;
+            var to = a.transform.InverseTransformDirection(from - a.transform.position);
+            return (float)Signature.OpenedM2(s, to.x, to.y, to.z, open, gear);
+        }
+
         /// <summary>
         /// Developer check for the self-test: what the game's own radar sum makes of this plane from its nose, side, tail, above and
         /// below at 20 km, and the radar it carries.
@@ -242,10 +257,10 @@ namespace OpenPlane.Mod
             if (ReferenceEquals(_turned, a)) return null;
             try
             {
-                float shape = a.definition != null ? a.definition.radarSize : 0f, share = shape > 0f ? PlaneSystems.Share(a, from) : 1f;
-                if (share == 1f) return null;
+                float shape = a.definition != null ? a.definition.radarSize : 0f, share = shape > 0f ? PlaneSystems.Share(a, from) : 1f, opened = PlaneSystems.Opened(a, from);
+                if (share == 1f && opened == 0f) return null;
                 float mean = a.RCS;
-                a.RCS = Mathf.Max(0.0001f, mean + shape * (share - 1f));
+                a.RCS = Mathf.Max(0.0001f, mean + shape * (share - 1f) + opened);
                 _turned = a;
                 return mean;
             }

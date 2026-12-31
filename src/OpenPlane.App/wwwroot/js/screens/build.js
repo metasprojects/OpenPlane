@@ -4,15 +4,20 @@
 // Every action is a command with a label and a shortcut, so the shelf, header, menus, keys and cheat sheet agree.
 import { api } from '../api.js';
 import { html, esc, fmt, fmtKg, toast, showError, debounce, modal, confirmDialog, promptDialog, dialogOpen, timeAgo, donorLabel, donorName } from '../ui.js';
+import { followBuiltOn } from '../builder/builton.js';
 import { icon } from '../icons.js';
 import { go, launchGame } from '../app.js';
 import { Viewport } from '../builder/viewport.js';
-import { renderInspector } from '../builder/inspector.js';
+import { renderInspector, roundWidth } from '../builder/inspector.js';
 import { renderOutliner, startRename } from '../builder/outliner.js';
 import { Modal } from '../builder/transform.js';
 import { Snapper, footOf, SNAP_TO } from '../builder/snap.js';
+import { layOn, canLie, standing, adrift, follow, partsOfEngine, namesOf } from '../builder/seat.js';
 import { READY, newOpening } from '../builder/openings.js';
-import { DETAILS, detailShape, materialLike } from '../builder/details.js';
+import { DETAILS, LINES, PIECES, detailShape, lineShape, lineOver, materialLike } from '../builder/details.js';
+import {
+  MAX_POINTS, pieceOf, setPiece, setStep, plain, remake, resizeSteps, placesFor, isFullRing, chooseEdges, bakePipe, dropPoints, addEnd, addBetween, alongSkin, pathOf,
+} from '../builder/recipes.js';
 import { showMenu, closeMenu, menuOpen, cheatSheet, firstRunTips } from '../builder/menus.js';
 import {
   LISTS, KIND_LABEL, keyOf, parseKey, getItem, allKeys, itemName, originOf, medianOf, applyToPart, duplicatePart, addPart, removePart, xfPoint, eyeOf, newId, materialById,
@@ -21,8 +26,8 @@ import {
   editModes, buildElements, selectedVerts, allIds, elementPoint, convertSelection, mirrorPartner, overlayFor, writeVerts,
   extrudeRing, ringBetween, edgeRing, MODE_LABEL, countOf,
 } from '../builder/editmode.js';
-import { vec, meshCenter, panelsPivot, orderedRings, clampSides, ringOffsets, isPointRing, resampleRing, fuselageTransform, shapeTransform, quadArea, faceAlong } from '../builder/geometry.js';
-import { SECTIONS, ENDS, withSection, sectionOf, fitted, blendSections, withEnd, endNow } from '../builder/sections.js';
+import { vec, meshCenter, panelsPivot, orderedRings, clampSides, ringOffsets, isPointRing, resampleRing, fuselageTransform, shapeTransform, quadArea, faceAlong, faceBack, eulerToQuat, quatRotate } from '../builder/geometry.js';
+import { SECTIONS, ENDS, withSection, withShoulders, poseOf, withPose, sectionOf, fitted, blendSections, withWidth, withEnd, endNow } from '../builder/sections.js';
 import * as D from '../builder/defaults.js';
 import { suggestMotion } from '../builder/motion.js';
 import { stationKind, startMunition } from '../builder/munitions.js';
@@ -219,6 +224,8 @@ function builder(main, doc) {
   const isLocked = k => S.spec.editor.locked.includes(k) || (k.startsWith('reference:') && !!getItem(S.spec, k)?.locked);
   const lockedKeys = () => S.spec.editor.locked;
   const isFixedMesh = k => !!k && k.startsWith('fuselage:') && getItem(S.spec, k)?.kind === 'mesh';
+  const editPipe = () => (inEdit() && editKind() === 'shape' ? getItem(S.spec, S.edit.key)?.recipe?.pipe || null : null);   // a pipe is edited by its points
+  const editMesh = () => inEdit() && editKind() === 'shape' && !editPipe();
   const isParamWing = () => inEdit() && editKind() === 'wing' && getItem(S.spec, S.edit.key)?.kind !== 'panels';
 
   cmd('undo', { label: 'Undo', group: 'General', keys: 'Ctrl+Z', icon: 'undo', run: () => undo() });
@@ -265,6 +272,7 @@ function builder(main, doc) {
   cmd('measure', { label: 'Measure the selection', group: 'View', keys: 'Shift+M', icon: 'measure', run: () => setView({ measure: !S.view.measure }) });
   cmd('markers', { label: 'Balance markers', group: 'View', icon: 'eye', run: () => setView({ markers: !S.view.markers }) });
   cmd('onSkin', { label: 'Put on the skin', group: 'Transform', keys: 'Shift+G', icon: 'magnet', enabled: () => !inEdit() && movable().length > 0, why: () => 'Select a part first.', run: () => putOnSkin() });
+  cmd('layOn', { label: 'Lay flat on the skin, where it is', group: 'Transform', keys: 'Alt+G', icon: 'magnet', enabled: () => !inEdit() && movable().some(k => canLie(S.spec, k)), why: () => 'Select details that stand on the plane first.', run: () => layFlat() });
   cmd('snapMenu', { label: 'What the magnet snaps to', group: 'Transform', icon: 'down', run: (x, y) => snapMenu(x, y) });
   cmd('snap', { label: 'Snapping', group: 'Transform', keys: 'Shift+Tab', icon: 'magnet', run: () => setView({ snap: !S.view.snap }) });
   cmd('mirrorX', { label: 'X mirror (edits mirror across the centre line)', group: 'Edit', icon: 'mirror', run: () => setView({ mirrorX: !S.view.mirrorX }) });
@@ -273,12 +281,14 @@ function builder(main, doc) {
   cmd('modeEdge', { label: 'Edge select (ring select on a fuselage)', group: 'Edit', keys: '2', icon: 'edge', run: () => setElemMode(editKind() === 'fuselage' ? 'ring' : 'edge') });
   cmd('modeFace', { label: 'Face select (strips on a wing)', group: 'Edit', keys: '3', icon: 'face', run: () => setElemMode(editKind() === 'fuselage' ? 'ring' : 'face') });
   cmd('extrude', { label: 'Extrude', group: 'Edit', keys: 'E', icon: 'extrude', enabled: () => inEdit() && editKind() !== 'wing' && S.edit.sel.size > 0, why: () => 'Select a ring (fuselage) or faces (shape) first.', run: () => extrude() });
-  cmd('inset', { label: 'Inset faces', group: 'Edit', keys: 'I', icon: 'inset', enabled: () => inEdit() && editKind() === 'shape' && S.edit.sel.size > 0, why: () => 'Select faces of a shape first.', run: () => shapeOp('inset') });
+  cmd('inset', { label: 'Inset faces', group: 'Edit', keys: 'I', icon: 'inset', enabled: () => editMesh() && S.edit.sel.size > 0, why: () => 'Select faces of a shape first.', run: () => shapeOp('inset') });
   cmd('loopcut', { label: 'Loop cut', group: 'Edit', keys: 'Ctrl+R', icon: 'loopcut', enabled: () => inEdit() && editKind() !== 'wing', why: () => 'Loop cut works on a fuselage or a shape in Edit mode.', run: () => startLoopCut() });
-  cmd('merge', { label: 'Merge vertices', group: 'Edit', keys: 'M', icon: 'merge', enabled: () => inEdit() && editKind() === 'shape' && S.edit.sel.size > 0, run: (x, y) => mergeMenu(x, y) });
-  cmd('subdivideApply', { label: 'Subdivide', group: 'Edit', icon: 'smooth', enabled: () => inEdit() && editKind() === 'shape', run: () => shapeOp('subdivide') });
-  cmd('recalc', { label: 'Make faces point outwards', group: 'Edit', keys: 'Shift+N', icon: 'refresh', enabled: () => inEdit() && editKind() === 'shape', run: () => shapeOp('recalc_outward') });
-  cmd('flip', { label: 'Flip faces', group: 'Edit', icon: 'mirror', enabled: () => inEdit() && editKind() === 'shape' && S.edit.sel.size > 0, run: () => shapeOp('flip') });
+  cmd('merge', { label: 'Merge vertices', group: 'Edit', keys: 'M', icon: 'merge', enabled: () => editMesh() && S.edit.sel.size > 0, run: (x, y) => mergeMenu(x, y) });
+  cmd('subdivideApply', { label: 'Subdivide', group: 'Edit', icon: 'smooth', enabled: () => editMesh(), run: () => shapeOp('subdivide') });
+  cmd('recalc', { label: 'Make faces point outwards', group: 'Edit', keys: 'Shift+N', icon: 'refresh', enabled: () => editMesh(), run: () => shapeOp('recalc_outward') });
+  cmd('flip', { label: 'Flip faces', group: 'Edit', icon: 'mirror', enabled: () => editMesh() && S.edit.sel.size > 0, run: () => shapeOp('flip') });
+  cmd('roundEdges', { label: 'Round these edges', group: 'Edit', icon: 'smooth', enabled: () => editMesh() && S.edit.sel.size > 0, why: () => 'Select edges (or faces) of a shape first.', run: () => roundChosen(true) });
+  cmd('sharpEdges', { label: 'Keep these edges sharp', group: 'Edit', icon: 'edge', enabled: () => editMesh() && S.edit.sel.size > 0, why: () => 'Select edges (or faces) of a shape first.', run: () => roundChosen(false) });
   cmd('hingeHere', { label: 'Hinge here (it turns about the selected edge in flight)', group: 'Edit', icon: 'rotate', enabled: () => inEdit() && editKind() === 'shape' && S.edit.sel.size > 0, why: () => 'Select an edge of a shape first.', run: () => hingeHere() });
   cmd('wingSweep', { label: 'Sweep the wing', group: 'Edit', icon: 'wing', enabled: () => isParamWing(), run: () => wingParam('sweep_deg', 'Sweep', '°', 0.2, -60, 75) });
   cmd('wingDihedral', { label: 'Dihedral', group: 'Edit', icon: 'wing', enabled: () => isParamWing(), run: () => wingParam('dihedral_deg', 'Dihedral', '°', 0.2, -45, 60) });
@@ -391,7 +401,8 @@ function builder(main, doc) {
     } else {
       const k = editKind();
       if (k === 'fuselage') out += act('extrude', 'Extrude', 'E') + act('loopcut', 'Loop cut', '^R') + act('delete', 'Delete', 'X') + act('smoothBody', 'Smooth', '⇧S');
-      if (k === 'shape') out += act('extrude', 'Extrude', 'E') + act('inset', 'Inset', 'I') + act('loopcut', 'Loop cut', '^R') + act('merge', 'Merge', 'M') + act('delete', 'Delete', 'X');
+      if (editPipe()) out += act('extrude', 'Add point', 'E') + act('loopcut', 'Point between', '^R') + act('delete', 'Delete', 'X');
+      else if (k === 'shape') out += act('extrude', 'Extrude', 'E') + act('inset', 'Inset', 'I') + act('loopcut', 'Loop cut', '^R') + act('merge', 'Merge', 'M') + act('delete', 'Delete', 'X');
       if (k === 'wing') out += act('wingSweep', 'Sweep', '') + act('wingDihedral', 'Dihedral', '') + act('wingTwist', 'Twist', '');
       out += '<div class="shelf-sep"></div>' + act('prop', 'Falloff', 'O') + act('toggleEdit', 'Done', 'Tab');
     }
@@ -424,16 +435,20 @@ function builder(main, doc) {
     };
     let hints;
     if (S.paint) hints = [k('Drag', 'paint'), k('Shift+Click', 'straight line'), k('Shift+Wheel', 'brush size'), k('Middle-drag', 'orbit'), k('Right-drag', 'move the view'), k(['undo'], 'undo'), k('Esc', 'done')];
+    else if (S.modal?.bothSides) hints = [k('Click', 'leave it there'), k('Shift+click', 'and take another'), k('M', 'both sides'), k('T', 'turn to match'), k('0-9', 'exact value'), k('Esc', 'take it away')];
     else if (S.modal) hints = [k('Mouse', 'adjust'), k('X Y Z', 'axis'), k('Shift+X', 'plane'), k('0-9', 'exact value'), k('Ctrl', S.modal.ctx.onto?.always ? 'move freely' : S.view.snap ? 'no snapping' : 'snap'), ...(S.modal.ctx.onto && (S.modal.ctx.onto.always || S.view.snapTo === 'skin') ? [k('T', 'turn to match')] : []), k('Enter', 'confirm'), k('Esc', 'cancel')];
-    else if (S.pending?.type === 'loopcut') hints = [k('Click', 'cut here'), k('Esc', 'cancel')];
+    else if (S.pending?.type === 'pipe') hints = [k('Click', 'next point'), k('Enter', 'done'), k('Right-click', 'done'), k('Backspace', 'take one back'), k('Middle-drag', 'orbit'), k('Esc', 'cancel')];
+    else if (S.pending?.type === 'loopcut') hints = [k('Click', editPipe() ? 'point here' : 'cut here'), k('Esc', 'cancel')];
     else if (S.pending?.type === 'decal') hints = [k('Click', 'place the picture'), k('Esc', 'cancel')];
     else if (S.pending?.type === 'instrument') hints = [k('Click', 'leave it there'), k('Esc', 'put it back')];
+    else if (S.pending?.type === 'piece') hints = [k('Click', 'leave it there'), k('Shift+click', 'and take another'), k('Esc', 'cancel')];
     else if (S.pending?.type === 'calibrate') hints = [k('Click', S.pending.pts.length ? 'second point' : 'first point'), k('Esc', 'cancel')];
     else if (inEdit()) {
       const kind = editKind();
       hints = [k('Click', 'select'), k('Shift+Click', 'add'), k(['selectAll'], 'all'), k(['grab', 'rotate', 'scale'], 'move, rotate, scale')];
       if (kind === 'fuselage') hints.push(k(['modeVert', 'modeEdge'], 'vertex, ring'), k(['extrude'], 'extrude ring'), k(['loopcut'], 'loop cut'), k(['prop'], 'falloff'));
-      if (kind === 'shape') hints.push(k(['modeVert', 'modeEdge', 'modeFace'], 'vert, edge, face'), k(['extrude'], 'extrude'), k(['inset'], 'inset'), k(['loopcut'], 'loop cut'), k(['merge'], 'merge'));
+      if (editPipe()) hints.push(k(['extrude'], 'point at the end'), k(['loopcut'], 'point between'), k(['delete'], 'delete'));
+      else if (kind === 'shape') hints.push(k(['modeVert', 'modeEdge', 'modeFace'], 'vert, edge, face'), k(['extrude'], 'extrude'), k(['inset'], 'inset'), k(['loopcut'], 'loop cut'), k(['merge'], 'merge'));
       if (kind === 'wing') hints.push(k(['modeVert', 'modeFace'], 'corners, strips'));
       hints.push(k(['toggleEdit'], 'done'));
     } else if (S.selected.length) hints = [k(['grab'], 'move'), k(['rotate'], 'rotate'), k(['scale'], 'scale'), k(['duplicate'], 'duplicate'), k(['delete'], 'delete'), k(['hide'], 'hide'), k(['toggleEdit'], 'edit'), k(['frameSel'], 'frame'), k('Right-click', 'menu')];
@@ -464,7 +479,9 @@ function builder(main, doc) {
   function change(fn, final = true, opts = {}) { fn(S.spec); changed(final, opts); }
 
   function changed(final, opts = {}) {
+    if (!final) settleRecipes(false);
     vp.setPlane(S.spec);
+    if (final && settleRecipes(true)) vp.setPlane(S.spec);      // (after the first one: the copies look for the skin as it is now)
     vp.setHiddenLocked(S.spec.editor.hidden, lockedKeys());
     refreshEdit();
     if (opts.outline || final) renderOutline();
@@ -477,6 +494,7 @@ function builder(main, doc) {
     if (S.view.measure) showMeasure();
     updateEyePicture();
     analyzeSoon();
+    if (final) seatsSoon();
     draftSoon();
     if (final) updateSaveState(); else if (S.savedJson !== null) $('#save-state').textContent = 'Unsaved changes';
     if (!S.gizmoSession && !S.modal) updateGizmo();
@@ -484,6 +502,111 @@ function builder(main, doc) {
     $('#vp-empty').hidden = parts;
     if (parts && !S.hadParts) vp.frameBox(null);
     S.hadParts = parts;
+  }
+
+  // ---- shapes made in steps (recipes.js): copies follow the skin, and rounding keeps its width when the shape is scaled
+  const madeAt = new Map();          // shape id -> where it stood when it was last made
+  const standsAt = sh => ({ at: JSON.stringify([sh.position, sh.rotation_deg, sh.scale, sh.recipe.pipe?.points]), scale: JSON.stringify(sh.scale) });
+  function learnRecipes() {
+    madeAt.clear();
+    for (const sh of S.spec.shapes || []) if (sh.recipe) madeAt.set(sh.id, standsAt(sh));
+  }
+  /** Makes the moved, turned or scaled ones again; true when one changed. While a change is still going on, the copies just come along. */
+  function settleRecipes(final) {
+    let any = false;
+    for (const sh of S.spec.shapes || []) {
+      if (!sh.recipe) { madeAt.delete(sh.id); continue; }
+      const was = madeAt.get(sh.id), now = standsAt(sh);
+      if (!was) { madeAt.set(sh.id, now); continue; }
+      if (final ? was.at === now.at : was.scale === now.scale) continue;
+      if (final) {
+        if (sh.recipe.pipe) { bakePipe(sh); pipeUps(sh); }
+        if (sh.recipe.copies) sh.recipe.copies = { ...sh.recipe.copies, places: placesFor(sh, sh.recipe.copies, around(sh, sh.recipe.copies)) };
+        madeAt.set(sh.id, standsAt(sh));
+      } else was.scale = now.scale;
+      remake(sh);
+      any = true;
+    }
+    return any;
+  }
+
+  const skinKeys = (id = null) => ['fuselage', 'shape', 'wing', 'engine'].flatMap(kind => (S.spec[LISTS[kind]] || []).filter(x => x.id !== id && !x.interior).map(x => keyOf(kind, x.id))).filter(k => !isHidden(k));
+  /** A strip's flat side faces the skin it lies on; points in the open keep the way they had. */
+  function pipeUps(sh) {
+    const p = sh.recipe.pipe, T = shapeTransform(sh), keys = skinKeys(sh.id), back = [-T.quat[0], -T.quat[1], -T.quat[2], T.quat[3]], reach = Math.max(0.05, 1.5 * p.height_m);
+    p.ups = (p.points || []).map((q, i) => {
+      const at = T.toPlane(q), was = p.ups?.[i] || [0, 1, 0], hit = vp.skinNear(at, quatRotate(T.quat, was), keys, reach) || vp.skinNear(at, null, keys, reach);
+      return hit ? quatRotate(back, hit.normal).map(v => Math.round(v * 1e4) / 1e4) : was;
+    });
+  }
+
+  /** The middle line of a part at a place along the plane, on the side `x` is: z => [x, y]. */
+  function middleOf(key, x) {
+    const it = getItem(S.spec, key), { kind } = parseKey(key);
+    if (!it) return null;
+    const side = p => (it.mirror && p[0] * x < 0 ? [-p[0], p[1]] : [p[0], p[1]]);
+    if (kind === 'fuselage' && it.kind !== 'mesh') {
+      const T = fuselageTransform(it), line = orderedRings(it).map(r => T.toPlane([0, +r.y || 0, +r.z || 0])).sort((a, b) => a[2] - b[2]);
+      if (!line.length) return null;
+      return z => {
+        const j = line.findIndex(p => p[2] >= z);
+        if (j <= 0) return side(line[j < 0 ? line.length - 1 : 0]);
+        const a = line[j - 1], b = line[j];
+        return side(vec.lerp(a, b, (z - a[2]) / Math.max(1e-6, b[2] - a[2])));
+      };
+    }
+    let p = originOf(S.spec, key, S.sourceMeshes);
+    if (kind === 'shape') { const T = shapeTransform(it), v = pieceOf(it).vertices.map(T.toPlane), mid = i => (v.reduce((m, q) => Math.min(m, q[i]), Infinity) + v.reduce((m, q) => Math.max(m, q[i]), -Infinity)) / 2; if (v.length) p = [mid(0), mid(1), mid(2)]; }
+    return () => side(p);
+  }
+
+  /** What copies need to know about the plane round a shape: the skin, and the middle a ring goes about. */
+  function around(sh, copies) {
+    const keys = skinKeys(sh.id), at = sh.position || [0, 0, 0], skin = (p, n) => vp.skinNear(p, n, keys);
+    let body = copies.around && middleOf(copies.around, at[0]);
+    if (!body) {
+      const on = skin(at, null)?.key, far = k => { const m = middleOf(k, at[0])?.(at[2]); return !m ? Infinity : Math.hypot(m[0] - at[0], m[1] - at[1], k.startsWith('engine:') ? (+getItem(S.spec, k).position?.[2] || 0) - at[2] : 0); };
+      const key = on && !on.startsWith('wing:') ? on : keys.filter(k => /^(fuselage|engine):/.test(k)).sort((a, b) => far(a) - far(b))[0];
+      body = key && middleOf(key, at[0]);
+    }
+    return { skin, body: body || (() => [0, 0]) };
+  }
+
+  /** Sets a step of the selected shape (rounded edges, copies, its pipe); null takes it away. */
+  function recipeStep(step, value, final = true) {
+    const key = S.edit?.key || S.active;
+    let bare = false;
+    change(s => {
+      const sh = getItem(s, key), had = sh.recipe?.[step];
+      if (step === 'copies' && value) {
+        const c = { ...had, ...value };
+        if (isFullRing(c) && !isFullRing(had)) sh.mirror = false;          // it already goes round to the other side
+        value = { ...c, places: placesFor(sh, c, around(sh, c)) };
+      }
+      const n = sh.vertices.length;
+      setStep(sh, step, value);
+      bare = step === 'round' && !!value && !had && sh.vertices.length === n;
+    }, final, { outline: final });
+    if (bare) say('This shape has no sharp edges to round. In Edit mode you can choose edges yourself.', 6000);
+    if (final && step === 'copies' && value?.kind === 'ring' && value.places.length && Math.max(...value.places.map(t => Math.hypot(t[0], t[1], t[2]))) < 0.02) say('The shape is in the middle of its ring. Move it outwards (G) and the copies spread out.', 7000);
+  }
+
+  function plainShape() {
+    change(s => { plain(getItem(s, S.edit?.key || S.active)); }, true);
+    if (S.edit) { S.edit.sel = new Set(); renderHeader(); editSelChanged(); }
+    say('An ordinary shape now. Ctrl+Z brings its numbers back.', 5000);
+  }
+
+  /** Edit mode: rounds the selected edges, or keeps them sharp. */
+  function roundChosen(on) {
+    const key = S.edit.key, sh = getItem(S.spec, key), el = buildElements(S.spec, key), mode = S.edit.mode, vs = selectedVerts(el, mode, S.edit.sel);
+    const inFaces = new Set(mode === 'face' ? el.faces.filter(f => S.edit.sel.has(f.id)).flatMap(f => f.verts.map((a, k) => { const b = f.verts[(k + 1) % f.verts.length]; return a < b ? `${a}|${b}` : `${b}|${a}`; })) : []);
+    const ids = new Set(el.edges.filter(e => (mode === 'edge' ? S.edit.sel.has(e.id) : mode === 'face' ? inFaces.has(e.id) : vs.has(e.a) && vs.has(e.b))).map(e => e.id));
+    if (S.view.mirrorX) for (const id of [...ids]) { const [a, b] = id.split('|').map(v => mirrorPartner(el, sh, +v) ?? +v), m = a < b ? `${a}|${b}` : `${b}|${a}`; if (el.edges.some(e => e.id === m)) ids.add(m); }
+    if (!ids.size) { say('Select the two corners of an edge, or switch to Edge select (2).'); return; }
+    change(s => { const it = getItem(s, key); chooseEdges(it, [...ids].map(id => id.split('|').map(Number)), on, { width_m: roundWidth(it), steps: 2 }); }, true);
+    editSelChanged();
+    if (on) say('Rounded. Set the width and steps under Rounded edges.', 5000);
   }
 
   /** A step for Ctrl+Z; `join` makes it part of the step before. */
@@ -502,18 +625,20 @@ function builder(main, doc) {
   function restore(json) {
     S.spec = normalize(JSON.parse(json));
     S.current = json;
+    learnRecipes();
     S.selected = S.selected.filter(k => k === 'plane' || getItem(S.spec, k));
     if (S.active && !getItem(S.spec, S.active)) S.active = S.selected[S.selected.length - 1] || null;
     if (S.edit && !getItem(S.spec, S.edit.key)) exitEdit(false);
     if (S.edit) { const el = buildElements(S.spec, S.edit.key); const ok = new Set(allIds(el, S.edit.mode)); S.edit.sel = new Set([...S.edit.sel].filter(id => ok.has(id))); }
     vp.setPlane(S.spec);
     vp.setHiddenLocked(S.spec.editor.hidden, lockedKeys());
+    seats = null; seatsSoon();          // a step back or forward is the player's own: nothing to offer, only to note how the parts stand now
     vp.setSelection(S.selected, S.active);
     $('#plane-name').value = S.spec.name;
     refreshEdit(); renderOutline(); renderInspector_(); analyzeSoon(); draftSoon(); updateUndo(); updateSaveState(); updateGizmo(); renderShelf(); updateStatus();
     S.paint?.sync();
   }
-  function undo() { if (S.modal) return; if (S.paint?.busy()) { S.paint.flush().then(undo); return; } if (!S.past.length) return; commit(); if (!S.past.length) return; S.future.push(S.current); restore(S.past.pop()); say('Undone.', 1500); }
+  function undo() { if (S.modal) return; if (S.pending?.type === 'piece') { dropPiece(); return; } if (S.paint?.busy()) { S.paint.flush().then(undo); return; } if (!S.past.length) return; commit(); if (!S.past.length) return; S.future.push(S.current); restore(S.past.pop()); say('Undone.', 1500); }
   function redo() { if (S.modal) return; if (S.paint?.busy()) { S.paint.flush().then(redo); return; } if (!S.future.length) return; S.past.push(S.current); restore(S.future.pop()); say('Redone.', 1500); }
 
   function updateUndo() {
@@ -620,11 +745,18 @@ function builder(main, doc) {
     say(n ? `Showing ${n} hidden part${n === 1 ? '' : 's'} again.` : 'Nothing was hidden.');
   }
 
-  let inspTimer = null;
+  let inspTimer = null, inspPressed = false, inspTyping = null, inspDue = false, inspKey = null;
+  const TYPED_IN = 'input[type=number], input[type=text], textarea';
   function renderInspectorSoon() { clearTimeout(inspTimer); inspTimer = setTimeout(renderInspector_, 0); }
+  /** What waited for the button to come up or the typing to end. */
+  function inspectorFree() { if (inspDue && !inspPressed && !inspTyping) renderInspectorSoon(); }
   function renderInspector_() {
     if (S.destroyed) return;
-    const host = $('#inspector');
+    const host = $('#inspector'), shown = `${S.paint ? 'paint' : inEdit() ? S.edit.key : S.selected.join()}`;
+    // The same part's boxes stay as they are while one is being clicked or typed in: a new box would lose what was typed so far.
+    if (inspTyping && !inspTyping.isConnected) inspTyping = null;
+    if ((inspPressed || inspTyping) && shown === inspKey) { inspDue = true; return; }
+    inspKey = shown; inspDue = false; inspTyping = null;
     const sc = host.parentElement;
     if (S.paint) { const at = sc.scrollTop; S.paint.panel(host); sc.scrollTop = at; return; }
     const focusables = () => [...host.querySelectorAll('input, select, textarea, button')];
@@ -636,9 +768,9 @@ function builder(main, doc) {
       edit: inEdit() ? { ...S.edit, proportional: S.view.prop } : null,
       change, select: k => select(k), run: id => run(id),
       actions: {
-        autoGear, resize: resizePlane, makeEditable, calibrate, placeDecal, putOnSkin, cockpitKit, stockCockpit, stockCockpitToFit, placeInstrument, arrange, eyePicture: on => { if (on === undefined) return S.view.eye !== false; S.view.eye = on; updateEyePicture(); }, instrumentsSelected: () => S.selected.filter(k => k.startsWith('instrument:')).length, fitCanopy, canopyOpens, carry, newMunition, dropMunition,
+        recipeStep, plainShape, autoGear, resize: resizePlane, makeEditable, calibrate, placeDecal, putOnSkin, cockpitKit, seatPilot, stockCockpit, stockCockpitToFit, placeInstrument, arrange, eyePicture: on => { if (on === undefined) return S.view.eye !== false; S.view.eye = on; updateEyePicture(); }, instrumentsSelected: () => S.selected.filter(k => k.startsWith('instrument:')).length, fitCanopy, canopyOpens, carry, newMunition, dropMunition,
         tryMotion: (driver, share) => { S.tries = { ...S.tries, [driver]: share }; vp.tryMotion(driver, share); }, motionTry: driver => S.tries?.[driver] || 0,
-        bodyMid: () => { const b = (S.spec.fuselages || []).map(f => +f.position?.[1] || 0); return b.length ? b.reduce((a, v) => a + v, 0) / b.length : 0; }, section: applySection, copySection, copiedSection: () => copiedSection, blendSections: blendRings, keepSection, mySections: () => (S.myParts || []).filter(p => p.section), ringsPicked: () => (S.edit ? ringsOfSelection().length : 0), endOf, shapeEnd,
+        bodyMid: () => { const b = (S.spec.fuselages || []).map(f => +f.position?.[1] || 0); return b.length ? b.reduce((a, v) => a + v, 0) / b.length : 0; }, section: applySection, shouldersNow, setShoulders, poseNow, setPose, copySection, copiedSection: () => copiedSection, blendSections: blendRings, straightBack, selectEngineParts, canLayFlat: () => C.layOn.enabled(), keepSection, mySections: () => (S.myParts || []).filter(p => p.section), ringsPicked: () => (S.edit ? ringsOfSelection().length : 0), endOf, shapeEnd,
         setSides: n => setSides(n),
         selectRing: i => { enterEditOn(key, 'ring'); S.edit.sel = new Set([i]); S.edit.active = i; editSelChanged(); },
         insertRingAfter: n => insertRingAfter(n), addEndRing: nose => addEndRing(nose),
@@ -652,7 +784,8 @@ function builder(main, doc) {
       },
     });
     sc.scrollTop = scroll;
-    if (idx >= 0) focusables()[idx]?.focus();
+    // (selected, as after a click: what is typed next takes the old number's place)
+    if (idx >= 0) { const box = focusables()[idx]; box?.focus(); if (box?.matches('input[type=number], input[type=text]')) box.select(); }
   }
 
   // ------------------------------------------------------------ paint mode
@@ -828,11 +961,12 @@ function builder(main, doc) {
 
   function pointerDown(e) {
     if (S.modal) {
-      if (e.button === 0) S.modal.confirm();
+      if (e.button === 0) { S.modal.again = e.shiftKey; S.modal.confirm(); }
       else if (e.button === 2) S.modal.cancel();
       return true;
     }
     if (S.pending && e.button === 0) { pendingClick(e); return true; }
+    if (S.pending?.type === 'pipe' && e.button === 2) { finishPipe(); return true; }
     if (S.pending && e.button === 2) { cancelPending(); $('#xf-readout').hidden = true; return true; }
     if (menuOpen()) closeMenu();
     return false;
@@ -943,7 +1077,7 @@ function builder(main, doc) {
       const pts = [...vsel].map(id => el.verts.get(id).p);
       const pivot = vec.mul(pts.reduce(vec.add, [0, 0, 0]), 1 / pts.length);
       const T = kind === 'fuselage' ? fuselageTransform(orig) : kind === 'shape' ? shapeTransform(orig) : null;
-      const mirror = S.view.mirrorX && !!T;
+      const mirror = S.view.mirrorX && !!T && !editPipe();
       const partners = new Map();
       if (mirror) for (const id of vsel) { const p = mirrorPartner(el, orig, id); if (p != null && !vsel.has(p)) partners.set(p, id); }
       const onCentre = new Set();
@@ -985,6 +1119,7 @@ function builder(main, doc) {
     const snap = new Map(keys.map(k => [k, JSON.parse(JSON.stringify(getItem(S.spec, k)))]));
     return {
       keys, pivot,
+      mirror(on) { for (const k of keys) { snap.get(k).mirror = on; getItem(S.spec, k).mirror = on; } },
       apply(op) {
         let note = null;
         if (op.type === 'snap' || this.turned) for (const k of keys) put(k, snap.get(k));   // a turn from the last mouse move doesn't stay
@@ -1034,6 +1169,48 @@ function builder(main, doc) {
     say('Move the mouse over the plane; click to leave it there. T: turn to match or not. Esc puts it back.', 7000);
   }
 
+  /** The selected parts go straight onto the skin next to them and turn to lie on it. */
+  function layFlat() {
+    const keys = movable().filter(k => canLie(S.spec, k));
+    if (inEdit() || !keys.length) { say('Select details that stand on the plane first.'); return; }
+    let r;
+    change(s => { r = layOn(vp, s, keys, S.sourceMeshes); });
+    const n = (c, what) => (c ? `${c} ${what}` : '');
+    say([n(r.moved, `part${r.moved === 1 ? '' : 's'} laid on the skin.`), n(r.still, r.moved ? 'lay right already.' : `${r.still === 1 ? 'part lies' : 'parts lie'} right already.`), n(r.lost, `${r.lost === 1 ? 'has' : 'have'} no skin near.`)].filter(Boolean).join(' '), 6000);
+  }
+
+  // ---- details stay on the skin when the plane under them changes shape: the app notices and offers to take them along
+  let seats = null, seatsOn = '', closeSeats = null, offered = null;
+  const skinSig = () => JSON.stringify([S.spec.fuselages, S.spec.wings]);
+  const seatsSoon = debounce(() => {
+    if (S.destroyed || S.modal || S.pending) return;
+    const sig = skinSig();
+    const settle = () => { closeSeats?.(); closeSeats = offered = null; seats = standing(vp, S.spec, S.sourceMeshes); seatsOn = sig; };
+    // The skin is as it was: take down how the parts stand (the player may have moved some). An offer nobody took is an answer too.
+    if (!seats || (sig === seatsOn && !offered)) { settle(); return; }
+    if (offered?.sig === sig) { if (Date.now() > offered.until) settle(); return; }
+    const off = adrift(vp, S.spec, seats, S.sourceMeshes);
+    if (!off.length) { settle(); return; }
+    closeSeats?.(); offered = { sig, until: Date.now() + 20000 };
+    const many = off.length > 1;
+    closeSeats = toast(`${many ? `${off.length} details no longer sit` : `"${itemName(S.spec, off[0].key)}" no longer sits`} on the skin.`, { timeout: 20000,
+      action: { label: many ? 'Take them along' : 'Take it along', run: () => {
+        closeSeats = offered = null;
+        let n = 0;
+        change(s => { n = follow(s, adrift(vp, s, seats, S.sourceMeshes), S.sourceMeshes); });
+        seats = null; seatsSoon();
+        say(`${n} detail${n === 1 ? ' sits' : 's sit'} on the skin again.`);
+      } } });
+  }, 700);
+
+  /** The engine and what sits on its line, so they can be moved as one. */
+  function selectEngineParts() {
+    const key = S.active, more = key?.startsWith('engine:') ? partsOfEngine(S.spec, key) : [];
+    if (!more.length) { say('Nothing else sits on this engine\'s line.'); return; }
+    setSelection([key, ...more], key);
+    say(`Selected with it: ${namesOf(S.spec, more)}. Move them together with G.`, 7000);
+  }
+
   /** New parts follow the mouse over the skin until a click leaves them there; Esc takes them away again. put(spec) adds them and returns their keys, the leading one first. */
   function placeNew(put, name) {
     exitEdit();
@@ -1042,8 +1219,14 @@ function builder(main, doc) {
     change(s => { keys = put(s); }, false, { outline: true });
     if (!keys.length) return;
     setSelection(keys, keys[0]);
-    startTransform('translate', { label: name, onSkin: true, after: cancelled => { if (cancelled) { S.spec = JSON.parse(before); changed(false, { outline: true }); setSelection(sel.filter(k => getItem(S.spec, k))); } } });
-    say(`Move the mouse over the plane; click to leave "${name}" there. T: turn to match or not. Esc: take it away.`, 8000);
+    startTransform('translate', { label: name, onSkin: true, placing: true, after: (cancelled, again) => { if (again) { takeAnother(keys, name); return; } if (cancelled) { S.spec = JSON.parse(before); changed(false, { outline: true }); setSelection(sel.filter(k => getItem(S.spec, k))); } } });
+    say(`Move the mouse over the plane; click to leave "${name}" there. Shift+click: leave it and take another. M: on both sides. T: turn to match or not. Esc: take it away.`, 10000);
+  }
+
+  /** The next one of the parts just set down: turned, sized and mirrored as those are. */
+  function takeAnother(keys, name) {
+    const last = keys.map(k => [k, getItem(S.spec, k)?.name]);
+    placeNew(s => last.map(([k, called]) => { const d = duplicatePart(s, k); return d && addPart(s, d.kind, { ...d.item, name: called }); }).filter(Boolean), name);
   }
 
   // ---- "My parts": parts kept to use in other planes
@@ -1112,13 +1295,13 @@ function builder(main, doc) {
     try { const r = await api.post('/api/parts', { name: part.name || f.name.replace(/\..*$/, ''), spec: part.spec, lead: part.lead, section: part.section }); await loadMyParts(); renderInspectorSoon(); say(part.section ? `Added the cross-section "${r.part.name}". You find it when you edit a body's rings.` : `Added "${r.part.name}" to My parts.`, 5000); } catch (e) { showError(e); }
   }
 
-  function startTransform(type, { x = null, y = null, axis = null, label = null, after = null, onSkin = false } = {}) {
+  function startTransform(type, { x = null, y = null, axis = null, label = null, after = null, onSkin = false, placing = false } = {}) {
     if (S.modal) return;
     closeMenu();
     const t = transformTargets();
     if (!t) { say(inEdit() ? `Select some ${PLURAL_OF(S.edit.mode)} first.` : 'Select something first.'); return; }
     if (t.strip) { stripTransform(type, t, x, y); return; }
-    const snapJson = JSON.stringify(S.spec);
+    let snapJson = JSON.stringify(S.spec);
     const pos = x != null ? { x, y } : lastMouse();
     // A window only makes sense on the skin, so it slides over it from the start (Ctrl moves it freely).
     if (type === 'translate' && !axis && t.keys?.length && t.keys.every(k => k.startsWith('opening:'))) onSkin = true;
@@ -1129,16 +1312,26 @@ function builder(main, doc) {
       restore: () => { S.spec = JSON.parse(snapJson); },
       apply: (op, on) => { const n = t.apply(op); changed(false, { inspector: false }); if (type === 'translate') showSnap(on); return n; },
       done: (ok, note) => {
+        const again = !!(placing && ok && S.modal?.again);
         S.modal = null;
         vp.setPropCircle(null);
         if (type === 'translate') vp.setPreviewLine(null);
         if (onSkin) say('', 1);                    // the how-to line has done its job
-        if (ok) { changed(true); if (note) say(note, 6000); after?.(false); }
+        if (ok) { changed(true); if (note) say(note, 6000); after?.(false, again); }
         else { S.spec = JSON.parse(snapJson); changed(false); after?.(true); }
         updateStatus();
-        updateGizmo();
+        if (!S.modal) updateGizmo();
       },
     });
+    // M while placing: the part goes on both sides of the plane, or on this one only.
+    if (placing) S.modal.bothSides = () => {
+      const was = JSON.parse(snapJson), on = !getItem(S.spec, t.keys[0])?.mirror;
+      for (const k of t.keys) getItem(was, k).mirror = on;
+      t.mirror(on);
+      snapJson = JSON.stringify(was);
+      changed(false, { inspector: false });
+      say(on ? 'On both sides.' : 'On this side only.');
+    };
     if (S.view.prop && inEdit()) showPropCircle();
     updateStatus();
   }
@@ -1247,6 +1440,7 @@ function builder(main, doc) {
     if (inEdit()) {
       const k = editKind();
       if (k === 'fuselage') return deleteRings();
+      if (editPipe()) return deletePoints();
       if (k === 'shape') {
         const p = x != null ? { x, y } : lastMouse();
         return showMenu(p.x, p.y, 'Delete', [
@@ -1315,7 +1509,11 @@ function builder(main, doc) {
 
   // ------------------------------------------------------------ adding parts
 
+  /** A cockpit part still in hand isn't in the plane yet: it goes when something else is started. */
+  const dropPiece = () => { if (S.pending?.type === 'piece') { cancelPending(); $('#xf-readout').hidden = true; } };
+
   function addMenu(x, y, section = null) {
+    dropPiece();
     const p = x != null ? { x, y } : lastMouse();
     const a = S.analysis;
     const put = (kind, item, msg = null) => { exitEdit(); let k; change(s => { k = addPart(s, kind, item); }, true, { outline: true }); setSelection([k]); say(msg || `Added "${itemName(S.spec, k)}". Press G to move it, or Tab to shape it.`, msg ? 7000 : 4500); };
@@ -1335,6 +1533,7 @@ function builder(main, doc) {
     const groups = {
       bodies: [
         { label: 'Fuselage (rings)', icon: 'body', run: () => put('fuselage', D.fuselage(a)) },
+        { label: 'Box body (shape it into a plane)', icon: 'body', run: () => put('fuselage', D.boxBody(a), 'Added a box made of two rings. Insert rings under Properties, or press Tab and pull it into shape.') },
         { label: 'Canopy (glass)', icon: 'cockpit', run: canopy },
         { label: 'Box', icon: 'cube', run: () => prim('box') },
         { label: 'Cylinder', icon: 'cube', run: () => prim('cylinder') },
@@ -1388,9 +1587,10 @@ function builder(main, doc) {
         { label: 'Gun turret', icon: 'weapon', run: () => put('gun', D.turret(a, S.spec)) },
       ],
       cockpit: [{ label: 'Cockpit', icon: 'cockpit', disabled: !!S.spec.cockpit, run: () => put('cockpit', D.cockpit(a)) }],
+      pieces: PIECES.map(p => ({ label: p.label, icon: 'cockpit', disabled: !S.spec.cockpit, title: S.spec.cockpit ? '' : 'Add a cockpit first.', run: () => addPiece(p) })),
       openings: READY.map(([, label, set]) => ({ label, icon: 'window', run: () => placeNew(s => [addPart(s, 'opening', newOpening(set, [0, D.layout(a).cgY + 0.2, D.layout(a).cgZ]))], set.name) })),
-      details: [...new Set(DETAILS.map(d => d.group))].flatMap((g, i) => [...(i ? ['sep'] : []), ...DETAILS.filter(d => d.group === g).map(d => ({ label: d.label, icon: 'cube',
-        run: () => placeNew(s => [addPart(s, 'shape', detailShape(s, d, [0, Math.round((D.layout(a).cgY + 0.2) * 100) / 100, Math.round(D.layout(a).cgZ * 100) / 100]))], d.label) }))]),
+      details: [...LINES.map(l => ({ label: `${l.label} (click points)`, icon: 'edge', run: () => startPipe(l) })), ...[...new Set(DETAILS.map(d => d.group))].flatMap(g => ['sep', ...DETAILS.filter(d => d.group === g).map(d => ({ label: d.label, icon: 'cube',
+        run: () => placeNew(s => [addPart(s, 'shape', detailShape(s, d, [0, Math.round((D.layout(a).cgY + 0.2) * 100) / 100, Math.round(D.layout(a).cgZ * 100) / 100]))], d.label) }))])],
       mine: [
         ...(S.myParts || []).filter(p => !p.section).map(p => ({ label: p.count > 1 ? `${p.name} (${p.count} parts)` : p.name, icon: 'cube', run: () => useMyPart(p) })),
         ...((S.myParts || []).some(p => !p.section) ? ['sep'] : []),
@@ -1410,7 +1610,7 @@ function builder(main, doc) {
     if (section && groups[section]) return showMenu(p.x, p.y, 'Add', groups[section]);
     showMenu(p.x, p.y, 'Add', [
       { label: 'Body or shape', icon: 'body', sub: groups.bodies },
-      { label: 'Detail (aerial, scoop, probe)', icon: 'cube', sub: groups.details },
+      { label: 'Detail (aerial, pipe, wire, scoop)', icon: 'cube', sub: groups.details },
       { label: 'Window or hole', icon: 'window', sub: groups.openings },
       { label: 'My parts', icon: 'save', sub: groups.mine },
       { label: 'Wing, tail or fin', icon: 'wing', sub: groups.wings },
@@ -1419,6 +1619,7 @@ function builder(main, doc) {
       { label: 'Landing gear', icon: 'gear', sub: groups.gear },
       { label: 'Weapon', icon: 'weapon', sub: groups.weapons },
       { label: 'Cockpit', icon: 'cockpit', disabled: !!S.spec.cockpit, run: () => put('cockpit', D.cockpit(a)) },
+      { label: 'Cockpit part (words, switches, keypad)', icon: 'cockpit', sub: groups.pieces },
       { label: 'Instrument', icon: 'prop', sub: groups.instruments },
       { label: 'Light', icon: 'magic', sub: groups.lights },
       'sep',
@@ -1530,6 +1731,21 @@ function builder(main, doc) {
     } catch (e) { showError(e, "Couldn't put the kit in:"); }
   }
 
+  /** The pilot as low as in a real fighter, the body's edge at the shoulder; the kit and the canopy follow (CockpitKits.Seat). */
+  async function seatPilot() {
+    if (!S.spec.cockpit) { say('Add a cockpit first (Add, Cockpit).'); return; }
+    try {
+      const r = await api.post('/api/cockpit/seat', { spec: S.spec }), moving = (S.spec.shapes || []).some(x => x.id === 'canopy' && x.motion);
+      change(s => {
+        s.cockpit = r.spec.cockpit; s.shapes = r.spec.shapes; s.instruments = r.spec.instruments;
+        if (moving) for (const x of s.shapes) { if (x.id === 'canopy') x.motion = suggestMotion(x, 'canopy'); else if (x.id === 'canopy-frame' || x.id === 'canopy-mirrors') x.motion = { driver: 'none', attached_to: 'canopy', amount: 0 }; }
+        for (const m of r.spec.materials || []) if (!(s.materials || []).some(x => x.id === m.id)) (s.materials ||= []).push(m);
+      }, true, { outline: true });
+      const cm = Math.round(r.up * 100);
+      say(cm ? `The pilot sits ${Math.abs(cm)} cm ${cm < 0 ? 'lower' : 'higher'} now, and the canopy follows.` : 'The pilot already sits right.', 6000);
+    } catch (e) { showError(e, "Couldn't seat the pilot:"); }
+  }
+
   /** A stock plane's cockpit in this one (the mod brings it); it takes the place of a kit and opens the body. Empty for none. */
   function stockCockpit(plane) {
     if (!S.spec.cockpit) { say('Add a cockpit first (Add, Cockpit).'); return; }
@@ -1592,6 +1808,44 @@ function builder(main, doc) {
     return true;
   }
 
+  /** One fitting of the cockpit kits, following the mouse over the panel until it is clicked down. */
+  async function addPiece(piece, text) {
+    if (!S.spec.cockpit) { say('Add a cockpit first (Add, Cockpit).'); return; }
+    if (piece.ask && text === undefined) {
+      text = await promptDialog({ title: piece.label, body: piece.ask, label: piece.box, value: piece.value, confirm: 'Place it' });
+      if (!text || !text.trim()) return;
+    }
+    let r;
+    dropPiece();
+    try { r = await api.post('/api/cockpit/piece', { kind: piece.kind, text, id: newId('cp') }); } catch (e) { showError(e, "Couldn't make that part:"); return; }
+    const eye = eyeOf(S.spec.cockpit), at = [eye[0], eye[1] - 0.2, eye[2] + 0.45], name = piece.ask ? `${piece.name}: ${text.trim().slice(0, 24)}` : piece.name;
+    const parts = r.shapes.map(x => ({ id: x.id, off: x.position }));
+    change(s => {
+      for (const m of r.materials || []) if (!(s.materials || []).some(x => x.id === m.id)) (s.materials ||= []).push(m);
+      for (const x of r.shapes) (s.shapes ||= []).push({ ...x, name: r.shapes.length > 1 ? `${name} (${x.name.toLowerCase()})` : name, position: vec.add(at, x.position) });
+    }, false, { outline: true });
+    setSelection(parts.map(p => keyOf('shape', p.id)));
+    S.pending = { type: 'piece', piece, text, parts };
+    hideGizmo();
+    say('Move the mouse over the panel; click to leave it there. Shift+click leaves it and takes another. Esc cancels.', 9000);
+    updateStatus();
+  }
+
+  function movePieceTo(x, y, final) {
+    const own = S.pending.parts, hit = vp.pickSurface(x, y, k => k.startsWith('decal:') || k === 'cockpit:cockpit' || k.startsWith('light:') || own.some(p => k === keyOf('shape', p.id)));
+    if (!hit) return false;
+    const turn = faceBack(hit.normal), q = eulerToQuat(turn);
+    change(s => {
+      for (const p of own) {
+        const n = getItem(s, keyOf('shape', p.id));
+        if (!n) continue;
+        n.position = vec.add(hit.point, quatRotate(q, p.off)).map(v => Math.round(v * 1e5) / 1e5);
+        n.rotation_deg = [...turn];
+      }
+    }, final, { outline: final });
+    return true;
+  }
+
   /** Several instruments at once: 'row' lines them up with the active one, 'space' evens the gaps, 'size' and 'face' set all alike. */
   function arrange(how) {
     const keys = S.selected.filter(k => k.startsWith('instrument:')), lead = getItem(S.spec, keys.includes(S.active) ? S.active : keys[0]), eye = eyeOf(S.spec.cockpit);
@@ -1650,20 +1904,23 @@ function builder(main, doc) {
   /** The fitted canopy opens on the ground: the glass swings up at its back edge and the frame goes with it. */
   function canopyOpens(on) {
     change(s => {
-      const glass = s.shapes.find(x => x.id === 'canopy'), frame = s.shapes.find(x => x.id === 'canopy-frame');
-      if (!on) { for (const x of [glass, frame]) if (x) delete x.motion; return; }
+      const glass = s.shapes.find(x => x.id === 'canopy'), frames = s.shapes.filter(x => x.id === 'canopy-frame' || x.id === 'canopy-mirrors');
+      if (!on) { for (const x of [glass, ...frames]) if (x) delete x.motion; return; }
       glass.motion = suggestMotion(glass, 'canopy');
-      if (frame) frame.motion = { driver: 'none', attached_to: 'canopy', amount: 0 };
+      for (const x of frames) x.motion = { driver: 'none', attached_to: 'canopy', amount: 0 };
     }, true, { outline: true });
     if (on) { S.tries = { ...S.tries, canopy: 1 }; vp.tryMotion('canopy', 1); setTimeout(() => { S.tries = { ...S.tries, canopy: 0 }; vp.tryMotion('canopy', 0); }, 1500); }
   }
 
   // A canopy made to fit the body under the pilot by the server (CanopyFit), in place of the one it fitted before.
+  let fitting = 0;
   async function fitCanopy() {
+    const mine = ++fitting;
     if (!S.spec.cockpit) { say('Add a cockpit first (Add, Cockpit).'); return; }
     try {
       const r = await api.post('/api/cockpit/canopy', { spec: S.spec });
-      const ids = ['canopy', 'canopy-frame', 'canopy-bows'];
+      if (mine !== fitting) return;              // its size was changed again meanwhile: the newer one counts
+      const ids = ['canopy', 'canopy-frame', 'canopy-mirrors', 'canopy-bows'];
       change(s => {
         const at = (s.shapes || []).findIndex(x => ids.includes(x.id)), rest = (s.shapes || []).filter(x => !ids.includes(x.id));
         const made = r.spec.shapes.filter(x => ids.includes(x.id)), moving = (s.shapes || []).some(x => x.id === 'canopy' && x.motion);
@@ -1761,6 +2018,7 @@ function builder(main, doc) {
   }
 
   function extrude() {
+    if (editPipe()) return extendPipe();
     if (editKind() === 'shape') return shapeOp('extrude');
     const key = S.edit.key;
     const f = getItem(S.spec, key);
@@ -1778,14 +2036,97 @@ function builder(main, doc) {
   function startLoopCut() {
     S.pending = { type: 'loopcut', kind: editKind() };
     hideGizmo();
-    say(editKind() === 'fuselage' ? 'Point between two rings and click to add a ring there.' : 'Point at an edge and click: the cut runs across the quads.', 6000);
+    say(editKind() === 'fuselage' ? 'Point between two rings and click to add a ring there.' : editPipe() ? 'Click on the line between two points to add one there.' : 'Point at an edge and click: the cut runs across the quads.', 6000);
     updateStatus();
+  }
+
+  // ------------------------------------------------------------ pipes, wires and strips
+
+  /** Draws a line over the skin: each click is a point; Enter or a right-click ends it. */
+  function startPipe(line) {
+    exitEdit();
+    cancelPending();
+    setSelection([]);
+    if (document.activeElement !== document.body) document.activeElement?.blur?.();
+    S.pending = { type: 'pipe', line, clicks: [], extra: [], next: null };
+    hideGizmo();
+    say(`Click points on the plane for the ${line.label.toLowerCase()}. Enter or a right-click ends it, Backspace takes a point back.`, 9000);
+    updateStatus();
+  }
+
+  const pipePoints = p => p.clicks.flatMap((c, i) => [...(i ? p.extra[i - 1] : []), c]);
+  /** The extra points that keep the line on the skin between two clicks. */
+  const pipeBetween = (a, b) => { const keys = skinKeys(), far = Math.max(0.6, vec.len(vec.sub(a.point, b.point)) / 2); return alongSkin(a, b, (q, n) => vp.skinNear(q, n, keys, far)); };
+
+  function showPipe(p) {
+    const pts = pipePoints(p);
+    if (p.next && p.clicks.length) pts.push(...p.next.extra, p.next.at);
+    const line = pathOf({ ...p.line.pipe, points: lineOver(p.line, pts), ups: pts.map(q => q.normal) }).map(s => s.p);
+    vp.setPreviewLine(line.length > 1 ? line : null);
+    const ro = $('#xf-readout'), long = line.slice(1).reduce((t, q, i) => t + vec.len(vec.sub(q, line[i])), 0);
+    ro.hidden = false;
+    ro.innerHTML = `<b>${esc(p.line.label)}</b><span class="val">${p.clicks.length} point${p.clicks.length === 1 ? '' : 's'}${line.length > 1 ? `, ${fmt(long, 2)} m` : ''}</span><span class="muted">${p.clicks.length < 2 ? 'click on the plane' : 'Enter ends it · Backspace takes one back'} · Esc cancels</span>`;
+  }
+
+  function pipeHover(p) {
+    const hit = vp.pickSurface(...p.at);
+    p.next = hit ? { at: hit, extra: p.clicks.length ? pipeBetween(p.clicks[p.clicks.length - 1], hit) : [] } : null;
+    showPipe(p);
+  }
+
+  function pipeClick(p, e) {
+    const hit = vp.pickSurface(e.clientX, e.clientY), last = p.clicks[p.clicks.length - 1];
+    if (!hit) { say('Click on the plane itself.'); return; }
+    if (last && vec.len(vec.sub(hit.point, last.point)) < 0.005) return;           // a double click
+    const extra = last ? pipeBetween(last, hit) : [];
+    if (pipePoints(p).length + extra.length >= MAX_POINTS) { say(`That is as long as one can get (${MAX_POINTS} points). Press Enter to end it.`); return; }
+    if (last) p.extra.push(extra);
+    p.clicks.push(hit);
+    p.next = null;
+    showPipe(p);
+  }
+
+  function pipeBack(p) {
+    p.clicks.pop(); p.extra.pop(); p.next = null;
+    showPipe(p);
+  }
+
+  function finishPipe() {
+    const p = S.pending;
+    if (p.clicks.length < 2) { if (!p.clicks.length) { cancelPending(); $('#xf-readout').hidden = true; } else say('It needs at least two points. Click one more, or press Esc.'); return; }
+    S.pending = null;
+    vp.setPreviewLine(null);
+    $('#xf-readout').hidden = true;
+    let k;
+    change(s => { k = addPart(s, 'shape', lineShape(s, p.line, pipePoints(p))); }, true, { outline: true });
+    setSelection([k]);
+    say(`Added "${itemName(S.spec, k)}". Its thickness is on the right; Tab moves its points.`, 6000);
+  }
+
+  function deletePoints() {
+    const key = S.edit.key, ids = [...S.edit.sel];
+    if (getItem(S.spec, key).recipe.pipe.points.length - ids.length < 2) { say('It needs at least two points.'); return; }
+    change(s => { dropPoints(getItem(s, key), ids); }, true);
+    S.edit.sel = new Set(); editSelChanged();
+  }
+
+  /** One more point at the selected end, following the mouse. */
+  function extendPipe() {
+    const key = S.edit.key, n = editPipe().points.length, at = [...S.edit.sel];
+    if (at.length !== 1 || (at[0] !== 0 && at[0] !== n - 1)) { say('Select the first or the last point, then add one there. Between two points: Ctrl+R.', 6000); return; }
+    let i;
+    change(s => { i = addEnd(getItem(s, key), at[0] === 0); }, false);
+    if (i < 0) { say(`It can't have more than ${MAX_POINTS} points.`); return; }
+    S.edit.sel = new Set([i]); S.edit.active = i;
+    editSelChanged();
+    startTransform('translate', { label: 'New point', after: cancelled => { if (cancelled) { change(s => { dropPoints(getItem(s, key), [i]); }, false); S.edit.sel = new Set(at); editSelChanged(); } } });
   }
 
   function cancelPending() {
     if (!S.pending) return;
     const p = S.pending;
     S.pending = null;
+    if (p.type === 'piece') { change(s => { s.shapes = s.shapes.filter(x => !p.parts.some(q => q.id === x.id)); }, false, { outline: true }); setSelection([]); }
     if (p.type === 'instrument') change(s => { const n = getItem(s, p.key); if (n) { n.position = p.was.position; n.rotation = p.was.rotation; } }, false);
     vp.setPreviewLine(null);
     updateGizmo(); updateStatus();
@@ -1823,15 +2164,30 @@ function builder(main, doc) {
       if (!best || d < best.d) best = { d, a: ed.a, b: ed.b };
     }
     if (!best || best.d > 30) return null;
+    if (editPipe()) {
+      const a = vp.projectIn(el.verts.get(best.a).p, vpr), b = vp.projectIn(el.verts.get(best.b).p, vpr), dx = b.cx - a.cx, dy = b.cy - a.cy;
+      const at = Math.max(0.05, Math.min(0.95, ((e.clientX - a.cx) * dx + (e.clientY - a.cy) * dy) / (dx * dx + dy * dy || 1)));
+      return { point: best.a, at, edge: [best.a, best.b], pts: [el.verts.get(best.a).p, el.verts.get(best.b).p], closed: false };
+    }
     const ringEdges = edgeRing(it, best.a, best.b);
     const pts = ringEdges.map(([a, b]) => vec.lerp(el.verts.get(a).p, el.verts.get(b).p, 0.5));
     return { edge: [best.a, best.b], pts, closed: pts.length > 2 };
   }
 
   function pendingHover(e) {
+    if (S.pending.type === 'piece') {
+      const p = S.pending; p.at = [e.clientX, e.clientY];
+      p.frame ||= requestAnimationFrame(() => { p.frame = 0; if (S.pending === p) movePieceTo(...p.at, false); });
+      return;
+    }
     if (S.pending.type === 'instrument') {
       const p = S.pending; p.at = [e.clientX, e.clientY];
       p.frame ||= requestAnimationFrame(() => { p.frame = 0; if (S.pending === p) moveInstrumentTo(...p.at, false); });
+      return;
+    }
+    if (S.pending.type === 'pipe') {
+      const p = S.pending; p.at = [e.clientX, e.clientY];
+      p.frame ||= requestAnimationFrame(() => { p.frame = 0; if (S.pending === p) pipeHover(p); });
       return;
     }
     if (S.pending.type !== 'loopcut') return;
@@ -1840,12 +2196,14 @@ function builder(main, doc) {
     vp.setPreviewLine(t?.pts || null, t?.closed);
     const ro = $('#xf-readout');
     if (t && t.t != null) { ro.hidden = false; ro.innerHTML = `<b>Loop cut</b><span class="val">${Math.round(t.t * 100)}%</span><span class="muted">between ring ${t.j + 1} and ${t.j + 2} · click to cut · Esc cancels</span>`; }
+    else if (t?.at != null) { ro.hidden = false; ro.innerHTML = '<b>Point between</b><span class="muted">click to add it · Esc cancels</span>'; }
     else if (t) { ro.hidden = false; ro.innerHTML = `<b>Loop cut</b><span class="muted">${t.pts.length} edges · click to cut · Esc cancels</span>`; }
     else ro.hidden = true;
   }
 
   async function pendingClick(e) {
     const p = S.pending;
+    if (p.type === 'pipe') { pipeClick(p, e); return; }
     if (p.type === 'loopcut') {
       const t = loopCutTarget(e);
       $('#xf-readout').hidden = true;
@@ -1859,6 +2217,10 @@ function builder(main, doc) {
         S.edit.mode = 'ring'; S.edit.sel = new Set([idx]); S.edit.active = idx;
         renderHeader(); editSelChanged();
         say('Ring added. G moves it, S scales it.');
+      } else if (t.at != null) {
+        let i;
+        change(s => { i = addBetween(getItem(s, key), t.point, t.at); }, true);
+        if (i > 0) { S.edit.sel = new Set([i]); S.edit.active = i; editSelChanged(); say('Point added. G moves it.'); }
       } else await shapeOp('loopcut', { edge: t.edge, cuts: 1, factor: 0.5 });
       updateStatus(); updateGizmo();
       return;
@@ -1878,6 +2240,14 @@ function builder(main, doc) {
         say('Decal placed. Set its size on the right; G moves it.', 6000);
       }
       updateStatus(); updateGizmo();
+      return;
+    }
+    if (p.type === 'piece') {
+      if (!movePieceTo(e.clientX, e.clientY, true)) { say('Click on the panel, or another part of the cockpit.'); return; }
+      S.pending = null;
+      updateStatus(); updateGizmo();
+      if (e.shiftKey) addPiece(p.piece, p.text);
+      else say('Placed. G moves it, S changes its size, Ctrl+Z takes it away.', 6000);
       return;
     }
     if (p.type === 'instrument') {
@@ -1926,10 +2296,29 @@ function builder(main, doc) {
     say(`${rings.length} ring${rings.length === 1 ? '' : 's'} changed.`);
   }
 
+  /** The blended shoulders of the selected rings (or the whole body): the first one's numbers; null when none has them. */
+  function shoulderRings() {
+    const f = getItem(S.spec, S.edit?.key || S.active), picked = S.edit ? ringsOfSelection() : [];
+    return (picked.length ? picked : (f?.rings || []).map((_, i) => i)).filter(i => f.rings[i]?.shoulders);
+  }
+  const shouldersNow = () => { const at = shoulderRings(); return at.length ? getItem(S.spec, S.edit?.key || S.active).rings[at[0]].shoulders : null; };
+  function setShoulders(want, final) {
+    const key = S.edit?.key || S.active, at = shoulderRings();
+    change(s => { const it = getItem(s, key); for (const i of at) it.rings[i] = withShoulders(it.rings[i], want, it.sides); }, final, { inspector: false });
+  }
+
+  /** Where the selected rings stand (the first one's numbers); several can be leaned at once. */
+  const standingRings = () => { const f = S.edit && getItem(S.spec, S.edit.key); return f?.rings ? ringsOfSelection().filter(i => f.rings[i] && !isPointRing(f.rings[i])) : []; };
+  const poseNow = () => { const at = standingRings(), f = at.length && getItem(S.spec, S.edit.key); return f ? poseOf(f.rings[at[0]], f.sides) : null; };
+  function setPose(want, final) {
+    const key = S.edit.key, at = standingRings();
+    change(s => { const it = getItem(s, key); for (const i of at) it.rings[i] = withPose(it.rings[i], want, it.sides); }, final, { inspector: false });
+  }
+
   function copySection() {
     const f = getItem(S.spec, S.edit.key), r = f.rings[ringsOfSelection()[0]];
     if (!r || isPointRing(r)) { say('A tip has no cross-section. Select a ring with a size.'); return null; }
-    copiedSection = sectionOf(r, f.sides);
+    copiedSection = r.shoulders ? { shoulders: { ...r.shoulders } } : sectionOf(r, f.sides);
     renderInspectorSoon();
     say('Copied the cross-section. Select other rings, here or in another plane, and press Paste.', 5000);
     return copiedSection;
@@ -1942,6 +2331,15 @@ function builder(main, doc) {
     const name = await promptDialog({ title: 'Keep this cross-section', label: 'Name', value: 'My cross-section', confirm: 'Keep it', body: 'You find it under the ready-made ones, in every plane.' });
     if (!name) return;
     try { const p = (await api.post('/api/parts', { name, section })).part; await loadMyParts(); renderInspectorSoon(); say(`Kept "${p.name}".`); } catch (e) { showError(e); }
+  }
+
+  /** The body keeps the selected ring's width all the way to its tail. */
+  function straightBack() {
+    const key = S.edit.key, f = getItem(S.spec, key), order = orderedRings(f), at = order.indexOf(f.rings[ringsOfSelection()[0]]);
+    const behind = at < 0 ? [] : order.slice(at + 1).filter(r => !isPointRing(r) && Math.abs(r.width - order[at].width) > 1e-4);
+    if (!behind.length) { say('The rings behind it are as wide already.'); return; }
+    change(s => { const it = getItem(s, key), w = +order[at].width, rings = behind.map(r => f.rings.indexOf(r)); it.rings = it.rings.map((r, i) => (rings.includes(i) ? withWidth(r, w, it.sides) : r)); }, true);
+    say(`${behind.length} ring${behind.length === 1 ? ' is' : 's are'} as wide as this one now. A pointed end stays pointed.`, 6000);
   }
 
   function blendRings() {
@@ -1982,6 +2380,7 @@ function builder(main, doc) {
       // Custom rings are resampled so they keep their shape with the new number of points.
       it.rings = it.rings.map(r => {
         if (!Array.isArray(r.points) || r.points.length < 3) return r;
+        if (r.shoulders) return withShoulders(r, {}, n);
         const flat = r.points.every(p => Math.abs(+p[2] || 0) < 1e-6), sized = clampSides(n);
         return { ...r, points: (flat ? fitted(r.points, sized) : resampleRing(r.points.map(p => [+p[0], +p[1], +p[2] || 0]), sized)).map(p => [p[0], p[1], p[2] || 0].map(v => Math.round(v * 1e5) / 1e5)) };
       });
@@ -2026,11 +2425,11 @@ function builder(main, doc) {
     const mode = S.edit.mode;
     const selection = { mode, verts: mode === 'vert' ? selIds : [], edges: mode === 'edge' ? selIds.map(id => String(id).split('|').map(Number)) : [], faces: mode === 'face' ? selIds : [] };
     let r;
-    try { r = await api.post('/api/shapes/op', { shape: sh, op, selection, params }); }
+    try { r = await api.post('/api/shapes/op', { shape: { ...sh, recipe: null, ...pieceOf(sh) }, op, selection, params }); }
     catch (e) { showError(e); return; }
     const before = JSON.stringify(S.spec);
     const beforeSel = new Set(S.edit.sel);
-    change(s => { const it = getItem(s, key); it.vertices = r.shape.vertices; it.faces = r.shape.faces; }, false);
+    change(s => { setPiece(getItem(s, key), r.shape.vertices, r.shape.faces); }, false);
     const rs = r.selection || {};
     const nextSel = mode === 'vert' ? rs.verts : mode === 'edge' ? (rs.edges || []).map(([a, b]) => (a < b ? `${a}|${b}` : `${b}|${a}`)) : rs.faces;
     S.edit.sel = new Set(nextSel || []);
@@ -2053,9 +2452,9 @@ function builder(main, doc) {
         restore: () => { S.spec = JSON.parse(snapJson); },
         apply: opv => {
           const it = getItem(S.spec, key);
-          const vs = it.vertices.map(v => [...v]);
+          const vs = pieceOf(it).vertices.map(v => [...v]);
           for (const m of motion) vs[m.v] = m.origin.map((c, i) => Math.round((c + m.dir[i] * opv.amount) * 1e5) / 1e5);
-          it.vertices = vs;
+          setPiece(it, vs);
           changed(false, { inspector: false });
           return null;
         },
@@ -2100,12 +2499,16 @@ function builder(main, doc) {
         { label: 'Tail shape', icon: 'body', sub: ENDS.map(e => ({ label: e.tail || e.label, run: () => shapeEnd(false, { id: e.id }, true) })) },
         { label: 'Delete ring', icon: 'trash', keys: firstKey('delete'), run: () => run('delete') },
         { label: `Smooth the body: ${['off', '×2', '×4', '×8'][+getItem(S.spec, S.edit.key).smooth || 0]}`, icon: 'smooth', keys: firstKey('smoothBody'), run: () => run('smoothBody') });
-      if (k === 'shape') items.push({ label: 'Extrude', icon: 'extrude', keys: firstKey('extrude'), run: () => run('extrude') }, { label: 'Inset', icon: 'inset', keys: firstKey('inset'), run: () => run('inset') },
+      if (editPipe()) items.push({ label: 'Add a point at this end', icon: 'extrude', keys: firstKey('extrude'), run: () => run('extrude') }, { label: 'Add a point between', icon: 'loopcut', keys: firstKey('loopcut'), run: () => run('loopcut') },
+        { label: 'Delete points', icon: 'trash', keys: firstKey('delete'), run: () => run('delete') });
+      else if (k === 'shape') items.push({ label: 'Extrude', icon: 'extrude', keys: firstKey('extrude'), run: () => run('extrude') }, { label: 'Inset', icon: 'inset', keys: firstKey('inset'), run: () => run('inset') },
         { label: 'Loop cut', icon: 'loopcut', keys: firstKey('loopcut'), run: () => run('loopcut') }, { label: 'Merge', icon: 'merge', keys: firstKey('merge'), sub: [
           { label: 'At centre', run: () => shapeOp('merge', { mode: 'center' }) }, { label: 'At first', run: () => shapeOp('merge', { mode: 'first' }) },
           { label: 'At last', run: () => shapeOp('merge', { mode: 'last' }) }, { label: 'By distance', run: () => shapeOp('merge_distance', { distance: 0.001 }) }] },
         { label: 'Subdivide', icon: 'smooth', run: () => run('subdivideApply') }, { label: 'Make faces point outwards', icon: 'refresh', keys: firstKey('recalc'), run: () => run('recalc') },
         { label: 'Flip faces', icon: 'mirror', run: () => run('flip') },
+        { label: 'Round these edges', icon: 'smooth', run: () => run('roundEdges') },
+        getItem(S.spec, S.edit.key).recipe?.round ? { label: 'Keep these edges sharp', icon: 'edge', run: () => run('sharpEdges') } : null,
         { label: 'Delete', icon: 'trash', keys: firstKey('delete'), sub: [{ label: 'Vertices', run: () => shapeOp('delete', { what: 'verts' }) }, { label: 'Edges', run: () => shapeOp('delete', { what: 'edges' }) }, { label: 'Faces', run: () => shapeOp('delete', { what: 'faces' }) }] });
       if (k === 'wing') items.push({ label: 'Sweep', icon: 'wing', run: () => run('wingSweep') }, { label: 'Dihedral', icon: 'wing', run: () => run('wingDihedral') }, { label: 'Twist', icon: 'rotate', run: () => run('wingTwist') });
       items.push('sep', { label: 'Select all', keys: firstKey('selectAll'), run: () => run('selectAll') }, { label: 'Select none', keys: firstKey('selectNone'), run: () => run('selectNone') },
@@ -2123,6 +2526,8 @@ function builder(main, doc) {
     const items = any ? [
       { label: 'Move', icon: 'move', keys: firstKey('grab'), run: () => run('grab') },
       { label: 'Put on the skin', icon: 'magnet', keys: firstKey('onSkin'), disabled: !C.onSkin.enabled(), run: () => run('onSkin') },
+      { label: 'Lay flat on the skin', icon: 'magnet', keys: firstKey('layOn'), disabled: !C.layOn.enabled(), run: () => run('layOn') },
+      k?.startsWith('engine:') ? { label: 'Select its nozzle and parts too', icon: 'select', run: () => selectEngineParts() } : null,
       { label: 'Rotate', icon: 'rotate', keys: firstKey('rotate'), run: () => run('rotate') },
       { label: 'Scale', icon: 'scale', keys: firstKey('scale'), run: () => run('scale') },
       'sep',
@@ -2179,7 +2584,7 @@ function builder(main, doc) {
           fu.rings = (fu.rings || []).map(x => ({ ...x, z: r(x.z * f), y: r((x.y || 0) * f), width: r(x.width * f), height: r(x.height * f), ...(Array.isArray(x.points) ? { points: x.points.map(p => p.map(v => r(v * f))) } : {}) }));
         }
       }
-      for (const sh of s.shapes || []) { sh.position = sc(sh.position || [0, 0, 0]); sh.scale = (sh.scale || [1, 1, 1]).map(v => r(v * f)); }
+      for (const sh of s.shapes || []) { sh.position = sc(sh.position || [0, 0, 0]); sh.scale = (sh.scale || [1, 1, 1]).map(v => r(v * f)); if (sh.recipe) { resizeSteps(sh, f); bakePipe(sh); } }
       for (const w of s.wings || []) {
         if (w.kind === 'panels') {
           const c = panelsPivot(w.panels || []);
@@ -2196,12 +2601,23 @@ function builder(main, doc) {
       for (const l of s.lights || []) l.position = sc(l.position);
       for (const o of s.openings || []) { o.position = sc(o.position); for (const k of ['width_m', 'height_m', 'frame_m', 'depth_m', 'spacing_m']) if (o[k]) o[k] = r(o[k] * f); }
       if (s.cockpit) { s.cockpit.position = sc(s.cockpit.position); if (Array.isArray(s.cockpit.eye)) s.cockpit.eye = sc(s.cockpit.eye); }
+      learnRecipes();              // everything grew alike: the copies are where they belong
     }, true, { outline: true });
     vp.frameBox(null);
     toast(`Resized the plane by ${f}×.`, { action: { label: 'Undo', run: undo } });
   }
 
   // ------------------------------------------------------------ analysis, readouts and click-to-fix checks
+
+  // "Automatic" took another stock plane: say so, with the old one a tap away.
+  const builtOn = {}; let closeBuiltOn = null;
+  function sayBuiltOn(a) {
+    const said = followBuiltOn(builtOn, S.spec.donor, a?.donor);
+    if (!said) return;
+    closeBuiltOn?.(); closeBuiltOn = null;
+    if (said.to) closeBuiltOn = toast(`Now built on the ${donorName(said.to)}: its landing gear, weapon mounts, radar and sounds come with it.`, { timeout: 12000,
+      action: { label: `Keep the ${donorName(said.from)}`, run: () => { change(s => { s.donor = said.from; }); renderInspector_(); } } });
+  }
 
   let analyzeSeq = 0;
   const analyzeSoon = debounce(async () => {
@@ -2213,6 +2629,7 @@ function builder(main, doc) {
       S.analysis = a;
       fitStockCockpit(a?.flight?.stock_cockpit);
       vp.setAnalysis(a);
+      sayBuiltOn(a);
       renderReadouts();
       if (first) renderInspector_();
       else for (const el of $('#inspector').querySelectorAll('.live')) el.refresh?.(a);
@@ -2598,6 +3015,7 @@ function builder(main, doc) {
   async function save({ asNew = false, name = null, force = false } = {}) {
     if (S.saving) return false;
     if (S.modal) S.modal.confirm();
+    dropPiece();
     if (S.paint) await S.paint.flush();
     if (S.saving) return false;
     S.saving = true;
@@ -2716,11 +3134,13 @@ function builder(main, doc) {
     const typing = (ae?.tagName === 'INPUT' && TEXT_INPUTS.test(ae.type || 'text')) || /^(TEXTAREA|SELECT)$/.test(ae?.tagName || '') || !!ae?.isContentEditable;
     const k = e.key.toLowerCase();
     if (mod && k === 's') { e.preventDefault(); save(); return; }
-    if (S.modal) { if (S.modal.key(e)) e.preventDefault(); return; }
+    if (S.modal?.bothSides && !typing && e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.altKey) { e.preventDefault(); S.modal.bothSides(); return; }
+    if (S.modal && !typing) { if (S.modal.key(e)) e.preventDefault(); return; }
     if (typing) return;
     if (S.paint && !mod && S.paint.key(e)) { e.preventDefault(); return; }
     const code = e.code;
     if (S.pending && e.key === 'Escape') { e.preventDefault(); cancelPending(); $('#xf-readout').hidden = true; return; }
+    if (S.pending?.type === 'pipe' && (e.key === 'Enter' || e.key === 'Backspace')) { e.preventDefault(); if (e.key === 'Enter') finishPipe(); else if (S.pending.clicks.length) pipeBack(S.pending); return; }
     // Number pad 8/2/4/6 orbit (fixed keys).
     if (code === 'Numpad8' || code === 'Numpad2' || code === 'Numpad4' || code === 'Numpad6') {
       e.preventDefault();
@@ -2746,6 +3166,18 @@ function builder(main, doc) {
     else run(id);
   };
   const onKeyUp = e => { if (S.modal) S.modal.keyUp(e); };
+  // A part still following the mouse stays where it is once a box in the inspector is clicked: its keys (S, E, X...) belong to the box then.
+  $('#inspector').addEventListener('pointerdown', () => {
+    if (!inspPressed) {
+      inspPressed = true;
+      const up = () => { removeEventListener('pointerup', up, true); removeEventListener('pointercancel', up, true); inspPressed = false; inspectorFree(); };
+      addEventListener('pointerup', up, true); addEventListener('pointercancel', up, true);
+    }
+    S.modal?.confirm();
+  }, true);
+  $('#inspector').addEventListener('input', e => { if (e.target.matches(TYPED_IN)) inspTyping = e.target; }, true);
+  // (Enter on an unchanged number gives no "change")
+  for (const end of ['change', 'focusout', 'keydown']) $('#inspector').addEventListener(end, e => { if (e.target === inspTyping && (end !== 'keydown' || (e.key === 'Enter' && !e.target.matches('textarea')))) { inspTyping = null; inspectorFree(); } }, true);
   window.addEventListener('keydown', onKey);
   window.addEventListener('keyup', onKeyUp);
 
@@ -2760,9 +3192,10 @@ function builder(main, doc) {
   updateSaveState();
   updateStatus();
   updateViewName();
+  learnRecipes();
   S.hadParts = hasParts();
   $('#vp-empty').hidden = S.hadParts;
-  analyzeSoon.flush();
+  analyzeSoon.flush(); seatsSoon();
   if (doc.fromDraft && !S.planeId) draftSoon.cancel();
   firstRunTips(vpWrap, () => run('help'));
   loadMyParts();
@@ -2803,7 +3236,7 @@ function builder(main, doc) {
     destroy() {
       S.destroyed = true;
       S.paint?.drop();
-      analyzeSoon.cancel();
+      analyzeSoon.cancel(); seatsSoon.cancel(); closeSeats?.();
       closeMenu();
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('keyup', onKeyUp);

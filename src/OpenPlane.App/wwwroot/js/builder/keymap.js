@@ -22,6 +22,7 @@ export const COMMANDS = [
   ['rotate', 'Rotate', 'Transform', ['R']],
   ['scale', 'Scale', 'Transform', ['S']],
   ['onSkin', 'Put on the skin', 'Transform', ['Shift+G']],
+  ['layOn', 'Lay flat on the skin, where it is', 'Transform', ['Alt+G']],
   ['snap', 'Snapping', 'Transform', ['Shift+Tab']],
   ['selectAll', 'Select all', 'Select', ['A']],
   ['selectNone', 'Select none', 'Select', ['Alt+A']],

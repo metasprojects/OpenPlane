@@ -99,15 +99,18 @@ function dialPicture(item) {
   });
 }
 
+/** A screen's height for a width of 1 (InstrumentDef.ScreenHeight). */
+export const screenHigh = item => Math.max(0.2, Math.min(2, Number.isFinite(+item.aspect) && +item.aspect > 0 ? +item.aspect : 0.75));
+
 const ownPictures = new Map();      // the player's own layouts: the last few, as they change with every step
 /** The player's own page (a screen's) or the glass of a head-up display, with sample values. */
 function ownPicture(item, sight) {
   const readouts = readoutsOf(item), glass = item.kind === 'hud';
-  const key = JSON.stringify([glass, readouts, glass && sight ? sight.map(v => Math.round(v * 200)) : 0]);
+  const key = JSON.stringify([glass, item.aspect, readouts, glass && sight ? sight.map(v => Math.round(v * 200)) : 0]);
   let t = ownPictures.get(key);
   if (!t) {
     const c = document.createElement('canvas');
-    c.width = 512; c.height = glass ? 410 : 384;
+    c.width = 512; c.height = Math.round(512 * (glass ? 0.8 : screenHigh(item)));
     const g = c.getContext('2d');
     if (!glass) { g.fillStyle = '#050708'; g.fillRect(0, 0, c.width, c.height); }
     drawReadouts(g, c.width, c.height, readouts, sight);
@@ -120,8 +123,9 @@ function ownPicture(item, sight) {
 }
 
 /** A screen's page with sample readings, laid out as in the game (CockpitDisplays.AddScreenPage). */
-function pagePicture(page) {
-  return picture(`page|${page || ''}`, 384, 288, (g, w, h) => {
+function pagePicture(page, high = 0.75) {
+  return picture(`page|${page || ''}|${high}`, 384, Math.round(384 * high), (g, w, h) => {
+    const u = Math.min(h, w * 0.75);
     const green = '#73ff8c', dim = '#1d5a2b';
     g.fillStyle = page ? '#050708' : '#0c3315'; g.fillRect(0, 0, w, h);
     const say = (t, x, y, px, colour = green) => { type(g, px); g.fillStyle = colour; g.fillText(t, x, y); };
@@ -130,7 +134,7 @@ function pagePicture(page) {
     const cx = w / 2, cy = h / 2;
     switch (page) {
       case 'flight': {
-        const r = h * 0.32;
+        const r = u * 0.32;
         g.save(); g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.clip();
         g.fillStyle = '#1f52ad'; g.fillRect(cx - r, cy - r, 2 * r, r); g.fillStyle = '#663d1a'; g.fillRect(cx - r, cy, 2 * r, r);
         for (const k of [-2, -1, 1, 2]) line(cx - r * 0.22, cy + k * r * 0.28, cx + r * 0.22, cy + k * r * 0.28, '#ffffffaa', 1.5);
@@ -150,7 +154,7 @@ function pagePicture(page) {
         break;
       }
       case 'nav': {
-        const r = h * 0.3, y = h * 0.45;
+        const r = u * 0.3, y = h * 0.45;
         ring(cx, y, r);
         for (let d = 0; d < 360; d += 30) line(cx + Math.sin(d * Math.PI / 180) * r, y - Math.cos(d * Math.PI / 180) * r, cx + Math.sin(d * Math.PI / 180) * r * 0.88, y - Math.cos(d * Math.PI / 180) * r * 0.88, dim);
         line(cx, y, cx - r * 0.55, y - r * 0.68, '#ff5940', 6);
@@ -223,10 +227,11 @@ export function buildInstrument(item, std, shade, eye = null) {
       break;
     }
     case 'screen': {
-      box(size * 1.1, size * 0.85, 0.01, dark(), -0.006);
-      box(size, size * 0.75, 0.002, dark());
+      const high = screenHigh(item);
+      box(size * 1.1, size * (high + 0.1), 0.01, dark(), -0.006);
+      box(size, size * high, 0.002, dark());
       const page = (item.pages || []).find(Boolean) || item.reads;
-      put(sheet(new THREE.PlaneGeometry(size * 0.98, size * 0.735)), lit(page === 'own' ? ownPicture(item) : pagePicture(page), 0.75), 0.0014);
+      put(sheet(new THREE.PlaneGeometry(size * 0.98, size * high * 0.98)), lit(page === 'own' ? ownPicture(item) : pagePicture(page, high), 0.75), 0.0014);
       break;
     }
     case 'hud': {

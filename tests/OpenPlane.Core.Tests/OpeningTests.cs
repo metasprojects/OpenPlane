@@ -57,6 +57,30 @@ namespace OpenPlane.Core.Tests
             Assert.DoesNotContain(p.Notes, n => n.ItemId == "w");
         }
 
+        /// <summary>A wheel well cuts the belly, not the door that lies over it.</summary>
+        [Theory]
+        [InlineData(MotionDef.Gear, true)]
+        [InlineData(MotionDef.Bay, true)]
+        [InlineData(null, false)]
+        public void ADoorOverAWellStaysWhole(string? driver, bool whole)
+        {
+            var o = One(OpeningSpec.Hole); o.FrameM = 0; o.DepthM = 0.3;
+            var s = Tube(o);
+            var door = new ShapeSpec
+            {
+                Id = "door", Name = "Door", Source = "mesh", Position = new[] { 1.305, 0.1, 2.0 },
+                Vertices = new[] { -1, 1 }.SelectMany(z => new[] { (-1, -1), (1, -1), (1, 1), (-1, 1) }.Select(c => new[] { c.Item1 * 0.006, c.Item2 * 0.4, z * 0.4 })).ToList(),
+                Faces = new List<int[]> { new[] { 0, 3, 2, 1 }, new[] { 4, 5, 6, 7 }, new[] { 0, 1, 5, 4 }, new[] { 2, 3, 7, 6 }, new[] { 1, 2, 6, 5 }, new[] { 0, 4, 7, 3 } },
+            };
+            if (driver != null) door.Motion = new MotionDef { Driver = driver };
+            s.Shapes.Add(door);
+            var with = DesignGenerator.Generate(s, new List<MeshData>());
+            s.Openings.Clear();
+            var plain = DesignGenerator.Generate(s, new List<MeshData>());
+            var a = with.Meshes.Single(m => m.Name == "Door"); var b = plain.Meshes.Single(m => m.Name == "Door");
+            Assert.Equal(whole, a.Triangles.Length == b.Triangles.Length);
+        }
+
         [Fact]
         public void AHoleHasWallsAndAFloorAndFacesIn()
         {

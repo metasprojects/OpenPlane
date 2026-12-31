@@ -22,7 +22,7 @@ namespace OpenPlane.Mod
         /// <summary>The afterburners of every nozzle (a private class of the game's).</summary>
         private static List<object> Burners(GameObject prefab)
             => prefab.GetComponentsInChildren<JetNozzle>(true).SelectMany(BurnersOf).ToList();
-        private static IEnumerable<object> BurnersOf(JetNozzle n)
+        internal static IEnumerable<object> BurnersOf(JetNozzle n)
             => PlaneSystems.Get(n, "afterburners") is Array a ? a.Cast<object>().Where(b => b != null) : Enumerable.Empty<object>();
         private static float F(object o, string name) => (float)PlaneSystems.Get(o, name)!;
 
@@ -226,7 +226,7 @@ namespace OpenPlane.Mod
             if (nozzles.Any(n => Mathf.Abs(F(n.nozzle, "pitchThrust")) > 0.01f)) { notes.Add("exhausts: stock places kept (they lift this stock plane too)"); return; }
             var share = EngineExits.Share(nozzles.Select(n => (double)root.InverseTransformPoint(n.thrust!.position).x).ToList(), exits.Select(e => e.Position[0]).ToList());
             var said = new List<string>();
-            int copies = 0;
+            int copies = 0, glows = 0;
             for (int i = 0; i < nozzles.Count; i++)
             {
                 var (nozzle, thrust) = nozzles[i];
@@ -248,20 +248,26 @@ namespace OpenPlane.Mod
                 foreach (var (t, from) in flames)
                 {
                     var fr = t.GetComponent<Renderer>();
-                    float stockR = FlameRadius(fr);
+                    var shape = t.GetComponent<MeshFilter>()?.sharedMesh != null ? t.GetComponent<MeshFilter>().sharedMesh.bounds : new Bounds();
+                    var turn = t.localRotation;
+                    // Its half sizes along its holder's axes (some stock flames are drawn turned).
+                    Vector3 half = Vector3.zero, mid = turn * new Vector3(shape.center.x, shape.center.y, 0);
+                    for (int a = 0; a < 3; a++) { var ax = turn * (Vector3.right * (a == 0 ? 1 : 0) + Vector3.up * (a == 1 ? 1 : 0) + Vector3.forward * (a == 2 ? 1 : 0)) * shape.extents[a]; half += new Vector3(Mathf.Abs(ax.x), Mathf.Abs(ax.y), Mathf.Abs(ax.z)); }
+                    var frame = t.parent != null ? t.parent.rotation : root.rotation;
                     for (int k = 0; k < places.Count; k++)
                     {
                         // The game sets the flame's own scale every frame, so the size sits on a holder.
-                        float size = stockR > 0.01f ? Mathf.Clamp(places[k].r / stockR, 0.3f, 3f) : 1f;
+                        var fit = EngineExits.FlameSize(half.x, half.y, places[k].r);
+                        var size = new Vector3((float)fit[0], (float)fit[1], (float)fit[2]);
                         var holder = new GameObject("OpenPlane flame").transform;
                         holder.SetParent(nozzle.transform, false);
-                        holder.SetPositionAndRotation(places[k].at, t.parent != null && k == 0 ? t.parent.rotation : root.rotation);
-                        holder.localScale = Vector3.one * size;
+                        holder.SetPositionAndRotation(places[k].at, frame);
+                        holder.localScale = size;
                         if (k == 0)
                         {
-                            var turn = t.localRotation;
                             t.SetParent(holder, false);
-                            t.localPosition = holder.InverseTransformVector(from) * size;
+                            // As far behind the nozzle as on the stock plane, and on its axis (a stock flame can sit beside its thrust).
+                            t.localPosition = new Vector3(-mid.x, -mid.y, (Quaternion.Inverse(frame) * from).z);
                             t.localRotation = turn;
                             Effects.Add(fr);
                         }
@@ -269,7 +275,6 @@ namespace OpenPlane.Mod
                         {
                             var copy = new GameObject("OpenPlane flame copy");
                             copy.transform.SetParent(holder, false);
-                            holder.rotation = t.parent!.rotation;
                             copy.transform.localPosition = t.localPosition; copy.transform.localRotation = t.localRotation;
                             copy.AddComponent<MeshFilter>().sharedMesh = t.GetComponent<MeshFilter>()?.sharedMesh;
                             var r = copy.AddComponent<MeshRenderer>();
@@ -280,16 +285,36 @@ namespace OpenPlane.Mod
                         }
                     }
                 }
+                foreach (var b in burners)
+                {
+                    // The hot inside of the stock nozzle: it stayed where the stock plane has it, as glowing balls in the air.
+                    if (!(PlaneSystems.Get(b, "nozzleGlowRenderer") is Renderer hot) || hot == null || hot.sharedMaterial == null) continue;
+                    if (hot.GetComponent<MeshFilter>() is MeshFilter shown) shown.sharedMesh = _nothing != null ? _nothing : (_nothing = new Mesh { name = "openplane-hidden" });
+                    else if (hot is SkinnedMeshRenderer skinned) skinned.sharedMesh = null;
+                    _heat = _heat != null ? _heat : NozzleGlow.Heat(); _cup = _cup != null ? _cup : NozzleGlow.Cup();
+                    // The stock glow's own shader reads the stock nozzle's picture, not ours: on our shape it stayed dark in the middle.
+                    var heat = NozzleGlow.HeatMaterial(hot.sharedMaterial, _heat);
+                    foreach (var (at, r) in places)
+                    {
+                        var go = new GameObject("OpenPlane glow");
+                        go.transform.SetParent(nozzle.transform, false);
+                        go.transform.SetPositionAndRotation(at, root.rotation);
+                        go.transform.localScale = Vector3.one * r;
+                        go.AddComponent<MeshFilter>().sharedMesh = _cup;
+                        var mr = go.AddComponent<MeshRenderer>();
+                        mr.sharedMaterial = heat; mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; mr.receiveShadows = false; mr.enabled = false;
+                        go.AddComponent<NozzleGlow>().Source = hot;
+                        Effects.Add(mr);
+                        glows++;
+                    }
+                }
                 said.Add($"{nozzle.name} {root.InverseTransformPoint(old).ToString("0.0")} -> {root.InverseTransformPoint(middle).ToString("0.0")}");
             }
-            notes.Add($"exhausts at the design's nozzles: {string.Join(", ", said)}{(copies > 0 ? $"; {copies} more flames" : "")}");
+            notes.Add($"exhausts at the design's nozzles: {string.Join(", ", said)}{(copies > 0 ? $"; {copies} more flames" : "")}{(glows > 0 ? $"; {glows} glowing insides" : "")}");
         }
 
-        private static float FlameRadius(Renderer r)
-        {
-            var mesh = r.GetComponent<MeshFilter>()?.sharedMesh;
-            return mesh == null ? 0 : Mathf.Min(mesh.bounds.extents.x, mesh.bounds.extents.y);
-        }
+        private static Mesh? _nothing, _cup;
+        private static Texture2D? _heat;
 
         /// <summary>Nozzles that turn with the stick, as far as the design says (nothing said: as on the stock plane).</summary>
         internal static void Vectoring(GameObject prefab, AircraftDesign design, List<string> notes)

@@ -26,10 +26,14 @@ namespace OpenPlane.Core.Builder
             var flight = FlightModel.Analyze(d, gen.Meshes);
             var stats = DesignStats.Compute(d, gen.Meshes);
 
-            var bodyTris = new List<(Vec3 a, Vec3 b, Vec3 c)>();
-            foreach (var m in gen.Meshes)
-                for (int i = 0; i + 2 < m.Triangles.Length; i += 3)
-                    bodyTris.Add((FuselageLoft.Vertex(m.Vertices, m.Triangles[i]), FuselageLoft.Vertex(m.Vertices, m.Triangles[i + 1]), FuselageLoft.Vertex(m.Vertices, m.Triangles[i + 2])));
+            var bodyTris = Triangles(gen.Meshes);
+            // The bodies alone, without details such as wingtip rails: they say how wide the plane's middle is, and hold the legs.
+            var hullTris = bodyTris;
+            if (bare.Fuselages.Count > 0 && bare.Shapes.Count > 0)
+            {
+                bare.Shapes.Clear();
+                hullTris = Triangles(DesignGenerator.Generate(bare, sourceMeshes).Meshes);
+            }
             var wingTris = new List<(Vec3 a, Vec3 b, Vec3 c)>();
             foreach (var w in d.Wings)
             {
@@ -73,15 +77,20 @@ namespace OpenPlane.Core.Builder
             noseGearZ = System.Math.Max(noseGearZ, cg.Z + 0.12 * length);
             noseGearZ = System.Math.Min(noseGearZ, noseZ - 0.05 * length);
 
-            double halfWidth = SectionHalfWidth(bodyTris, mainZ);
+            double halfWidth = SectionHalfWidth(hullTris, mainZ);
             double halfTrack = System.Math.Max(System.Math.Max(0.5 * hCg, 0.85 * halfWidth), 0.6);
             if (stats.SpanM > 0) halfTrack = System.Math.Min(halfTrack, 0.3 * stats.SpanM);
             halfTrack = System.Math.Round(halfTrack, 2);
+            // Out on the wing with a body further in: under that body instead, as long as the plane still stands wide enough.
+            double least = System.Math.Max(0.5 * hCg, 0.6);
+            if (LowestHit(hullTris, halfTrack, mainZ) == null)
+                for (double x = halfTrack - 0.05; x >= least; x -= 0.05)
+                    if (LowestHit(hullTris, x, mainZ) != null) { halfTrack = System.Math.Round(LowestHit(hullTris, x - 0.1, mainZ) != null ? System.Math.Max(least, x - 0.1) : x, 2); break; }
 
             // Mount each strut a little inside the lowest skin above it (fuselage first, then wing).
             double Mount(double x, double z)
             {
-                double? y = LowestHit(bodyTris, x, z) ?? LowestHit(wingTris, x, z);
+                double? y = LowestHit(hullTris, x, z) ?? LowestHit(bodyTris, x, z) ?? LowestHit(wingTris, x, z);
                 return (y ?? cg.Y - 0.3) + 0.05;
             }
             double mainMount = Mount(halfTrack, mainZ), noseMount = Mount(0, noseGearZ);
@@ -103,6 +112,15 @@ namespace OpenPlane.Core.Builder
                     WheelRadius = wheel, Travel = R(0.2 * mainStrut), Steerable = false, Brakes = true, Retractable = true,
                 },
             };
+        }
+
+        private static List<(Vec3 a, Vec3 b, Vec3 c)> Triangles(IEnumerable<MeshData> meshes)
+        {
+            var list = new List<(Vec3 a, Vec3 b, Vec3 c)>();
+            foreach (var m in meshes)
+                for (int i = 0; i + 2 < m.Triangles.Length; i += 3)
+                    list.Add((FuselageLoft.Vertex(m.Vertices, m.Triangles[i]), FuselageLoft.Vertex(m.Vertices, m.Triangles[i + 1]), FuselageLoft.Vertex(m.Vertices, m.Triangles[i + 2])));
+            return list;
         }
 
         private static void AddQuad(List<(Vec3, Vec3, Vec3)> list, double[] a, double[] b, double[] c, double[] d)

@@ -15,6 +15,12 @@ export function layout(analysis) {
   return { nose, tail, cgZ: cg[2], cgY: cg[1], length, bottom: has ? min[1] : -0.6, top: has ? max[1] : 0.6 };
 }
 
+/** A plain box made of rings, to stretch and shape into any body. */
+export function boxBody(analysis) {
+  const ring = z => ({ z, y: 0, width: 1.4, height: 1.2, roundness: 0 });
+  return { ...fuselage(analysis), name: 'Body', rings: [ring(2), ring(-2)] };
+}
+
 export function fuselage(analysis) {
   const L = layout(analysis);
   const empty = !analysis?.stats || (analysis.stats.length_m || 0) < 0.5;

@@ -63,6 +63,14 @@ export function faceAlong(d) {
   return eulerToQuat([tilt, turn, 0]).map(x => Math.round(x * 1e6) / 1e6);
 }
 
+/** Three angles that turn something made facing -z (as a cockpit panel does) so that it faces along `d`, upright; null for no direction. */
+export function faceBack(d) {
+  const L = Math.hypot(...d);
+  if (L < 1e-6) return null;
+  const u = d.map(v => v / L), DEG = 180 / Math.PI, r = v => Math.round(v * 100) / 100;
+  return [r(90 - Math.acos(Math.max(-1, Math.min(1, u[1]))) * DEG), r(Math.hypot(u[0], u[2]) > 1e-9 ? Math.atan2(-u[0], -u[2]) * DEG : 0), 0];
+}
+
 export const quatConj = q => [-q[0], -q[1], -q[2], q[3]];
 
 export const isTurned = deg => !!deg && deg.length >= 3 && (+deg[0] !== 0 || +deg[1] !== 0 || +deg[2] !== 0);

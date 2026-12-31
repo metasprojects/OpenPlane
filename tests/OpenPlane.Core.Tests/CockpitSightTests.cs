@@ -56,7 +56,7 @@ namespace OpenPlane.Core.Tests
         public void EveryKitCanBeSeenFromTheSeat()
         {
             var wrong = new List<string>();
-            foreach (var kit in new[] { CockpitKits.AnalogJet, CockpitKits.Glass, CockpitKits.Helicopter })
+            foreach (var kit in new[] { CockpitKits.AnalogJet, CockpitKits.Glass, CockpitKits.StrikeFighter, CockpitKits.Helicopter })
             {
                 var s = Templates.Fighter();
                 Assert.True(CockpitKits.Apply(s, kit));

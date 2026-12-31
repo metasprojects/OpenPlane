@@ -26,7 +26,7 @@ const rough = (x, y, z, s) => (noise(x, y, z, s) * 2 + noise(x * 2.03 + 7.1, y *
 
 export const PATTERNS = [
   ['solid', 'One colour'], ['blotch', 'Blotches (woodland)'], ['splinter', 'Splinter'], ['digital', 'Digital'], ['stripes', 'Tiger stripes'],
-  ['fade', 'Fade, top to belly'],
+  ['fade', 'Fade, top to belly'], ['swept', 'Swept bands (display paint)'],
 ];
 
 /** Ready-made schemes: { name, type, colors, size (m), soft (0..1), belly }. */
@@ -39,15 +39,16 @@ export const SCHEMES = [
   { name: 'Digital grey', type: 'digital', colors: ['#959ca1', '#7a8389', '#5e676d'], size: 2.6, soft: 0, belly: '#a9b0b5' },
   { name: 'Navy', type: 'fade', colors: ['#2d3f52', '#70828f', '#c3cbcf'], size: 1, soft: 0.6, belly: null },
   { name: 'Tiger', type: 'stripes', colors: ['#d9a441', '#1d1d1f'], size: 1.5, soft: 0.05, belly: '#e8dfc8' },
+  { name: 'Display', type: 'swept', colors: ['#14181f', '#8e1720', '#c79a3e'], size: 1.6, soft: 0, belly: null },
   { name: 'Night', type: 'solid', colors: ['#25282c'], size: 1, soft: 0, belly: null },
 ];
 
 /**
  * A scheme as a function: (x, y, z, up, out) puts the colour (0..255 each) at a point of the plane into `out`; `up` is how
  * much the skin faces the sky there (-1..1). `size` is about how large its patches are, in metres; `height` [low, high] is
- * the plane's, for fades.
+ * the plane's, for fades, and `along` [tail, nose] for bands that lie at its ends.
  */
-export function pattern({ type, colors, size = 2, soft = 0.1, belly = null, seed = 1 }, height = [-1, 1]) {
+export function pattern({ type, colors, size = 2, soft = 0.1, belly = null, seed = 1 }, height = [-1, 1], along = [-9, 9]) {
   const list = colors.map(rgbOf), n = list.length, k = 1 / Math.max(0.05, size), under = belly ? rgbOf(belly) : null;
   const edge = 0.004 + 0.12 * soft;
   const mix = (out, c, t) => { for (let i = 0; i < 3; i++) out[i] += (c[i] - out[i]) * t; };
@@ -81,6 +82,14 @@ export function pattern({ type, colors, size = 2, soft = 0.1, belly = null, seed
       const wave = Math.sin((z * k + bend) * Math.PI * 2) * 0.5 + 0.5, thick = 0.42 + 0.35 * noise(x * k * 1.3, y * k * 1.3, z * k * 0.6, seed + 5);
       const i = 1 + (Math.abs(Math.floor(z * k + bend)) % Math.max(1, n - 1));
       if (n > 1) mix(out, list[i], smooth(1 - thick - edge, 1 - thick + edge, wave));
+    },
+    swept: (x, y, z, up, out) => {
+      // The tail and the nose in the second colour, with a pinstripe of the third and one more band ahead of it; the edges run
+      // back over the wings and forward up the fins.
+      const long = Math.max(1, along[1] - along[0]), v = z + Math.abs(x) * 0.62 - (y - (height[0] + height[1]) / 2) * 0.45, tail = along[0] + long * 0.36, nose = along[0] + long * 0.93, w = size / 10, c = list[0], d = list[1] || c, l = list[2] || d;
+      const q = v - tail, in1 = q < 0 || v > nose, in2 = q > w * 2.2 && q < w * 5.2, line = (q >= 0 && q < w * 0.8) || (v <= nose && v > nose - w * 0.8) || (q > w * 6.4 && q < w * 7);
+      const p = line ? l : in1 || in2 ? d : c;
+      out[0] = p[0]; out[1] = p[1]; out[2] = p[2];
     },
     fade: (x, y, z, up, out) => {
       // Dark above, light below: by which way the skin faces, and a little by height.

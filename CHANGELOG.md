@@ -1,5 +1,80 @@
 # Changelog
 
+## 0.2.5 (2026-12-31)
+
+Fixed first:
+
+- Planes lighter than the plane they are based on lost their cannon and tail hook in the game. They have both again.
+- Afterburners: the glow sat where the stock plane has its nozzles, as bright balls in the air beside yours, and the flame could be
+  nearly twice as wide as the nozzle. Every nozzle now glows from the inside, white-hot to red,
+  as hard as the engine burns, and its flame fits it.
+- Wrecks: when a plane broke, a second, black copy of its body flew off with the cockpit. Now the body breaks where the plane breaks,
+  each piece once, and your own paint chars like the game's does.
+- With "Automatic", making a plane longer or shorter could quietly put it on another stock plane, with other landing gear, weapon mounts,
+  radar and sounds. The app now says so and keeps the old one with one tap.
+- The carrier tail hook could hang in the gap between two nozzles. It hangs under the body now, or where you put the arrestor hook
+  detail, and is made bigger when a high tail needs it.
+- An all-moving tail that rolls the plane as well as pitching it could end up on the stock plane's flaps in the game. The plane flew, but
+  dropped its nose when it slowed down to land. What steers the nose now always goes on a part that moves with the stick.
+
+Building shapes:
+
+- Round the edges of a shape: every sharp one with one tick, or only the ones you choose in Edit mode. Set how wide and how round.
+- Pipes, wires and flat strips: click points on the plane and the line follows its skin (Add, Detail). Change the thickness
+  afterwards, and move, add or remove its points in Edit mode.
+- Copy a shape in a row or a ring, up to 200 of them: nozzle petals, bolts, vents. The copies stand on the skin and turn with it,
+  and move along when you move the first one. Change how many there are, how far apart, which way they run or what the ring goes about.
+- All of these numbers stay with the plane: change them whenever you like, or make it an ordinary shape to edit every corner.
+- Bodies: a new cross-section, "Blended shoulders": the body runs out into a thin edge on both sides, the way a fighter's wing
+  grows out of it. Set how wide the body is, how high the edge lies and how thick it is, and blend from one ring to another.
+- A fitted canopy has sizes now: how far it reaches ahead and behind, its width and height, and two, one or no bows in the glass.
+- Details for modern jets (Add, Detail, Fighter jet): saw-toothed gear doors that open with the wheels, a gun mouth, an arrestor
+  hook, flap jack fairings, glowing formation strips, a faceted sensor window, a skin camera, a missile rail, a tail pod, a splitter
+  plate for an intake and a nozzle petal to copy in a ring.
+- Wheel wells (Add, Window or hole), and a door over a well stays whole: the well is cut into the belly, not into its door.
+- A fourth cockpit kit, "Strike fighter", laid out like a real one: two square screens with keys all round under a hood that wraps
+  round them, a keypad below the head-up display, the map between your knees, an engine screen, standby dials, a threat screen,
+  striped handles, a side stick, and lettering on every panel.
+- "Draw the skin" in the paint tools: panel lines that follow the frames, ribs and spars of your plane, screws, hatches, gaps round
+  the control surfaces, oil, soot and service lettering, in one press, over any paint. It looks used, not drawn: a few strong seams
+  among faint ones, paint faded in soft clouds, touched-up spots, a radar cover with its own joint, and darker wing edges and tips.
+- Fixed: soft paint got bands of pink and green when the sheet was saved. It keeps its colour now.
+- Fixed: a leaning fin took the belly colour on its outer side when you painted the whole plane.
+- "Seat the pilot" puts the pilot as low as in a real fighter, the body's edge at the shoulder. The panel and the canopy follow, and a note tells you when they sit too high.
+- Cockpit kits stand in the plane now: a cowl joins the panel to the body and the nose, and side panels with air vents close it to the walls.
+- A Lettering tool in Paint: your own words or a warning sign, painted on where you click, on both sides at once.
+- The paint brush goes down to 4 mm, thin enough to draw a panel line by hand (click, then hold Shift and click where it ends).
+- Lettering and signs on the skin are sharp and whole at small sizes, and follow the edge of the body wherever the pilot sits.
+- Move one ring of a body to the side, or lean it: raked and swept intake lips, slanted nozzles, and ducts that run from the cheeks to the middle.
+- "Box body" in the Add menu: a plain box made of rings that you stretch and shape into a whole plane.
+- Radar: the builder also shows how far off your plane is seen with weapons hanging outside. Weapons in a bay add nothing.
+- Radar: open bay doors and lowered gear make your plane easier to see while they are open, most from below and the side.
+- Cockpit parts one at a time (Add, Cockpit part): your own words and placards, switch and breaker panels, knobs and buttons with names you choose, a keypad, a screen frame with keys, an arming panel, warning stripes. Click where they go on the panel; Shift+click takes another.
+- Balance: put the centre of gravity where you want it, or press "Balance it for me". It says in plain words how the plane will feel.
+- Change a body or a wing and the app tells you which details no longer sit on it. One tap takes them along, as deep and at the same angle as before.
+- "Lay flat on the skin" (Alt+G): details that hang in the air or sink into the plane go onto the skin where they are. It works on many at once.
+- An engine can bring its nozzle and petals along: one button selects them all, so they move together.
+- "Straight back" on a body ring gives every ring behind it the same width, for a body that runs straight to the tail.
+- Drawn panel lines and hatches go by how wide the body really is at each place: a thin tail gets a few clean seams, not a bunch of squeezed rings.
+- Details lie flush: gear doors, lights and vents stood up to 5 cm proud after "Put on the skin".
+- Placing details is faster: Shift+click leaves one and hands you the next, turned and sized the same; M puts it on both sides.
+- Painting the whole plane leaves bare metal and dark glass as they are: sensors, nozzles, gun plates. A fill still paints them one by one.
+- Service lettering on the skin keeps clear of details such as a gun's mouth, and never folds over a sharp edge.
+- Auto-place all gear puts the main legs under the body or the intakes when there is room, not out by the wingtip rails.
+- A mirrored body drawn off to one side now shows its other half in the builder, as it always did in the game.
+- Changing the shoulder numbers of a body ring no longer shrinks it a little each time.
+- Wing panels can stand at any angle (up to 90 degrees either way): belly strakes, wing fences, V-tails under the body.
+- Bodies with 64 sides ("Finest").
+- Changing the number of sides no longer shrinks a body with its own cross-section.
+- A display paint scheme: swept bands with a pinstripe over the tail and nose, in your colours.
+- A broad canopy frame with grips and mirrors, as fighters have. Its bows are slim so the pilot sees past them, stand in the rails, and have their own width setting.
+- Screens can be any height for their width: square, wide or tall.
+- The builder draws landing gear as real legs with a piston, links, brace and rims instead of a stick and a wheel.
+- Fixed: slits in the front corners of an opened cockpit, and wall pipes that floated above the sill in a sloping nose.
+- Fixed: letters went missing when you typed a name right after adding a hole or detail that still followed the mouse.
+- Fixed: a number typed quickly after changing another one could get lost.
+- Fixed: a gear door or other moving shape left its hinge behind when you typed a new position, rotation or size for it.
+
 ## 0.2.4 (2026-12-23)
 
 Cockpits and getting started:

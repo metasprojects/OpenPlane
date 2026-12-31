@@ -698,11 +698,12 @@ namespace OpenPlane.Mod
                     }
                     case "screen":
                     {
-                        Part(root, "frame", Box(new Vector3(size * 1.1f, size * 0.85f, 0.01f)), bezel, new Vector3(0, 0, -0.006f), Quaternion.identity);
+                        float high = (float)ins.ScreenHeight();
+                        Part(root, "frame", Box(new Vector3(size * 1.1f, high + size * 0.1f, 0.01f)), bezel, new Vector3(0, 0, -0.006f), Quaternion.identity);
                         // A screen with a page is dark behind it, so the page reads; a plain screen glows green.
                         var pages = ins.AllPages();
-                        void Page(Transform on, string page) { if (page == InstrumentDef.OwnPage) AddOwnPage(on, ins, size, size * 0.75f, mats); else AddScreenPage(on, page, size, mats); }
-                        Part(root, "display", Box(new Vector3(size, size * 0.75f, 0.002f)), pages.Count == 0 ? screen : face, Vector3.zero, Quaternion.identity);
+                        void Page(Transform on, string page) { if (page == InstrumentDef.OwnPage) AddOwnPage(on, ins, size, high, mats); else AddScreenPage(on, page, size, high, mats); }
+                        Part(root, "display", Box(new Vector3(size, high, 0.002f)), pages.Count == 0 ? screen : face, Vector3.zero, Quaternion.identity);
                         try
                         {
                             if (pages.Count == 1) Page(root, pages[0]);

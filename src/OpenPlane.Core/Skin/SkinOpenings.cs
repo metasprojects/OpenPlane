@@ -128,7 +128,7 @@ namespace OpenPlane.Core.Skin
             if (jobs.Count == 0) return;
             var bodies = new List<(int at, Body body)>();
             for (int i = 0; i < meshes.Count; i++)
-                if (meshes[i].Role == null && Around(meshes[i], jobs) is Body b) bodies.Add((i, b));
+                if (meshes[i].Role == null && !(meshes[i].Motion?.Driver is MotionDef.Gear or MotionDef.Bay) && Around(meshes[i], jobs) is Body b) bodies.Add((i, b));
             double low = 0;
             foreach (var j in jobs)
             {

@@ -44,6 +44,36 @@ namespace OpenPlane.Core.Tests
             Assert.True(shorts.Count == 0, string.Join(", ", shorts));
         }
 
+        /// <summary>The panel stands in a cowl that comes down to the body's edge and runs forward onto the nose: nothing floats.</summary>
+        [Theory, InlineData(CockpitKits.AnalogJet), InlineData(CockpitKits.Glass), InlineData(CockpitKits.StrikeFighter)]
+        public void ThePanelStandsInACowl(string kind)
+        {
+            var s = Templates.Fighter();
+            CanopyFit.Apply(s); CockpitKits.Seat(s); Assert.True(CockpitKits.Apply(s, kind));
+            var g = DesignGenerator.Generate(s); var o = OpenPlane.Core.Skin.CockpitOpening.Plan(g.Design, g.Meshes)!;
+            var eye = s.Cockpit!.EyeOrDefault(); var cowl = s.Shapes.First(x => x.Id == "ck-cowl");
+            var at = cowl.Vertices.Select(v => new[] { v[0] + cowl.Position[0], v[1] + cowl.Position[1], v[2] + cowl.Position[2] }).ToList();
+            Assert.True(at.Min(v => v[1]) < o.SideSill(eye[2] + 0.63) + 0.005, "it stops above the body's edge");
+            var tip = at.OrderByDescending(v => v[2]).First();
+            Assert.True(tip[2] > eye[2] + 0.85, "it doesn't reach the nose");
+            Assert.True(at.Where(v => v[2] > tip[2] - 0.01).Max(v => v[1]) < (o.SkinAt(eye[0], tip[2]) ?? 9) + 0.03, "it ends in the air");
+            Inside(s, "cowl " + kind);
+        }
+
+        /// <summary>"Seat the pilot": the body's edge comes to the shoulder from a seat too high or too low, and kit and canopy follow.</summary>
+        [Theory, InlineData(0.20), InlineData(-0.10)]
+        public void ThePilotIsSeatedAtTheShoulder(double off)
+        {
+            var s = Templates.Fighter(); CockpitKits.Seat(s);
+            var eye = s.Cockpit!.EyeOrDefault(); double right = eye[1];
+            s.Cockpit.Eye = new[] { eye[0], eye[1] + off, eye[2] };
+            CanopyFit.Apply(s); CockpitKits.Apply(s, CockpitKits.Glass);
+            Assert.NotNull(CockpitKits.Seat(s));
+            Assert.InRange(s.Cockpit.EyeOrDefault()[1], right - 0.03, right + 0.03);
+            Assert.InRange(s.Instruments.First(i => i.Id == "ck-mfd-c").Position[1], right - 0.36, right - 0.24);
+            Inside(s, "seated");
+        }
+
         [Fact]
         public void ASlimNoseGetsASmallerPanel()
         {

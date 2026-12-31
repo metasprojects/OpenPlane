@@ -35,6 +35,8 @@ namespace OpenPlane.Core.Physics
         public string? HudBehind { get; set; }
         /// <summary>From the eye up to the canopy or the roof (m); null in an open cockpit.</summary>
         public double? HeadroomM { get; set; }
+        /// <summary>How far the body's edge beside the pilot lies below the eye (m); null without an open cockpit.</summary>
+        public double? SillM { get; set; }
         public List<SeenInstrument> Instruments { get; set; } = new List<SeenInstrument>();
 
         private const string SkinName = "the plane's skin";
@@ -101,6 +103,7 @@ namespace OpenPlane.Core.Physics
             }
 
             var s = new CockpitSight();
+            if (opening != null) s.SillM = System.Math.Round(eye.Y - opening.SideSill(eye.Z), 3);
             // Down over the nose: the middle of three looks, so a thin post in the way doesn't decide it; nor does a thin bar across.
             var downs = new List<double>();
             foreach (double yaw in new[] { -4.0, 0, 4 })
@@ -186,6 +189,8 @@ namespace OpenPlane.Core.Physics
                 yield return new FlightCheck { Level = CheckLevel.Warning, Message = $"{(HudBehind == SkinName ? "The plane's skin" : HudBehind)} stands in front of the head-up display ({(1 - HudClear) * 100:0} % of it). Raise the pilot's eye, or lower what is in the way." };
             if (HeadroomM < Helmet)
                 yield return new FlightCheck { Level = CheckLevel.Note, Message = $"The pilot's helmet touches the canopy: there are {HeadroomM * 100:0} cm above the eye and a helmet needs about {Helmet * 100:0}. Lower the seat and eye, or fit the canopy again." };
+            if (SillM > Builder.CockpitKits.SillTooLow && Instruments.Count > 0)
+                yield return new FlightCheck { Level = CheckLevel.Note, Message = $"The pilot sits high: the body's edge is {SillM * 100:0} cm below the eye, in a real fighter about {Builder.CockpitKits.SillBelowEye * 100:0}. The panel then stands up in the glass and the canopy gets tall. \"Seat the pilot\" in the cockpit's properties puts it right." };
             if (d.Cockpit?.Eye != null && d.Cockpit.Position != null)
             {
                 var e = d.Cockpit.Eye; var p = d.Cockpit.Position;

@@ -2,6 +2,7 @@
 // (paintlayout.js). The brush works in space, not on the picture: every pixel knows its point on the plane, so a stroke
 // runs on from the body over the wing and onto a flap, and both sides of a seam always match.
 import * as THREE from 'three';
+import { fewerShades } from './skinlines.js';
 import { isArea, bodyFlat, boxFlat, wingPatch } from './paintlayout.js';
 import { planeRings, clampSides, shapeMesh, buildWing, vec } from './geometry.js';
 import { materialById, materialAt, paintOf, shapeMaterial } from './parts.js';
@@ -73,7 +74,7 @@ export function paintSlots(spec, sourceMeshes, twins) {
 }
 
 /** Places for rectangles (metres) on an empty sheet, in rows, as large as fit: { size, places: [[x, y, w, h] pixels...] }. */
-export function packFresh(rects) {
+export function packFresh(rects, fine = false) {
   const order = rects.map((_, i) => i).sort((a, b) => rects[b].h - rects[a].h);
   const lay = (size, d) => {
     const out = []; let x = 0, y = 0, row = 0;
@@ -92,7 +93,7 @@ export function packFresh(rects) {
     for (let i = 0; i < 24; i++) { const d = (lo + hi) / 2, p = lay(size, d); if (p) { lo = d; places = p; } else hi = d; }
     return { size, density: lo, places };
   };
-  const small = best(2048);
+  const small = fine ? {} : best(2048);
   return small.places && small.density >= FINE / 2 ? small : best(4096);
 }
 
@@ -149,7 +150,7 @@ export class PaintSheet {
    * Gives every part that has none a place on the sheet (and a part copied with its place one of its own, with the same paint).
    * Returns what takes each of them back again, or throws when nothing fits any more.
    */
-  assign(spec, sourceMeshes) {
+  assign(spec, sourceMeshes, fine = false) {
     const twins = key => (this.vp.items.get(key)?.object.children || []).some(c => c.scale.x === -1);
     const { slots, taken } = paintSlots(spec, sourceMeshes, twins);
     const need = [], seen = [...taken];
@@ -160,7 +161,7 @@ export class PaintSheet {
     if (!need.length) return [];
     const back = need.map(s => (s.from ? () => s.set(s.from) : s.drop));
     if (!seen.length && !this.name) {
-      const { size, places } = packFresh(need);
+      const { size, places } = packFresh(need, fine);
       if (!places) throw new Error('This plane is too large for a paint sheet.');
       if (size !== this.w || size !== this.h) this.make(size, size);
       need.forEach((s, i) => s.set(this.area(places[i])));
@@ -190,6 +191,20 @@ export class PaintSheet {
     return back;
   }
 
+  /** Moves everything to a sheet of the finest size, for detail as small as panel lines. False when it is one already, or has to stay as it is. */
+  refine(spec, sourceMeshes) {
+    if (this.w >= 4096) return false;
+    const { slots, taken } = paintSlots(spec, sourceMeshes, key => (this.vp.items.get(key)?.object.children || []).some(c => c.scale.x === -1));
+    const areas = slots.map(s => s.get());
+    if (taken.length || !areas.every(isArea)) return false;
+    const { places } = packFresh(slots, true);
+    if (!places) return false;
+    const old = { px: this.px, w: this.w, h: this.h };
+    this.make(4096, 4096);
+    slots.forEach((s, i) => { const to = this.area(places[i]); this.copy(areas[i], to, old); s.set(to); });
+    return true;
+  }
+
   /** Takes off what a part that is gone left in a place. */
   wipe([x, y, w, h]) {
     const x0 = Math.max(0, x - PAD), x1 = Math.min(this.w, x + w + PAD);
@@ -199,13 +214,13 @@ export class PaintSheet {
   area([x, y, w, h]) { return [x / this.w, y / this.h, (x + w) / this.w, (y + h) / this.h].map(v => Math.round(v * 1e7) / 1e7); }
 
   /** The paint of one place onto another, stretched to fit. */
-  copy(from, to) {
+  copy(from, to, src = this) {
     const x0 = Math.round(to[0] * this.w) - 2, y0 = Math.round(to[1] * this.h) - 2, x1 = Math.round(to[2] * this.w) + 2, y1 = Math.round(to[3] * this.h) + 2;
     for (let y = Math.max(0, y0); y < Math.min(this.h, y1); y++) for (let x = Math.max(0, x0); x < Math.min(this.w, x1); x++) {
       const u = Math.max(0, Math.min(1, ((x + 0.5) / this.w - to[0]) / (to[2] - to[0]))), v = Math.max(0, Math.min(1, ((y + 0.5) / this.h - to[1]) / (to[3] - to[1])));
-      const sx = Math.min(this.w - 1, Math.floor((from[0] + u * (from[2] - from[0])) * this.w)), sy = Math.min(this.h - 1, Math.floor((from[1] + v * (from[3] - from[1])) * this.h));
-      const a = (y * this.w + x) * 4, b = (sy * this.w + sx) * 4;
-      for (let q = 0; q < 4; q++) this.px[a + q] = this.px[b + q];
+      const sx = Math.min(src.w - 1, Math.floor((from[0] + u * (from[2] - from[0])) * src.w)), sy = Math.min(src.h - 1, Math.floor((from[1] + v * (from[3] - from[1])) * src.h));
+      const a = (y * this.w + x) * 4, b = (sy * src.w + sx) * 4;
+      for (let q = 0; q < 4; q++) this.px[a + q] = src.px[b + q];
     }
   }
 
@@ -378,11 +393,12 @@ export class PaintSheet {
     let turn = performance.now();
     for (let t = 0; t < this.tris; t++) {
       if (!want(this.keys[this.layer[t]])) continue;
-      const i = t * 9, base = this.under[this.layer[t]];
+      // A fin that leans out has no belly side: both its faces get the upper colours.
+      const i = t * 9, base = this.under[this.layer[t]], stands = !!this.upright?.(this.keys[this.layer[t]]);
       this.raster(t, (at, u, v, w) => {
         const x = P[i] * u + P[i + 3] * v + P[i + 6] * w, y = P[i + 1] * u + P[i + 4] * v + P[i + 7] * w, z = P[i + 2] * u + P[i + 5] * v + P[i + 8] * w;
         if (where && !where(x, y, z)) return;
-        if (!erase) colour(x, y, z, N[i + 1] * u + N[i + 4] * v + N[i + 7] * w, out);
+        if (!erase) { const up = N[i + 1] * u + N[i + 4] * v + N[i + 7] * w; colour(x, y, z, stands ? Math.max(0, up) : up, out); }
         this.lay(at, 1, out, erase, base);
       });
       if (performance.now() - turn > 30) {
@@ -392,6 +408,111 @@ export class PaintSheet {
         turn = performance.now();
       }
     }
+  }
+
+  /**
+   * How wide a part really is along its place on the sheet: gives (u0, u1) -> [least, most] metres across the whole height of its areas, for
+   * places u from 0 to `long`. A body's end is far narrower than its middle, though both fill the same height of the sheet.
+   */
+  girth(key, areas, long, bins = 160) {
+    const P = this.pos, U = this.uv, sum = new Float64Array(bins), share = new Float64Array(bins);
+    for (let t = 0; t < this.tris; t++) {
+      if (this.keys[this.layer[t]] !== key) continue;
+      const i = t * 9, j = t * 6, us = [U[j], U[j + 2], U[j + 4]].map(x => x / this.w), mv = (U[j + 1] + U[j + 3] + U[j + 5]) / 3 / this.h, mu = (us[0] + us[1] + us[2]) / 3;
+      const a = areas.find(r => mu >= r[0] - 1e-6 && mu <= r[2] + 1e-6 && mv >= r[1] - 1e-6 && mv <= r[3] + 1e-6);
+      if (!a) continue;
+      const x1 = U[j + 2] - U[j], y1 = U[j + 3] - U[j + 1], x2 = U[j + 4] - U[j], y2 = U[j + 5] - U[j + 1], det = x1 * y2 - x2 * y1;
+      if (Math.abs(det) < 1e-9) continue;
+      const wide = Math.hypot(...[0, 1, 2].map(k => ((P[i + 6 + k] - P[i + k]) * x1 - (P[i + 3 + k] - P[i + k]) * x2) / det)) * (a[3] - a[1]) * this.h;
+      const at = x => Math.max(0, Math.min(bins - 1, Math.floor((x - a[0]) / (a[2] - a[0]) * bins))), b0 = at(Math.min(...us)), b1 = at(Math.max(...us)), part = Math.abs(det) / (b1 - b0 + 1);
+      for (let b = b0; b <= b1; b++) { sum[b] += wide * part; share[b] += part; }
+    }
+    return (u0, u1) => {
+      let least = Infinity, most = 0;
+      for (let b = Math.max(0, Math.floor(u0 / long * bins)); b <= Math.min(bins - 1, Math.floor(u1 / long * bins)); b++) if (share[b]) { const w = sum[b] / share[b]; least = Math.min(least, w); most = Math.max(most, w); }
+      return most ? [least, most] : null;
+    };
+  }
+
+  /**
+   * Draws the skin's own detail over the paint (skinlines.js). `nets`: each part's panels; `area(key, x)` its place on the sheet;
+   * `mark(px colour, skin, x, y, z, up)` changes the colour of a pixel. `leave(key)`: parts to leave bare where nobody painted them.
+   */
+  async detail(nets, slots, look, shade, step = null, leave = () => false) {
+    const P = this.pos, N = this.nor, U = this.uv, B = this.before, c = [0, 0, 0], s = {};
+    let turn = performance.now();
+    for (let t = 0; t < this.tris; t++) {
+      const key = this.keys[this.layer[t]], net = nets.get(key), i = t * 9, j = t * 6, base = this.under[this.layer[t]], left = leave(key);
+      const mu = (U[j] + U[j + 2] + U[j + 4]) / 3 / this.w, mv = (U[j + 1] + U[j + 3] + U[j + 5]) / 3 / this.h;
+      const a = net && (slots.get(key) || []).find(r => mu >= r[0] - 1e-6 && mu <= r[2] + 1e-6 && mv >= r[1] - 1e-6 && mv <= r[3] + 1e-6);
+      // Metres for each pixel of the sheet, both ways, on this triangle.
+      const e = [0, 1, 2].map(k => P[i + 3 + k] - P[i + k]), f = [0, 1, 2].map(k => P[i + 6 + k] - P[i + k]);
+      const x1 = U[j + 2] - U[j], y1 = U[j + 3] - U[j + 1], x2 = U[j + 4] - U[j], y2 = U[j + 5] - U[j + 1], det = x1 * y2 - x2 * y1;
+      const pu = Math.hypot(...e.map((v, k) => (v * y2 - f[k] * y1) / det)), pv = Math.hypot(...e.map((v, k) => (f[k] * x1 - v * x2) / det));
+      const high = a ? (a[3] - a[1]) * this.h : 1, wide = pv * high;
+      this.raster(t, (at, u, v, w) => {
+        const x = P[i] * u + P[i + 3] * v + P[i + 6] * w, y = P[i + 1] * u + P[i + 4] * v + P[i + 7] * w, z = P[i + 2] * u + P[i + 5] * v + P[i + 8] * w;
+        const o = at * 4, bare = B[o + 3] < 128;
+        if (bare && left) return;
+        c[0] = bare ? base[0] : B[o]; c[1] = bare ? base[1] : B[o + 1]; c[2] = bare ? base[2] : B[o + 2];
+        if (a) look(net, ((at % this.w + 0.5) / this.w - a[0]) / (a[2] - a[0]) * net.long, (((at / this.w) | 0) + 0.5 - a[1] * this.h) / high, pu, pv, wide, s);
+        else { s.line = s.screw = s.tone = s.smear = s.patch = s.edge = s.foot = s.nose = 0; }
+        shade(c, s, x, y, z, N[i + 1] * u + N[i + 4] * v + N[i + 7] * w, key);
+        this.lay(at, 1, c, false, base);
+      });
+      if (performance.now() - turn > 30) { step?.(t / this.tris); await new Promise(r => setTimeout(r)); if (!this.px) return; turn = performance.now(); }
+    }
+  }
+
+  /** How bright the paint is round a place of the skin, 0 to 255. */
+  brightness({ at, normal: n }, r = 0.06) {
+    const F = this.face, B = this.ball, P = this.pos; let sum = 0, count = 0;
+    for (let t = 0; t < this.tris; t++) {
+      if (F[t * 3] * n[0] + F[t * 3 + 1] * n[1] + F[t * 3 + 2] * n[2] < 0.35 || Math.hypot(B[t * 4] - at[0], B[t * 4 + 1] - at[1], B[t * 4 + 2] - at[2]) > r + B[t * 4 + 3]) continue;
+      const i = t * 9;
+      this.raster(t, (px, a, b, w) => {
+        if (Math.hypot(...[0, 1, 2].map(m => P[i + m] * a + P[i + 3 + m] * b + P[i + 6 + m] * w - at[m])) > r) return;
+        sum += this.px[px * 4] * 0.3 + this.px[px * 4 + 1] * 0.59 + this.px[px * 4 + 2] * 0.11; count++;
+      }, 0, this.reach(t, at, at, r));
+    }
+    return count ? sum / count : 128;
+  }
+
+  /** Lays a picture on the skin at a point: { at, normal, up }, `h` metres high; lettering on both sides reads the right way round. */
+  stamp({ at, normal, up, h }, picture, ratio) {
+    const g = picture.getContext('2d', { willReadFrequently: true }), W = picture.width, H = picture.height, d = g.getImageData(0, 0, W, H).data;
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], unit = v => { const l = Math.hypot(...v) || 1; return v.map(q => q / l); };
+    const n = unit(normal), k = dot(up, n), v = unit(up.map((q, i) => q - n[i] * k)), r = [n[1] * v[2] - n[2] * v[1], n[2] * v[0] - n[0] * v[2], n[0] * v[1] - n[1] * v[0]];   // (x is to the plane's right, y up, z ahead)
+    const hw = h * ratio / 2, hh = h / 2, reach = Math.hypot(hw, hh), P = this.pos, F = this.face, B = this.ball, c = [0, 0, 0];
+    for (let t = 0; t < this.tris; t++) {
+      if (F[t * 3] * n[0] + F[t * 3 + 1] * n[1] + F[t * 3 + 2] * n[2] < 0.35) continue;
+      if (Math.hypot(B[t * 4] - at[0], B[t * 4 + 1] - at[1], B[t * 4 + 2] - at[2]) > reach + B[t * 4 + 3]) continue;
+      const i = t * 9, base = this.under[this.layer[t]];
+      // One pixel to the right and one down on the sheet, in the picture's own pixels.
+      const U = this.uv, j = t * 6, x1 = U[j + 2] - U[j], y1 = U[j + 3] - U[j + 1], x2 = U[j + 4] - U[j], y2 = U[j + 5] - U[j + 1], det = x1 * y2 - x2 * y1 || 1e-9;
+      const e1 = [0, 1, 2].map(m => P[i + 3 + m] - P[i + m]), e2 = [0, 1, 2].map(m => P[i + 6 + m] - P[i + m]);
+      const step = (a, b) => { const q = e1.map((v, m) => v * a + e2[m] * b); return [dot(q, r) / hw * W / 2, -dot(q, v) / hh * H / 2]; };
+      const across = step(y2 / det, -y1 / det), down = step(-x2 / det, x1 / det);
+      this.raster(t, (px, a, b, w) => {
+        const q = [0, 1, 2].map(m => P[i + m] * a + P[i + 3 + m] * b + P[i + 6 + m] * w - at[m]);
+        const x = dot(q, r) / hw, y = dot(q, v) / hh;
+        if (Math.abs(x) >= 1 || Math.abs(y) >= 1 || Math.abs(dot(q, n)) > 0.35) return;
+        // The picture averaged over what the pixel covers on the skin: small letters stay whole.
+        const X = (x + 1) / 2 * W, Y = (1 - y) / 2 * H;
+        let cover = 0, red = 0, green = 0, blue = 0;
+        for (let i = 0; i < 16; i++) {
+          const p = ((i & 3) - 1.5) / 4, o2 = ((i >> 2) - 1.5) / 4, sx = Math.floor(X + p * across[0] + o2 * down[0]), sy = Math.floor(Y + p * across[1] + o2 * down[1]);
+          if (sx < 0 || sy < 0 || sx >= W || sy >= H) continue;
+          const o = (sy * W + sx) * 4, m = d[o + 3]; cover += m; red += d[o] * m; green += d[o + 1] * m; blue += d[o + 2] * m;
+        }
+        if (cover < 8) return;
+        c[0] = red / cover; c[1] = green / cover; c[2] = blue / cover;
+        const e = cover / 4080 * 0.94, o = px * 4;
+        for (let m = 0; m < 3; m++) this.px[o + m] = this.px[o + m] + (c[m] - this.px[o + m]) * e;
+        this.px[o + 3] = 255; this.changed = true;
+      }, RIM, this.reach(t, at, at, reach));
+    }
+    void c;
   }
 
   /** The colour painted at a point of the skin. */
@@ -446,13 +567,16 @@ export class PaintSheet {
   }
 }
 
+const STEPS = [1, 3, 4, 6, 8, 12, 16];
+let lastStep = 0;                                     // the next stroke's sheet packs about as well as the last one
+
 /** Rows as a PNG file, colours under see-through pixels kept (a canvas would drop them and leave dark edges). */
 export async function packSheet({ w, h, raw }) {
   const most = 4 * 1024 * 1024 - 200;
-  for (const keep of [0xff, 0xf8, 0xf0]) {
-    if (keep !== 0xff) for (let y = 0; y < h; y++) for (let x = y * (w * 4 + 1) + 1, e = x + w * 4; x < e; x += 4) for (let q = 0; q < 3; q++) raw[x + q] = raw[x + q] & keep | (keep ^ 0xff) >> 1;
-    const packed = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
-    if (packed.length < most) return pngFile(w, h, packed);
+  for (let i = Math.max(0, lastStep - 1); i < STEPS.length; i++) {
+    const rows = STEPS[i] === 1 ? raw : fewerShades({ w, h, raw }, STEPS[i]);
+    const packed = new Uint8Array(await new Response(new Blob([rows]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+    if (packed.length < most) { lastStep = i; return pngFile(w, h, packed); }
   }
   throw new Error('The paint is too detailed to keep. Use fewer soft edges.');
 }

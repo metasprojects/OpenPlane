@@ -33,6 +33,8 @@ game's main menu offers the four starter planes.
   release lists the SHA-256 of its files in `SHA256SUMS.txt`, so you can check your download.
 - **Starter planes without the app:** `OpenPlane-starter-planes.zip` holds the four starter planes; unzip it into the
   game's planes folder (below).
+- **Two modern jets:** `OpenPlane-Sabrewing-jets.zip` holds the OP-5 Sabrewing in four paints and the OP-5S, its stealth
+  version. Import the zip in the app, fly them, or open them in the builder to see how they were made.
 - **The mod only (NOMM, Steam Deck, servers):** with NOMM, install OpenPlane from its list (it is in the NOMNOM
   registry); NOMM adds Blueprinter too and uses `OpenPlane-nomm.zip` by itself. By hand: unzip
   `OpenPlane-mod.zip` into the Nuclear Option folder (the one with `NuclearOption.exe`) and install
@@ -75,15 +77,22 @@ changed in Settings, **Builder keys** (handy on a laptop without a number pad).
   outliner on the right lists every part with eye (hide) and lock buttons; double-click a name to rename it.
 - **Move, rotate, scale:** G, R and S (or the tools on the left). While moving, X, Y or Z locks an axis, typing a number
   sets an exact value, Ctrl snaps to the grid, Enter or a click confirms, Esc or a right-click cancels. Shift+G puts a part on
-  the skin; the arrow beside the magnet picks what moves snap to (grid, skin, edges, points).
+  the skin, Alt+G lays it flat on the skin right where it is; the arrow beside the magnet picks what moves snap to (grid, skin, edges, points).
 - **Edit mode (Tab):** reshape a fuselage ring by ring or vertex by vertex (extrude a ring with E, add one with Ctrl+R,
   proportional editing with O, cross-section presets), edit a shape's vertices, edges and faces (extrude, inset, loop
   cut, merge, subdivide), or drag a wing's corners and set its sweep, dihedral and twist. Edits mirror across the
-  centre line while X mirror is on.
+  centre line while X mirror is on. A ring can have its own cross-section ("Blended shoulders" runs out into a thin edge, the
+  way a fighter's wing grows out of its body), stand off to one side or lean, for raked intakes and slanted nozzles.
 - **Shapes:** boxes, cylinders, spheres, cones, capsules and glass canopies, or an imported 3D model: `.obj`, `.stl`
   (most CAD programs export it), `.glb` or `.gltf`. On import you pick the units it was made in and which way is up;
   a model with more than 200,000 triangles is simplified. Shapes count as part of the body for weight and drag. A
-  fixed body from a converted plane can be made editable too.
+  fixed body from a converted plane can be made editable too. Round the edges of a shape, copy it in a row or a ring, or
+  click out a pipe, wire or flat strip that follows the skin; every number stays with the plane, so you can change it later.
+- **Details:** aerials, vents, lights, hatches, gear doors that open with the wheels, nozzle petals, gun mouths, tail hooks
+  and more, clicked onto the skin. When you change the body or a wing, the app tells you which details no longer sit on it,
+  and one tap takes them along.
+- **Balance:** put the centre of gravity where you want it, or press "Balance it for me". It says in plain words how the
+  plane will feel.
 - **Reference images:** add a top, side or front picture (or drop it on the builder), set its scale by clicking two
   points a known distance apart, and trace over it. Pictures are saved with the plane but left out when you share it,
   unless you tick "Include reference images".
@@ -95,9 +104,11 @@ changed in Settings, **Builder keys** (handy on a laptop without a number pad).
   for both (a bigger elevator, more thrust).
 - **Paint:** one-click schemes (air-superiority grey, navy, desert, olive, arctic, bare metal, trainer red and more),
   any colour, finish and glass of your own, or a brush to paint straight on the plane, with patterns and mirroring. The skin
-  gets panel lines, rivets or stealth panels on top, new or worn.
+  gets panel lines, rivets or stealth panels on top, new or worn. "Draw the skin" adds panel lines that follow your plane's
+  frames, ribs and spars, with screws, hatches, oil and service lettering, in one press and over any paint.
 - **Cockpits:** fit a whole cockpit (seat, panel, screens, dials, stick, consoles) made to the width of your plane, with a
-  canopy that fits the body, or place each part yourself.
+  canopy that fits the body: four kits, up to a modern strike fighter with square screens and a side stick. Or place each
+  switch, screen and placard yourself.
 - **Wing sections:** camber, reflex, sharp fronts and thinner tips, with a drawing; they change lift and trim.
 - **Moving parts:** any shape can turn, slide or spin with the gear, airbrake, canopy, weapon bay, throttle, speed or stick.
 

@@ -512,6 +512,13 @@ public class PreviewParityTests
                 }
                 // Sharp edges stay sharp: the outermost point of the stealth shape is still there with other numbers of sides.
                 for (const m of [16, 32, 48]) { const f = S.fitted(S.sectionPoints('chine', 24), m); if (Math.abs(Math.max(...f.map(q => q[0])) - 1) > 1e-6) bad.push(`the sharp side is lost at ${m} sides`); }
+                // Blended shoulders: whatever the numbers, whole and even, and the edge is the same point in every ring; blending goes by the numbers.
+                for (const body of [0.1, 0.3, 0.6, 0.98, 1]) for (const edge of [-0.8, 0, 0.5]) for (const thick of [0.01, 0.2, 0.6]) for (const n of [8, 24, 64]) {
+                  const p = S.shoulderPoints({ body, edge, thick }, n, 1.5, 0.6), q = p[Math.floor(n / 4)];
+                  if (p.length !== n || p.some(v => !v.every(Number.isFinite) || Math.abs(v[0]) > 1.001 || Math.abs(v[1]) > 1.001) || crosses(p) || Math.abs(q[0] - 1) > 1e-6 || Math.abs(q[1] - edge) > 1e-6) bad.push(`shoulders ${body} ${edge} ${thick} with ${n} sides`);
+                }
+                { const R = (z, b) => S.withShoulders({ z, y: 0, width: 3, height: 1.2 }, { body: b }, 32), m = S.blendSections({ sides: 32, rings: [R(2, 0.3), { z: 1, y: 0, width: 3, height: 1.2 }, R(0, 0.7)] }, 0, 2);
+                  const r = [...m.values()][0]; if (Math.abs(r.shoulders.body - 0.5) > 1e-6 || Math.abs(r.width - 3) > 1e-3 || S.withSection(r, 'oval', 32).shoulders) bad.push('blending shoulders'); }
                 for (const { id } of S.SECTIONS) for (const nose of [true, false]) for (const e of S.ENDS) {
                   const f = JSON.parse(JSON.stringify(body)); f.rings = f.rings.map(x => (G.isPointRing(x) ? x : S.withSection(x, id, f.sides)));
                   const w = S.withEnd(f, nose, e.id), out = { ...f, id: `${id} ${nose ? 'nose' : 'tail'} ${e.id}`, name: 'x', rings: w.rings, [nose ? 'open_nose' : 'open_tail']: w.open };
@@ -519,11 +526,19 @@ public class PreviewParityTests
                   if (!kept.every(x => now.includes(JSON.stringify(x)))) bad.push(`${out.id}: the rest of the body changed`);
                   made.push(out);
                 }
+                // Changing the shoulders again and again never changes the ring's size or place.
+                { let r = S.withShoulders({ z: 1, y: 0.2, width: 0.8, height: 0.9 }, { edge: 0.8, thick: 0.6 }, 48); const first = JSON.stringify(r); for (let i = 0; i < 9; i++) r = S.withShoulders(r, { body: i % 2 ? 1 : 0.6 }, 48); r = S.withShoulders(r, JSON.parse(first).shoulders, 48);
+                  if (JSON.stringify(r) !== first) bad.push(`shoulders drift: ${r.y} ${r.width} ${r.height}`); }
+                // A ring moved to the side and leaned keeps its size and shape, also when its section or its number of sides changes.
+                for (const id of ['oval', 'chine', 'shoulders']) { const at = { x: 0.52, top: 38, side: -20 }, base = S.withSection({ z: 1, y: 0.2, width: 0.8, height: 0.9, roundness: 0.7 }, id, 32), r = S.withPose(base, at, 32);
+                  for (const [what, q, n] of [['', r, 32], ['new section', S.withSection(r, 'egg', 32), 32], ['shoulders', S.withShoulders(r, { body: 0.5 }, 48), 48]]) { const p = S.poseOf(q, n);
+                    if (Object.keys(at).some(k => Math.abs(p[k] - at[k]) > 0.05) || Math.abs(q.width - 0.8) > 1e-3 || Math.abs(q.height - 0.9) > 1e-3) bad.push(`pose ${id} ${what}: ${JSON.stringify(p)} ${q.width} ${q.height}`); }
+                  const back = S.poseOf(S.withPose(r, { x: 0, top: 0, side: 0 }, 32), 32); if (Object.values(back).some(v => Math.abs(v) > 0.02)) bad.push(`pose ${id} doesn't go back`); }
                 console.log(JSON.stringify({ bad, made }));
                 """, ("body", body));
             if (r == null) return;
             Assert.Empty(r["bad"]!);
-            Assert.Equal(12 * 2 * 6, r["made"]!.Count());
+            Assert.Equal(13 * 2 * 6, r["made"]!.Count());
             foreach (var j in r["made"]!)
             {
                 var f = OplanePackage.FromJson<FuselageSpec>(j.ToString());
@@ -807,7 +822,8 @@ public class PreviewParityTests
                 Assert.Equal(0, (int)r["worst"]!);
                 if ((string)r["type"]! == "fade") continue;
                 Assert.True((double)r["other"]! < 0.12, $"{r["name"]}: {(double)r["other"]!:P0} is between its colours");
-                Assert.All(r["share"]!, x => Assert.True((double)x > 0.12, $"{r["name"]}: {string.Join(", ", r["share"]!)}"));
+                bool swept = (string)r["type"]! == "swept"; var least = r["share"]!.Select((_, i) => swept && i == 2 ? 0.005 : 0.12).ToArray();   // the display paint's third colour is only its pinstripe
+                Assert.All(r["share"]!.Select((x, i) => (double)x - least[i]), x => Assert.True(x > 0, $"{r["name"]}: {string.Join(", ", r["share"]!)}"));
             }
         }
         finally { TestPaths.TryDelete(dir); }
@@ -844,6 +860,85 @@ public class PreviewParityTests
     }
 
     /// <summary>A part put on the skin stands on it: its underside touches where the cursor is and its own up points away from the surface.</summary>
+    /// <summary>Rounded edges, pipes and copies stay closed shapes facing outwards, keep their numbers when changed, saved and scaled, and rings go all the way round.</summary>
+    [Fact]
+    public void ShapesMadeInStepsStayWholeAndKeepTheirNumbers()
+    {
+        var dir = TestPaths.NewScratch("steps");
+        try
+        {
+            string Mod(string name) => Js(new Uri(Path.Combine(TestPaths.RepoRoot, "src", "OpenPlane.App", "wwwroot", "js", "builder", name)).AbsoluteUri);
+            var r = RunNode(dir, $$"""
+                const X = await import({{Mod("recipes.js")}});
+                const { LINES, lineShape } = await import({{Mod("details.js")}});
+                const box = (id, position = [0, 0, 0], scale = [1, 1, 1]) => ({ id, name: id, position, rotation_deg: [0, 0, 0], scale, source: 'box',
+                  vertices: [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]].map(v => v.map(x => x / 10)), faces: [[0,3,2,1],[4,5,6,7],[0,1,5,4],[2,3,7,6],[1,2,6,5],[0,4,7,3]] });
+                const copies = (s, c, ctx) => X.setStep(s, 'copies', { ...c, places: X.placesFor(s, c, ctx) });
+                // A round body of 1 m about the plane's middle line.
+                const tube = p => { const l = Math.hypot(p[0], p[1]); return { point: [p[0] / l, p[1] / l, p[2]], normal: [p[0] / l, p[1] / l, 0] }; };
+                const round = X.setStep(box('round'), 'round', { width_m: 0.03, steps: 3, edges: null });
+                const some = X.chooseEdges(box('some'), [[0, 1], [5, 6]], true, { width_m: 0.02, steps: 2 });
+                const fewer = X.chooseEdges(JSON.parse(JSON.stringify(round)), [[0, 1]], false); fewer.id = 'fewer';
+                const none = X.chooseEdges(JSON.parse(JSON.stringify(some)), [[0, 1], [5, 6]], false); none.id = 'none';
+                const row = copies(X.setStep(box('row', [0, 1.1, 0]), 'round', { width_m: 0.02, steps: 2, edges: null }), { kind: 'row', count: 5, spacing_m: 0.4, along: 'back' });
+                const ring = copies(box('ring', [0, 1.1, 0], [1, 2, 1]), { kind: 'ring', count: 8, degrees: 360 }, { skin: tube });
+                const arc = copies(box('arc', [0, 1.1, 0]), { kind: 'ring', count: 3, degrees: 180, follow: false });
+                const pts = [tube([0, 1, 2]), tube([1, 0.1, 1]), tube([0.2, -1, -1])];
+                const lines = LINES.map(l => { const all = pts.flatMap((p, i) => (i ? [...X.alongSkin(pts[i - 1], p, tube), p] : [p])), s = lineShape({ materials: [] }, l, all); s.id = l.id; return s; });
+                const cut = JSON.parse(JSON.stringify(lines[0])); cut.id = 'cut';
+                const n = cut.recipe.pipe.points.length, at = X.addBetween(cut, 0, 0.5), end = X.addEnd(cut); cut.recipe.pipe.points[end][2] -= 1; X.remake(cut);
+                const dropped = X.dropPoints(cut, [1]), left = X.dropPoints(cut, Array.from({ length: n + 1 }, (_, i) => i));
+                const big = JSON.parse(JSON.stringify(lines[0])); big.id = 'big'; big.scale = [2, 2, 2]; X.bakePipe(big);
+                const gone = JSON.parse(JSON.stringify(ring)); gone.id = 'gone'; X.setStep(gone, 'copies', null);
+                console.log(JSON.stringify({ shapes: [round, some, fewer, none, row, ring, arc, ...lines, cut, big, gone], n, at, end, dropped, left }));
+                """);
+            if (r == null) return;
+            var shapes = r["shapes"]!.Select(s => OplanePackage.FromJson<ShapeSpec>(s.ToString())!).ToDictionary(s => s.Id);
+            foreach (var s in shapes.Values)
+            {
+                var edges = new HashSet<(int, int)>();
+                foreach (var f in s.Faces)
+                    for (var k = 0; k < f.Length; k++) Assert.True(edges.Add((f[k], f[(k + 1) % f.Length])), $"{s.Id}: two faces turn the same way along an edge");
+                Assert.All(edges, e => Assert.Contains((e.Item2, e.Item1), edges));
+                var mesh = ShapeMesh.ToMeshData(s);
+                Vec3 V(int i) => new(mesh.Vertices[i * 3], mesh.Vertices[i * 3 + 1], mesh.Vertices[i * 3 + 2]);
+                Assert.NotEmpty(mesh.Triangles);
+                double six = 0;
+                for (var t = 0; t < mesh.Triangles.Length; t += 3) six += Vec3.Dot(V(mesh.Triangles[t]), Vec3.Cross(V(mesh.Triangles[t + 1]), V(mesh.Triangles[t + 2])));
+                Assert.True(six > 0, $"{s.Id} is inside out");
+            }
+            // Chosen edges
+            Assert.Null(shapes["round"].Recipe!.Round!.Edges);
+            Assert.Equal(2, shapes["some"].Recipe!.Round!.Edges!.Count);
+            Assert.Equal(11, shapes["fewer"].Recipe!.Round!.Edges!.Count);
+            Assert.Null(shapes["none"].Recipe);
+            Assert.Equal(8, shapes["none"].Vertices.Count);
+            // Copies
+            Assert.Equal(4, shapes["row"].Recipe!.Copies!.Places!.Count);
+            Assert.InRange(shapes["row"].Vertices.Min(v => v[2]), -1.71, -1.69);
+            Assert.Equal(64, shapes["ring"].Vertices.Count);
+            var at = shapes["ring"].Vertices.Select(v => (X: v[0], Y: v[1] * 2 + 1.1)).ToList();
+            Assert.InRange(at.Average(p => p.X), -0.001, 0.001);
+            Assert.InRange(at.Average(p => p.Y), -0.001, 0.001);
+            Assert.InRange(shapes["arc"].Vertices.Min(v => v[1]) + 1.1, -1.21, -1.19);      // half the way round ends opposite
+            Assert.Null(shapes["gone"].Recipe);
+            Assert.Equal(8, shapes["gone"].Vertices.Count);
+            // Lines stay on the skin between the clicked points: neither deep in it nor far off it.
+            foreach (var id in new[] { "pipe", "wire", "strip" })
+            {
+                var s = shapes[id];
+                foreach (var v in s.Vertices) Assert.InRange(Math.Sqrt(Math.Pow(v[0] + s.Position[0], 2) + Math.Pow(v[1] + s.Position[1], 2)), 0.98, 1.05);
+            }
+            Assert.Equal(1, (int)r["at"]!);
+            Assert.Equal((int)r["n"]! + 1, (int)r["end"]!);
+            Assert.True((bool)r["dropped"]!);
+            Assert.False((bool)r["left"]!);
+            Assert.Equal(0.08, shapes["big"].Recipe!.Pipe!.WidthM, 6);
+            Assert.Equal(new double[] { 1, 1, 1 }, shapes["big"].Scale);
+        }
+        finally { TestPaths.TryDelete(dir); }
+    }
+
     [Fact]
     public void PartsStandOnTheSkin()
     {
@@ -938,6 +1033,72 @@ public class PreviewParityTests
         finally { TestPaths.TryDelete(dir); }
     }
 
+    /// <summary>A plane on "automatic" that grows or shrinks into another stock plane's size says so once, and takes it back when it returns.</summary>
+    [Fact]
+    public void AnotherStockPlaneUnderneathIsSaid()
+    {
+        var dir = TestPaths.NewScratch("builton");
+        try
+        {
+            var file = Path.Combine(TestPaths.RepoRoot, "src", "OpenPlane.App", "wwwroot", "js", "builder", "builton.js");
+            var r = RunNode(dir, $$"""
+                const { followBuiltOn } = await import({{Js(new Uri(file).AbsoluteUri)}});
+                const s = {}, say = (c, p) => { const r = followBuiltOn(s, c, p); return !r ? '-' : r.back ? 'back' : r.from + '>' + r.to; };
+                const auto = [say('auto', 'Multirole1'), say('auto', 'Multirole1'), say('auto', 'Fighter1'), say('auto', 'Fighter1'), say('auto', 'Multirole1'), say('auto', 'FastBomber1'), say('auto', 'Fighter1'), say('Multirole1', 'Multirole1'), say('Multirole1', 'Multirole1')];
+                const other = {}, prop = [followBuiltOn(other, 'auto', 'COIN'), followBuiltOn(other, 'auto', 'Fighter1')].map(r => r?.to || null);
+                console.log(JSON.stringify({ auto: auto.join(' '), prop }));
+                """);
+            Assert.Equal("- - Multirole1>Fighter1 - back Multirole1>FastBomber1 Multirole1>Fighter1 back -", (string)r["auto"]!);
+            Assert.All(r["prop"]!, x => Assert.Equal(Newtonsoft.Json.Linq.JTokenType.Null, x.Type));
+        }
+        finally { TestPaths.TryDelete(dir); }
+    }
+
+    /// <summary>The drawn skin: the same panels every time, both flanks alike, lines where panels meet and gaps round the control surfaces, and paint that stays paint.</summary>
+    [Fact]
+    public void TheDrawnSkinFollowsThePlane()
+    {
+        var dir = TestPaths.NewScratch("skinlines");
+        try
+        {
+            var file = Path.Combine(TestPaths.RepoRoot, "src", "OpenPlane.App", "wwwroot", "js", "builder", "skinlines.js");
+            var r = RunNode(dir, $$"""
+                const { panelNet, skinAt, shadeSkin, USUAL, netsFor, fewerShades, serviceMarks } = await import({{Js(new Uri(file).AbsoluteUri)}});
+                const at = (n, u, v, wide) => ({ ...skinAt(n, u, v, .005, .005, wide, USUAL, {}) });
+                const body = panelNet({ kind: 'body', long: 12, wide: 4, seed: 5 }), again = panelNet({ kind: 'body', long: 12, wide: 4, seed: 5 });
+                const wing = netsFor({ wings: [{ id: 'w', surfaces: [{ type: 'aileron', edge: 'trailing', from_pct: 50, to_pct: 90, chord_pct: 25 }] }] }, () => ({ long: 5, wide: 6 })).get('wing:w');
+                const c = body.cols[3], mid = (c.u0 + c.u1) / 2, cell = (c.rows[0] + c.rows[1]) / 2;
+                let least = 255, most = 0;
+                for (let i = 0; i < 4000; i++) { const s = at(body, 12 * i / 4000, (i * .381966) % 1, 4), p = shadeSkin([150, 150, 150], s, i % 3, 0, i / 300, 0, 0, USUAL); least = Math.min(least, ...p); most = Math.max(most, ...p); }
+                // A body that ends in a thin tail: fewer seams there, and no hatch squeezed out of shape or left where the width jumps.
+                const tail = (a, b) => b <= 8 ? [4, 4] : [0.8, a < 8 ? 4 : 0.8], slim = [1, 2, 3, 4, 5, 6, 7, 8].flatMap(seed => panelNet({ kind: 'body', long: 12, wide: 4, seed, girth: tail }).cols), full = [1, 2, 3, 4, 5, 6, 7, 8].flatMap(seed => panelNet({ kind: 'body', long: 12, wide: 4, seed }).cols);
+                const hatches = (cols, ok) => cols.filter(ok).flatMap(q => q.cells.flatMap(x => x.hatches)), jump = q => q.u0 < 8 && q.u1 > 8, seams = cols => cols.filter(q => q.u0 >= 8).reduce((n, q) => n + q.rows.length - 2, 0);
+                const nosed = panelNet({ kind: 'body', long: 12, wide: 4, seed: 5, nose: 1 }), side = body.cols.find(q => q.rows.length > 2), su = side.u0 + .3 * (side.u1 - side.u0);
+                const grey = fewerShades({ w: 40, h: 1, raw: Uint8Array.from([0, ...Array.from({ length: 40 }, (_, i) => [120 + i, 126 + i, 133 + i, 255]).flat()]) }, 8), tint = Array.from({ length: 40 }, (_, i) => [grey[1 + i * 4] - grey[2 + i * 4], grey[3 + i * 4] - grey[2 + i * 4]].join());
+                // A body with a sharp edge at y = 0: no sign or number lies across it.
+                const wedge = (o, d) => d[0] ? { point: [1 - Math.abs(o[1]), o[1], o[2]], normal: [Math.SQRT1_2, Math.SQRT1_2 * (o[1] < 0 ? -1 : 1), 0] } : { point: [o[0], 1 - Math.abs(o[0]), o[2]], normal: [Math.SQRT1_2, Math.SQRT1_2, 0] };
+                const folded = serviceMarks({ cockpit: { eye: [0, 1, 0], position: [0, 0, 0] } }, wedge).filter(m => m.h > .1 && Math.abs(m.at[1]) < m.h / 2 - .001).length, signs = serviceMarks({ cockpit: { eye: [0, 1, 0], position: [0, 0, 0] } }, wedge).length;
+                console.log(JSON.stringify({ folded, signs, slimHatches: hatches(slim, jump).length, fullHatches: hatches(full, jump).length, squeezed: hatches(slim, q => q.u0 >= 8).filter(h => !h.round && h.b * 2 * .2 < .079).length, slimSeams: seams(slim), fullSeams: seams(full), joint: at(nosed, 1, .12, 4).bold * at(nosed, 1, .12, 4).line, plain: nosed.cols[0].cells.every(q => !q.hatches.length) && nosed.cols[0].rows.length === 2,
+                  wideSeam: at(body, su, side.rows[1], 4).line, thinSeam: at(body, su, side.rows[1], .3).line, tints: new Set(tint).size, shades: new Set(Array.from({ length: 40 }, (_, i) => grey[2 + i * 4])).size, same: JSON.stringify(body) === JSON.stringify(again), covers: [body.cols[0].u0, body.cols[body.cols.length - 1].u1], seam: at(body, c.u1, cell, 4).line,
+                  left: at(body, mid, .2, 4).line, right: at(body, mid, .8, 4).line, gap: at(wing, 3.5, .3675, 6).line, count: body.cols.length, least, most, finite: Number.isFinite(least) && Number.isFinite(most) }));
+                """);
+            if (r == null) return;
+            Assert.Equal(0, (int)r["slimHatches"]!); Assert.True((int)r["fullHatches"]! > 5); Assert.Equal(0, (int)r["squeezed"]!); Assert.True((int)r["slimSeams"]! < (int)r["fullSeams"]! / 2, $"{r["slimSeams"]} of {r["fullSeams"]} seams crowd on a thin tail");
+            Assert.True((bool)r["same"]!); Assert.True((bool)r["finite"]!);
+            Assert.Equal(new[] { 0.0, 12.0 }, r["covers"]!.Select(x => (double)x!));
+            Assert.InRange((int)r["count"]!, 8, 24);
+            Assert.True((double)r["seam"]! > 0.5, "no line where two panels meet");
+            Assert.Equal((double)r["left"]!, (double)r["right"]!, 6);
+            Assert.True((double)r["gap"]! > 0.5, "no gap ahead of the aileron");
+            Assert.Equal(0, (int)r["folded"]!); Assert.Equal(7, (int)r["signs"]!);
+            Assert.True((double)r["joint"]! > 0.5, "the radar's cover has no clear joint"); Assert.True((bool)r["plain"]!, "the radar's cover is one smooth piece");
+            Assert.True((double)r["wideSeam"]! > 0.5); Assert.True((double)r["thinSeam"]! < 0.05, "seams crowd together where the body gets thin");
+            Assert.Equal(1, (int)r["tints"]!); Assert.InRange((int)r["shades"]!, 5, 7);      // fewer shades of the same grey, not bands of pink and green
+            Assert.InRange((double)r["least"]!, 20, 140); Assert.InRange((double)r["most"]!, 140, 200);
+        }
+        finally { TestPaths.TryDelete(dir); }
+    }
+
     /// <summary>Every ready-made detail is a closed shape with its faces outwards that a plane can be saved with, and stands on the skin.</summary>
     [Fact]
     public void DetailsAreClosedShapes()
@@ -955,7 +1116,7 @@ public class PreviewParityTests
             if (r == null) return;
             var shapes = r["shapes"]!.Select(s => OplanePackage.FromJson<ShapeSpec>(s.ToString())).ToList();
             Assert.True(shapes.Count >= 15);
-            Assert.Single(r["materials"]!);      // the dark ones share one
+            Assert.Equal(4, r["materials"]!.Count());      // dark metal, sensor glass, burnt metal and the glowing strip, each shared
             Assert.Equal(shapes.Count, shapes.Select(s => s.Name).Distinct().Count());
             foreach (var s in shapes)
             {
@@ -973,7 +1134,7 @@ public class PreviewParityTests
                 Assert.True(six > 0, $"{s.Name} is inside out");
                 Assert.InRange(s.Vertices.Min(v => v[1]), -0.06, 0.0);
                 Assert.InRange(s.Vertices.Max(v => v[1]), 0.005, 0.5);      // the flattest, a row of static wicks, stands 8 mm off the skin
-                Assert.InRange(Enumerable.Range(0, 3).Max(k => s.Vertices.Max(v => v[k]) - s.Vertices.Min(v => v[k])), 0.05, 2.0);
+                Assert.InRange(Enumerable.Range(0, 3).Max(k => s.Vertices.Max(v => v[k]) - s.Vertices.Min(v => v[k])), 0.05, 3.0);
             }
         }
         finally { TestPaths.TryDelete(dir); }

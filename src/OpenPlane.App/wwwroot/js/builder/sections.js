@@ -30,7 +30,7 @@ const HALF = {
 /** The shapes on offer; the first three are plain numbers (width, height and roundness), the rest are drawn point by point. */
 export const SECTIONS = [
   ['circle', 'Circle'], ['oval', 'Oval'], ['square', 'Rounded square'], ['teardrop', 'Teardrop'], ['flat', 'Flat bottom'], ['egg', 'Egg'], ['slab', 'Sloped sides'],
-  ['chine', 'Sharp sides (stealth)'], ['facet', 'Flat faces (stealth)'], ['bubble', 'Double bubble'], ['spine', 'With a spine'], ['cheeks', 'With side intakes'],
+  ['chine', 'Sharp sides (stealth)'], ['facet', 'Flat faces (stealth)'], ['bubble', 'Double bubble'], ['spine', 'With a spine'], ['cheeks', 'With side intakes'], ['shoulders', 'Blended shoulders'],
 ].map(([id, label]) => ({ id, label }));
 
 /** m + 1 points along a line from its start to its end, the same distance apart. */
@@ -73,23 +73,77 @@ function drawn(half, sides) {
 
 const mirrored = (right, n) => Array.from({ length: n }, (_, k) => (k <= n / 2 ? right[k] : [-right[n - k][0], right[n - k][1]]));
 
+// ---- blended shoulders: a body that runs out into a thin edge on both sides, as where a fighter's wing grows out of it. It keeps its
+// three numbers in the ring (`shoulders`), so they stay sliders: the body's share of the width, how high the edge lies (-1 the bottom,
+// 1 the top) and how thick it is where it meets the body, as a share of the height.
+export const SHOULDERS = { body: 0.55, edge: 0.15, thick: 0.14 };
+const within = (v, lo, hi, or) => (Number.isFinite(+v) ? Math.min(hi, Math.max(lo, +v)) : or);
+export const shouldersOf = o => ({ body: within(o?.body, 0.1, 1, SHOULDERS.body), edge: within(o?.edge, -0.8, 0.8, SHOULDERS.edge), thick: within(o?.thick, 0.01, 0.6, SHOULDERS.thick) });
+
+/** Unit points (in a box from -1 to 1) of a body with blended shoulders; a and b: half its width and height, for an even fillet. */
+export function shoulderPoints(o, sides, a = 1, b = 0.6) {
+  const n = clampSides(sides), { body, edge, thick } = shouldersOf(o), wing = 1 - body, soft = Math.min(0.5, 0.12 + wing * a / b * 0.3);
+  const hump = (x, p) => (x >= body ? 0 : Math.pow(1 - Math.pow(x / body, p), 1 / p));
+  const skin = x => thick * Math.sqrt(Math.max(0, 1 - x * x));
+  const over = (u, v) => { const d = Math.max(0, soft - Math.abs(u - v)) / soft; return Math.max(u, v) + d * d * soft / 4; };
+  // Heights above (and below) the edge's own line, so that both skins meet in it whatever its height.
+  const line = (tall, p) => { const top = over(tall, thick), y = x => (x >= 1 ? 0 : over(tall * hump(x, p), skin(x) * Math.min(1, wing * 12)) * tall / top); return Array.from({ length: 241 }, (_, i) => { const x = Math.sin(i / 240 * Math.PI / 2); return [x, y(x)]; }); };
+  const up = line(1 - edge, 2).map(p => [p[0], edge + p[1]]), down = line(1 + edge, 2.4).map(p => [p[0], edge - p[1]]);
+  // Evenly spread by real length, and the edge is always the same point, so it runs as one line along the body.
+  const even = (l, m) => along(l.map(p => [p[0] * a, p[1] * b]), m).map(p => [p[0] / a, p[1] / b]), q = Math.floor(n / 4);
+  return mirrored([...even(up, q), ...even(down.reverse(), n / 2 - q).slice(1)], n);
+}
+
 /** Unit points (in a box from -1 to 1) of one of the drawn sections; null for the ones that are plain numbers. */
-export const sectionPoints = (id, sides) => (HALF[id] ? drawn(HALF[id], clampSides(sides)) : null);
+export const sectionPoints = (id, sides) => (id === 'shoulders' ? shoulderPoints(SHOULDERS, sides) : HALF[id] ? drawn(HALF[id], clampSides(sides)) : null);
 
 /** The box a ring's points fill: half its width and height, and its middle above or below the ring's own middle. */
 function boxOf(ring, sides) {
-  const off = ringOffsets(ring, sides), xs = off.map(p => p[0]), ys = off.map(p => p[1]);
+  const off = ringOffsets(ring, sides), all = Array.isArray(ring.points) && ring.points.length >= 3 ? ring.points : off, xs = all.map(p => +p[0]), ys = all.map(p => +p[1]);
   return { off, a: Math.max(0.005, (Math.max(...xs) - Math.min(...xs)) / 2), b: Math.max(0.005, (Math.max(...ys) - Math.min(...ys)) / 2), cx: (Math.max(...xs) + Math.min(...xs)) / 2, cy: (Math.max(...ys) + Math.min(...ys)) / 2 };
+}
+
+const DEG = Math.PI / 180;
+/** Where a ring stands: `x` metres to the side, `top` and `side` degrees its top and its outer edge lean forward (a raked intake lip). */
+export function poseOf(ring, sides) {
+  if (!Array.isArray(ring.points) || ring.points.length < 3) return { x: 0, top: 0, side: 0 };
+  const { off, cx } = boxOf(ring, sides), n = off.length, my = off.reduce((t, p) => t + p[1], 0) / n, mx = off.reduce((t, p) => t + p[0], 0) / n, mz = off.reduce((t, p) => t + (p[2] || 0), 0) / n;
+  let xx = 0, yy = 0, xy = 0, xz = 0, yz = 0;
+  for (const p of off) { const x = p[0] - mx, y = p[1] - my, z = (p[2] || 0) - mz; xx += x * x; yy += y * y; xy += x * y; xz += x * z; yz += y * z; }
+  const det = xx * yy - xy * xy;
+  if (!(det > 1e-12)) return { x: R5(cx), top: 0, side: 0 };
+  return { x: R5(cx), top: Math.round(Math.atan((yz * xx - xz * xy) / det) / DEG * 100) / 100, side: Math.round(Math.atan((xz * yy - yz * xy) / det) / DEG * 100) / 100 };
+}
+
+/** The ring moved to the side and leaned; what isn't named stays as it is. Its width, height and shape don't change. */
+export function withPose(ring, want, sides) {
+  const n = clampSides(sides), now = poseOf(ring, n), to = { ...now, ...want }, plain = !Array.isArray(ring.points) || ring.points.length < 3;
+  if (plain && !to.x && !to.top && !to.side) return ring;
+  const { off, cx, cy } = boxOf(ring, n), was = [Math.tan(now.side * DEG), Math.tan(now.top * DEG)], is = [Math.tan(to.side * DEG), Math.tan(to.top * DEG)];
+  return { ...ring, points: off.map(([x, y, z = 0]) => { const u = x - cx, v = y - cy; return [R5(u + to.x), R5(y), R5(z + u * (is[0] - was[0]) + v * (is[1] - was[1]))]; }) };
 }
 
 function shaped(ring, box, points) {
   const out = { ...ring, y: R5((+ring.y || 0) + box.cy), width: R5(2 * box.a), height: R5(2 * box.b), roundness: 1 };
   if (points) out.points = points.map(p => [R5(box.a * p[0]), R5(box.b * p[1]), 0]); else delete out.points;
+  delete out.shoulders;
   return out;
+}
+
+/** The ring with blended shoulders by these numbers (the ones left out stay as they are), in the size it has. */
+export function withShoulders(ring, o, sides) {
+  const n = clampSides(sides), box = boxOf(ring, n), now = shouldersOf({ ...ring.shoulders, ...o });
+  // A high or low edge doesn't fill the ring's own height: go by the height it has, or every change would shrink it a little.
+  if (ring.shoulders) Object.assign(box, { a: Math.max(0.005, ring.width / 2), b: Math.max(0.005, ring.height / 2), cy: 0 });
+  return { ...withPose(shaped(ring, box, shoulderPoints(now, n, box.a, box.b)), poseOf(ring, n), n), shoulders: { body: R5(now.body), edge: R5(now.edge), thick: R5(now.thick) } };
 }
 
 /** The ring with another section, in the size it has. `section`: one of SECTIONS' ids, or points in a box from -1 to 1 (a player's own). */
 export function withSection(ring, section, sides) {
+  if (section === 'shoulders' || section?.shoulders) return withShoulders(ring, section.shoulders, sides);
+  return withPose(reshaped(ring, section, sides), poseOf(ring, clampSides(sides)), sides);
+}
+function reshaped(ring, section, sides) {
   const n = clampSides(sides), box = boxOf(ring, n);
   if (Array.isArray(section)) return shaped(ring, box, fitted(section, n));
   if (section === 'circle') { const d = R5(box.a + box.b); return { ...shaped(ring, box, null), width: d, height: d }; }
@@ -128,6 +182,13 @@ export function fitted(points, sides) {
   return run([...src, src[0]], sharp, n).slice(0, n);
 }
 
+/** The same ring at another width; a drawn cross-section is stretched with it, about its own middle. */
+export function withWidth(ring, width, sides) {
+  if (!ring.points?.length) return { ...ring, width };
+  const pose = poseOf(ring, sides), k = width / Math.max(1e-6, +ring.width || 0);
+  return { ...withPose({ ...ring, points: ring.points.map(p => { const q = [...p]; q[0] = pose.x + (q[0] - pose.x) * k; return q; }) }, pose, sides), width };
+}
+
 /** The rings between two others (places in nose-to-tail order) go from the one's shape to the other's, in the sizes they have. */
 export function blendSections(f, from, to) {
   const order = orderedRings(f), n = clampSides(f.sides), first = Math.min(from, to), last = Math.max(from, to);
@@ -136,6 +197,8 @@ export function blendSections(f, from, to) {
   for (let i = first + 1; i < last; i++) {
     if (isPointRing(order[i])) continue;
     const t = Math.abs(z1 - z0) > 1e-6 ? (order[i].z - z0) / (z1 - z0) : (i - first) / (last - first);
+    const s = order[first].shoulders, e = order[last].shoulders;
+    if (s && e) { const p = shouldersOf(s), q = shouldersOf(e), mix = k => p[k] + (q[k] - p[k]) * t; out.set(order[i], withShoulders(order[i], { body: mix('body'), edge: mix('edge'), thick: mix('thick') }, n)); continue; }
     out.set(order[i], withSection(order[i], a.map((p, k) => [p[0] + (b[k][0] - p[0]) * t, p[1] + (b[k][1] - p[1]) * t]), n));
   }
   return out;

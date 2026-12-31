@@ -183,7 +183,7 @@ namespace OpenPlane.Mod
             // Strategic stores last: they wreck the test area.
             list = list.OrderBy(s => s.Mount?.info != null && (s.Mount.info.nuclear || s.Mount.info.strategic) ? 1 : 0).ToList();
             var guns = new Loadout(sets.Select(s => Loadout.Mount.FromWeaponMountSafe(GunAmmo(s))).ToList());
-            if (sets.Any(s => s != null && IsGun(s)))
+            if (sets.Any(s => s != null && (IsGun(s) || BodyGun(s))))
                 list.Add(new Sortie { Name = "guns only", Mount = null, Loadout = guns, Targets = "air", Stations = guns.mounts.Count(w => w.MountType != MountType.Empty) });
             // Turrets reach a few kilometres, and one that faces backwards only gets a look at what the plane has passed: from 14 km out they
             // never had a target. Their targets stand along its way.
@@ -363,6 +363,9 @@ namespace OpenPlane.Mod
                     bool shotTaken = false, lost = false; string mind = "";
                     // What it fired and how near that came: a glide bomb takes a minute over 14 km, so the sortie waits for them.
                     var nearest = new Dictionary<Missile, float>();
+                    // The path of each shot (every 3 s), so a miss can be explained.
+                    static Vector3 v0(Missile x) => x.rb != null ? x.rb.velocity : x.transform.forward;
+                    var paths = new Dictionary<Missile, List<string>>(); var pathAt = new Dictionary<Missile, float>();
                     while (Time.time - t0 < 150f)
                     {
                         yield return new WaitForSeconds(0.5f);
@@ -409,6 +412,14 @@ namespace OpenPlane.Mod
                             flying = true;
                             float d = spawned.Where(u => u != null).Select(u => Vector3.Distance(u.transform.position, shot.transform.position)).DefaultIfEmpty(float.MaxValue).Min();
                             nearest[shot] = nearest.TryGetValue(shot, out var was) ? Mathf.Min(was, d) : d;
+                            if (!pathAt.TryGetValue(shot, out var last) || Time.time - last >= 3f)
+                            {
+                                pathAt[shot] = Time.time;
+                                if (!paths.TryGetValue(shot, out var path)) paths[shot] = path = new List<string> { "aimed at " + Try(() => UnitRegistry.TryGetUnit(shot.targetID, out var aim) && aim != null
+                                        ? $"{aim.unitName}{(spawned.Contains(aim) ? "" : " (not one of ours)")}, {Vector3.Distance(aim.transform.position, shot.transform.position):0} m, {Vector3.Angle(v0(shot), aim.transform.position - shot.transform.position):0} deg off its path" : "nothing") };
+                                var v = shot.rb != null ? shot.rb.velocity : Vector3.zero;
+                                path.Add($"{Time.time - t0:0}s {d:0} m off, {shot.GlobalPosition().y:0} m up, {v.magnitude:0} m/s, path {(v.sqrMagnitude > 1 ? Mathf.Asin(v.normalized.y) * Mathf.Rad2Deg : 0):0} deg, nose {Mathf.Asin(shot.transform.forward.y) * Mathf.Rad2Deg:0} deg, {(v.sqrMagnitude > 1 ? Vector3.Angle(v, shot.transform.forward) : 0):0} deg apart");
+                            }
                         }
                         if (sortie.Turrets && Time.time - lastLook > 8f)
                         {
@@ -423,6 +434,7 @@ namespace OpenPlane.Mod
                     string verdict = lost ? "PLANE LOST" : firstShot < 0 ? "NOTHING FIRED" : hits > 0 ? $"FIRED and HIT ({hits}/{spawned.Count} targets destroyed)" : "FIRED, no target destroyed";
                     Line($"      {verdict}; {(events.Count > 0 ? string.Join("; ", events) : "no events")}; left: {(plane != null ? Loaded() : "-")}" +
                          (nearest.Count > 0 ? $"; came within {string.Join("/", nearest.Values.Select(d => $"{d:0}"))} m" : ""));
+                    foreach (var path in paths.Values) Line("        path: " + string.Join("; ", path));
                     if (SelfTestHooks.ShieldedHits > hitsBefore) Line($"      (enemy weapons hit the test plane {SelfTestHooks.ShieldedHits - hitsBefore} times; ignored for this test)");
                     if (plane != null) SelfTestHooks.Shielded.Remove(plane);
                     SelfTestHooks.Shielded.RemoveWhere(x => x == null);

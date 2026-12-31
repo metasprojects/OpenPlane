@@ -183,6 +183,19 @@ namespace OpenPlane.Core.Builder
         /// superellipse made from Width, Height and Roundness.
         /// </summary>
         public List<double[]>? Points { get; set; }
+        /// <summary>The numbers <see cref="Points"/> were made from when the section has blended shoulders (sections.js); null for any other.</summary>
+        public RingShoulders? Shoulders { get; set; }
+    }
+
+    /// <summary>A body that runs out into a thin edge on both sides. The builder makes the ring's points from it; the game reads only those.</summary>
+    public sealed class RingShoulders
+    {
+        /// <summary>The body's share of the ring's width.</summary>
+        public double Body { get; set; } = 0.55;
+        /// <summary>Where the edge lies: -1 the ring's bottom, 1 its top.</summary>
+        public double Edge { get; set; } = 0.15;
+        /// <summary>How thick the edge is where it meets the body, as a share of the height.</summary>
+        public double Thick { get; set; } = 0.14;
     }
 
     /// <summary>A wing, tailplane or fin. Either made from a few numbers ("wing") or kept as exact panels ("panels").</summary>
@@ -506,6 +519,64 @@ namespace OpenPlane.Core.Builder
         /// <summary>Where it came from: box, cylinder, sphere, cone, capsule, obj or mesh.</summary>
         public string? Source { get; set; }
         public int? SourcePartId { get; set; }
+        /// <summary>How the corners and faces were made (rounded edges, copies, a pipe along points), so the builder can change it later. Null for an ordinary shape.</summary>
+        public ShapeRecipe? Recipe { get; set; }
+    }
+
+    /// <summary>
+    /// The steps a shape was made in, kept for the builder. <see cref="ShapeSpec.Vertices"/> and <see cref="ShapeSpec.Faces"/> already hold the
+    /// result, which is all the plane is made from.
+    /// </summary>
+    public sealed class ShapeRecipe
+    {
+        /// <summary>The piece before the other steps, in the shape's own space; null for a pipe.</summary>
+        public List<double[]>? Vertices { get; set; }
+        public List<int[]>? Faces { get; set; }
+        public PipeStep? Pipe { get; set; }
+        public RoundStep? Round { get; set; }
+        public CopiesStep? Copies { get; set; }
+    }
+
+    /// <summary>A pipe, wire or flat strip along points.</summary>
+    public sealed class PipeStep
+    {
+        public List<double[]> Points { get; set; } = new List<double[]>();
+        /// <summary>Per point, the way out of the skin there: a strip's flat side faces it.</summary>
+        public List<double[]>? Ups { get; set; }
+        public double WidthM { get; set; } = 0.03;
+        public double HeightM { get; set; } = 0.03;
+        public int Sides { get; set; } = 10;
+        /// <summary>A smooth line through the points, or straight pieces between them.</summary>
+        public bool Curved { get; set; } = true;
+    }
+
+    /// <summary>Rounded edges.</summary>
+    public sealed class RoundStep
+    {
+        public double WidthM { get; set; } = 0.02;
+        public int Steps { get; set; } = 2;
+        /// <summary>Pairs of the piece's corners; null rounds every sharp edge.</summary>
+        public List<int[]>? Edges { get; set; }
+    }
+
+    /// <summary>Copies in a row or a ring.</summary>
+    public sealed class CopiesStep
+    {
+        /// <summary>"row" or "ring".</summary>
+        public string Kind { get; set; } = "row";
+        /// <summary>How many there are, the piece itself included.</summary>
+        public int Count { get; set; } = 2;
+        public double SpacingM { get; set; }
+        /// <summary>The way a row runs: back, forward, out, in, up, down or round (about the body).</summary>
+        public string? Along { get; set; }
+        /// <summary>How much of the full round a ring covers.</summary>
+        public double Degrees { get; set; } = 360;
+        /// <summary>The part a ring goes about, as "kind:id"; null for the one it stands on.</summary>
+        public string? Around { get; set; }
+        /// <summary>The copies stand on the skin and turn with it.</summary>
+        public bool Follow { get; set; } = true;
+        /// <summary>Where each copy is from the piece, in metres in the shape's own turned frame: x, y, z and a quaternion.</summary>
+        public List<double[]>? Places { get; set; }
     }
 
     /// <summary>A blueprint picture placed behind one of the flat views (builder-only, never in the game).</summary>

@@ -30,7 +30,7 @@ namespace OpenPlane.Core.Builder
             // The palette keeps its order (meshes and panels point at it by index); each entry gets an id the builder can use.
             spec.Materials = (d.Materials ?? new List<MaterialDef>()).Select((m, i) => { var c = m.Clone(); c.Id = string.IsNullOrEmpty(c.Id) ? "m" + i : c.Id; return c; }).ToList();
             int ni = 0, nl = 0;
-            spec.Instruments = (d.Instruments ?? new List<InstrumentDef>()).Select(x => new InstrumentDef { Id = x.Id ?? "inst" + ++ni, Name = x.Name, Kind = x.Kind, Reads = x.Reads, Position = DesignGenerator.Copy(x.Position), Rotation = DesignGenerator.Copy(x.Rotation, 4), Size = x.Size, Min = x.Min, Max = x.Max, MinDeg = x.MinDeg, MaxDeg = x.MaxDeg, SourcePartId = x.SourcePartId, Pages = x.Pages?.ToList(), Readouts = x.Readouts?.Select(r => r.Clone()).ToList() }).ToList();
+            spec.Instruments = (d.Instruments ?? new List<InstrumentDef>()).Select(x => new InstrumentDef { Id = x.Id ?? "inst" + ++ni, Name = x.Name, Kind = x.Kind, Aspect = x.Aspect, Reads = x.Reads, Position = DesignGenerator.Copy(x.Position), Rotation = DesignGenerator.Copy(x.Rotation, 4), Size = x.Size, Min = x.Min, Max = x.Max, MinDeg = x.MinDeg, MaxDeg = x.MaxDeg, SourcePartId = x.SourcePartId, Pages = x.Pages?.ToList(), Readouts = x.Readouts?.Select(r => r.Clone()).ToList() }).ToList();
             spec.Lights = (d.Lights ?? new List<LightDef>()).Select(x => new LightDef { Id = x.Id ?? "light" + ++nl, Name = x.Name, Kind = x.Kind, Position = DesignGenerator.Copy(x.Position), Rotation = DesignGenerator.Copy(x.Rotation, 4), Color = (double[])x.Color.Clone(), Size = x.Size, SourcePartId = x.SourcePartId }).ToList();
 
             AddFuselages(d, meshes, spec);

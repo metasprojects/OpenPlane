@@ -21,6 +21,12 @@ namespace OpenPlane.Core.Skin
         /// <summary>The sill round the opening's edge.</summary>
         public MeshData Sill = new MeshData();
 
+        /// <summary>The lower of the two side sills at a place along the plane.</summary>
+        public Func<double, double> SideSill = _ => 0;
+
+        /// <summary>How high the skin is at a place (x, z) seen from above; null beside the body.</summary>
+        public Func<double, double, double?> SkinAt = (_, _) => null;
+
         private const double FloorBelowEye = 0.98;
 
         /// <summary>The opening for a design whose cockpit is open; null when it isn't, or there is no skin under the pilot to open.</summary>
@@ -90,6 +96,8 @@ namespace OpenPlane.Core.Skin
             var low = WeaponBay.LowestAt(skin, ex, ez, o.Top);
             o.Floor = System.Math.Max(ey - FloorBelowEye, low.HasValue && low < rim - 0.2 ? low.Value + 0.04 : double.NegativeInfinity);
             if (rim - o.Floor < 0.15) return null;
+            o.SideSill = z => System.Math.Min(HighestAt(skin, o.X0, z, o.Top) ?? rim, HighestAt(skin, o.X1, z, o.Top) ?? rim);
+            o.SkinAt = (x, z) => HighestAt(skin, x, z, o.Top);
             o.Build((x, z) => HighestAt(skin, x, z, o.Top) ?? rim);
             // A stock plane's cockpit has a floor and walls of its own.
             if (d.Cockpit.Stock?.Any() == true && d.Cockpit.Stock.Interior != false) o.Tub = new MeshData { Name = "cockpit tub" };
@@ -236,8 +244,8 @@ namespace OpenPlane.Core.Skin
                     double ta = w0 + (w1 - w0) * i / steps, tb = w0 + (w1 - w0) * (i + 1) / steps;
                     double ya = Ledge(xa, z), yb = Ledge(xb, z);
                     Quad(new[] { xa, rim(xa, z), z }, new[] { xb, rim(xb, z), z }, new[] { xb, yb, z }, new[] { xa, ya, z }, new[] { 0, 0, dir });
-                    Quad(new[] { ta, yb - 0.02, z }, new[] { tb, yb - 0.02, z }, new[] { tb, Floor, z }, new[] { ta, Floor, z }, new[] { 0, 0, dir });
-                    Quad(new[] { xa, ya, z }, new[] { xb, yb, z }, new[] { tb, yb - 0.02, z }, new[] { ta, yb - 0.02, z }, new[] { 0, 0, dir });
+                    Quad(new[] { ta, ya - 0.02, z }, new[] { tb, yb - 0.02, z }, new[] { tb, Floor, z }, new[] { ta, Floor, z }, new[] { 0, 0, dir });
+                    Quad(new[] { xa, ya, z }, new[] { xb, yb, z }, new[] { tb, yb - 0.02, z }, new[] { ta, ya - 0.02, z }, new[] { 0, 0, dir });
                 }
             }
             Quad(new[] { w0, Floor, Z0 }, new[] { w1, Floor, Z0 }, new[] { w1, Floor, Z1 }, new[] { w0, Floor, Z1 }, new double[] { 0, 1, 0 });

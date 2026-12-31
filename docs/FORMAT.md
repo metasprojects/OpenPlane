@@ -82,7 +82,9 @@ x right, y up, z forward. Points are `[x, y, z]` arrays in the plane's own space
                "stock": {                    // optional: a stock plane's cockpit brought in by the mod, from the player's own game
                  "plane": "Fighter1",        // which one
                  "scale": 1, "shift": [0, 0, 0],   // optional: its size (0.5 to 1.6, about the eye) and metres right, up, ahead
-                 "interior": true, "dials": true } },   // optional: false leaves out its panel, seat and stick, or its head-up dials
+                 "interior": true, "dials": true },   // optional: false leaves out its panel, seat and stick, or its head-up dials
+               "canopy": { "ahead_m": 1.12, "behind_m": 1.4, "width_m": 0.76, "above_m": 0.24, "bows": 2, "frame_m": 0.055, "bow_m": 0.03 } },   // optional: the size of a
+                                            // fitted canopy, measured from the eye; bows: 0 to 2; frame_m: a broad frame, absent for slim tubes; bow_m: its bows' width, absent: 0.55 of frame_m (the game reads only the finished glass)
   "sensors": { "radar": true, "irst": false, "targeting_pod": false, "radar_warning": true, "countermeasures": true, "jammer": false,
                "own": true,                  // optional: use these; absent or false = the stock plane's sensors
                "radar_range_km": 50, "radar_angle_deg": 60, "flares": 60 },   // optional
@@ -106,6 +108,7 @@ x right, y up, z forward. Points are `[x, y, z]` arrays in the plane's own space
     "reads": "airspeed",               // gauges: airspeed (km/h), altitude (m), radar-altitude, vertical-speed (m/s), rpm (%), throttle, fuel (0-1), g, aoa (deg), heading, clock;
                                        // screens: the live page they show (flight, engine, nav, tactical, camera, fuel, weapons, threat or own; absent: a plain display);
                                        // levers: what moves them (throttle, gear or stick; absent: they stay still)
+    "aspect": 1,                       // optional: a screen's height for a width of 1 (0.2 to 2); left out, 0.75
     "pages": ["flight", "engine"],     // optional: a screen's pages, changed in the game with the screen-page key
     "readouts": [{                     // optional: what the page "own" of a screen, or the glass of a hud, shows (at most 24)
       "reads": "airspeed-kt",          // airspeed, airspeed-kt, mach, altitude, altitude-ft, radar-altitude, radar-altitude-ft, vertical-speed, heading, g, aoa,
@@ -220,7 +223,9 @@ made from it by OpenPlane.Core (`DesignGenerator`), so other tools only need `ai
     "rotation_deg": [0, 0, 0],        // Euler degrees in Unity's order: about z, then x, then y (q = qy * qx * qz)
     "smooth": 0,                      // 0-3: Catmull-Rom rings added along the body (2^level - 1 in every gap)
     "rings": [{ "z": 4.2, "y": 0, "width": 0.8, "height": 0.8, "roundness": 1,
-                "points": null }],    // optional cross-section: [dx, dy, dz] per point from (0, y, z), top first, then towards +x
+                "points": null,       // optional cross-section: [dx, dy, dz] per point from (0, y, z), top first, then towards +x
+                "shoulders": null }], // optional, builder only: the numbers a "blended shoulders" section was made from: "body" (its share
+                                      // of the width), "edge" (its height, -1 bottom to 1 top), "thick" (share of the height)
     "open_nose": 0, "open_tail": 0,   // how deep (m) the nose or tail is hollow, for an intake or nozzle you can see into; left out at 0
     "tilts": true,                    // optional: tilts up with the propellers (a tilting engine's nacelle)
     "motion": null,                   // optional, mesh kind: how it moves (see "Moving parts" below)
@@ -235,7 +240,8 @@ made from it by OpenPlane.Core (`DesignGenerator`), so other tools only need `ai
     "material_id": "m1", "interior": false,                           // optional: palette entry (wins over "material"); interior piece
     "motion": null,                                                   // optional: how it moves (see "Moving parts" below)
     "vertices": [[0.1, 0.2, 0.3], ...], "faces": [[0, 1, 2, 3], ...], // polygons, wound so cross(b - a, c - a) points outwards
-    "source": "capsule"               // box, cylinder, sphere, cone, capsule, obj or mesh
+    "source": "capsule",              // box, cylinder, sphere, cone, capsule, obj or mesh
+    "recipe": null                    // optional: how the corners and faces were made (see "Recipes" below)
   }],
   "wings": [{ "kind": "wing", "root": [0.5, 0, 1], "span": 4, "root_chord": 2, "tip_chord": 1, "sweep_deg": 10,
               "dihedral_deg": 3, "incidence_deg": 1, "twist_deg": 0, "vertical": false, "mirror": true, "thickness_ratio": 0.12,
@@ -279,6 +285,16 @@ made from it by OpenPlane.Core (`DesignGenerator`), so other tools only need `ai
   edge) and none. Leading-edge strips measure their chord from the leading edge.
 - **Moving parts.** `motion` is as in `meshes.json`, with `attached_to` (the id of the body or shape it rides on) in place
   of `parent_mesh`.
+- **Recipes.** A shape with rounded edges, copies or a pipe keeps the steps it was made in, so the builder can change them
+  later. `vertices` and `faces` of the shape already hold the result: a tool that only reads planes can skip `recipe`, and one
+  that changes the shape's corners itself should take it out. The steps, each optional, in this order:
+  - `vertices` and `faces` of the recipe: the piece before the other steps, in the shape's own space (none for a pipe).
+  - `pipe`: `points` in the shape's own space, `ups` (per point, the way out of the skin), `width_m`, `height_m`, `sides`,
+    `curved` (a smooth line, or straight pieces).
+  - `round`: `width_m`, `steps` and `edges`, pairs of the piece's corners (null: every sharp edge).
+  - `copies`: `kind` ("row" or "ring"), `count` with the piece itself, `spacing_m` and `along` for a row (back, forward, out, in, up,
+    down or round), `degrees` and `around` for a ring (the part it goes about, null: the one it stands on), `follow` (they
+    stand on the skin) and `places`: per copy [x, y, z, qx, qy, qz, qw] from the piece, in metres, before the shape's own turn.
 - Engine `variant`: turbojet, turbofan, ramjet, piston, turboprop or electric (propellers), turboshaft. With `"sizing": "designed"` a jet's dry thrust is 0.1697 · A · (turbine_temp_k − 300)^1.766 N, A being
   the area of its diameter; an afterburner adds 55 %.
 - Converted planes' bodies stay fixed `"mesh"` fuselages; the builder can turn one into an editable shape.

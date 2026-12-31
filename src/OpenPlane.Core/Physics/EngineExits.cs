@@ -15,6 +15,17 @@ namespace OpenPlane.Core.Physics
             public double RadiusM { get; set; }
         }
 
+        /// <summary>
+        /// How much to stretch a stock flame (its half width and half height, m) so that it fills a round nozzle: sideways, upwards and
+        /// along the jet. Some stock flames are flat: sized by one side only, they came out nearly twice as wide as the nozzle.
+        /// </summary>
+        public static double[] FlameSize(double halfWidth, double halfHeight, double radius)
+        {
+            static double In(double v, double lo, double hi) => System.Math.Max(lo, System.Math.Min(hi, v));
+            if (halfWidth < 0.01 || halfHeight < 0.01) return new[] { 1.0, 1, 1 };
+            return new[] { In(radius / halfWidth, 0.15, 6), In(radius / halfHeight, 0.15, 6), In(radius / System.Math.Sqrt(halfWidth * halfHeight), 0.3, 3) };
+        }
+
         public static bool IsJet(EngineDef e) => e != null && (e.Type == "turbofan" || e.Type == "turbojet" || e.Type == EngineCurves.Ramjet);
 
         /// <summary>

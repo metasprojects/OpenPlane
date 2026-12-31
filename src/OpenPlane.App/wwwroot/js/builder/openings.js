@@ -17,6 +17,7 @@ export const READY = [
   ['porthole', 'Round porthole', { name: 'Porthole', kind: 'window', width_m: 0.4, height_m: 0.4, corners: 1, taper: 0, lean: 0, frame_m: 0.04, count: 1 }],
   ['cockpit', 'Cockpit side window', { name: 'Cockpit window', kind: 'window', width_m: 0.7, height_m: 0.45, corners: 0.25, taper: 0.25, lean: -0.35, frame_m: 0.03, count: 1 }],
   ['door', 'Open door', { name: 'Door', kind: 'hole', width_m: 0.8, height_m: 1.6, corners: 0.35, taper: 0, lean: 0, frame_m: 0.03, depth_m: 0.4, count: 1, mirror: false }],
+  ['wheelwell', 'Wheel well', { name: 'Wheel well', kind: 'hole', width_m: 0.84, height_m: 1.25, corners: 0.12, taper: 0, lean: 0, frame_m: 0.02, depth_m: 0.45, count: 1 }],
   ['gunport', 'Gun port', { name: 'Gun port', kind: 'hole', width_m: 0.34, height_m: 0.13, corners: 1, taper: 0, lean: 0, frame_m: 0.012, depth_m: 0.35, count: 1, mirror: false }],
   ['vents', 'Cooling slots (a row)', { name: 'Cooling slots', kind: 'hole', width_m: 0.05, height_m: 0.3, corners: 1, taper: 0, lean: 0.3, frame_m: 0, depth_m: 0.06, count: 6, spacing_m: 0.11 }],
 ];

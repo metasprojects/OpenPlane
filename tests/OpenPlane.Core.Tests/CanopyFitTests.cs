@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using System.Linq;
 using OpenPlane.Core.Builder;
 using OpenPlane.Core.Design;
@@ -62,6 +64,53 @@ namespace OpenPlane.Core.Tests
                 Assert.True(CanopyFit.Apply(s));
                 Assert.Equal(n, s.Shapes.Count);
             }
+        }
+
+        [Fact]
+        public void ItsSizeCanBeSet()
+        {
+            var s = Templates.All.Single(t => t.Id == "strike").Create();
+            double Size(int axis, Func<IEnumerable<double>, double> f) { var g = s.Shapes.Single(x => x.Id == CanopyFit.GlassId); return f(g.Vertices.Select(v => v[axis] + g.Position[axis])); }
+            Assert.True(CanopyFit.Apply(s));
+            var eye = s.Cockpit!.EyeOrDefault();
+            double usualBack = Size(2, v => v.Min()), usualTop = Size(1, v => v.Max()); int frame = s.Shapes.Single(x => x.Id == CanopyFit.FrameId).Vertices.Count;
+            s.Cockpit.Canopy = new CanopyDef();
+            Assert.True(CanopyFit.Apply(s));
+            Assert.Equal(usualBack, Size(2, v => v.Min()), 6); Assert.Equal(usualTop, Size(1, v => v.Max()), 6);
+            s.Cockpit.Canopy = new CanopyDef { AheadM = 1.5, BehindM = 2.2, AboveM = 0.3, Bows = 0 };
+            Assert.True(CanopyFit.Apply(s));
+            Assert.Equal(eye[2] - 2.2, Size(2, v => v.Min()), 2); Assert.Equal(usualTop + 0.06, Size(1, v => v.Max()), 2);
+            Assert.True(s.Shapes.Single(x => x.Id == CanopyFit.FrameId).Vertices.Count < frame);
+            Assert.Equal(2.2, s.Cockpit.Clone().Canopy!.BehindM);
+        }
+
+        /// <summary>A broad frame's bows stand in the rails on both sides: none ends in the air above them, on any starter plane.</summary>
+        [Fact]
+        public void TheBowsStandInTheRails()
+        {
+            int seen = 0;
+            foreach (var t in Templates.All)
+            {
+                double[][] Made(int bows, double? wide)
+                {
+                    var s = t.Create(); if (s.Cockpit == null) return Array.Empty<double[]>();
+                    s.Cockpit.Canopy = new CanopyDef { Bows = bows, FrameM = 0.055, BowM = wide };
+                    return CanopyFit.Apply(s) ? s.Shapes.Single(x => x.Id == CanopyFit.FrameId) is var f ? f.Vertices.Select(v => new[] { v[0] + f.Position[0], v[1] + f.Position[1], v[2] + f.Position[2] }).ToArray() : Array.Empty<double[]>() : Array.Empty<double[]>();
+                }
+                var rails = Made(0, null); var both = Made(1, 0.026);
+                if (rails.Length == 0) continue;
+                var eye = t.Create().Cockpit!.EyeOrDefault(); double z = eye[2] - 0.46;
+                var bow = both.Where(v => System.Math.Abs(v[2] - z) < 0.0135 && !rails.Any(r => System.Math.Abs(r[0] - v[0]) + System.Math.Abs(r[1] - v[1]) + System.Math.Abs(r[2] - v[2]) < 1e-4)).ToList();
+                if (bow.Count == 0) continue;
+                seen++;
+                foreach (int side in new[] { -1, 1 })
+                {
+                    double low = bow.Where(v => side * (v[0] - (System.Math.Abs(eye[0]) > 0.12 ? 0 : eye[0])) > 0.05).Min(v => v[1]);
+                    double top = rails.Where(v => side * (v[0] - (System.Math.Abs(eye[0]) > 0.12 ? 0 : eye[0])) > 0.05).OrderBy(v => System.Math.Abs(v[2] - z)).Take(4).Max(v => v[1]);
+                    Assert.True(low < top - 0.01, $"{t.Id}: the bow ends {(low - top) * 100:0.0} cm above the rail");
+                }
+            }
+            Assert.True(seen > 3, $"only {seen} planes looked at");
         }
     }
 }

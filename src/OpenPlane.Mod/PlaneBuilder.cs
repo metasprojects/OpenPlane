@@ -148,7 +148,12 @@ namespace OpenPlane.Mod
                 Plugin.Log.LogInfo($"  {design.Name} (helicopter): length {stats.LengthM:0.0} m, empty {flight.EmptyMassKg:0} kg. " + string.Join("; ", notes));
                 return;
             }
+            // A hook that is only drawn becomes a piece of its own, so it can make way for the game's working one.
+            var hooks = prefab.GetComponentsInChildren<WeaponManager>(true).Any(w => w.hardpointSets != null && w.hardpointSets.Any(s => s?.weaponOptions != null && s.weaponOptions.Any(m => m != null && m.tailHook)))
+                ? meshes.Where(m => m.Motion == null && m.Role == null && HookPlace.IsHook(m)).ToList() : new List<MeshData>();
+            foreach (var m in hooks) m.Motion = new MotionDef { Driver = MotionDef.None };
             Step("skin", notes, () => HideSkinAndDraw(def, prefab, aircraft, design, meshes, offset, notes));
+            foreach (var m in hooks) m.Motion = null;
             // The moving surfaces' drawn pieces, before the lift step links them to stock control surfaces.
             var movingPieces = new Dictionary<string, Transform>(_movingVisuals.ToDictionary(k => k.Key, v => v.Value.pivot));
             Step("aerodynamics", notes, () => RetuneAero(prefab, design, stats, donor, ToRoot, donorCg, notes));
@@ -170,6 +175,7 @@ namespace OpenPlane.Mod
             if (stockAero != null) Step("joints", notes, () => StrengthenJoints(prefab, donor, stockAero, flight, notes));
             if (own != null)
                 Step("own airframe", notes, () => BuildOwnAirframe(def, prefab, aircraft!, design, flight, own, ToRoot, loadedCg, stockAero, movingPieces, notes));
+            if (aircraft != null) Step("break-up", notes, () => BreakUp.Fit(prefab, aircraft, _drawn?.Skin, notes));
             // Balanced so far without weapons; a hovering plane is held up between empty and its usual load.
             var held = Balance();
             if (stockAero != null && _tiltPose == null) Step("balance with weapons", notes, () => held = BalanceWithWeapons(def, prefab, flight, stats, Balance(), stockAero, notes));
@@ -417,6 +423,9 @@ namespace OpenPlane.Mod
             foreach (var k in pivots.Keys.ToList())
                 if (k[0] == 'w' && k.IndexOf('s') is int cut && cut > 0 && TiltPanel(design, k.Substring(0, cut)) && pivots.TryGetValue(k.Substring(0, cut), out var wingPivot))
                     pivots[k].SetParent(wingPivot, true);
+            for (int i = 0; i < DesignVisuals.LastMovers.Count; i++)
+                if (HookPlace.IsHook(DesignVisuals.LastMovers[i]) && DesignVisuals.LastMovers[i].Motion?.Driver == MotionDef.None && pivots.TryGetValue($"part{DesignVisuals.LastMoverIndex[i]}", out var drawnHook))
+                    drawnHook.gameObject.AddComponent<DrawnHook>();
             try { PartMover.Fit(pivots, notes); }
             catch (Exception e) { notes.Add("moving parts FAILED: " + e.Message); }
             try { DrawPaint(design, visual.transform, cabin, pivots, skin, notes); }
@@ -803,20 +812,24 @@ namespace OpenPlane.Mod
             float designZc = (float)(elements.Sum(e => e.Area * e.Point.z) / elements.Sum(e => e.Area));
 
             int unmatched = 0;
+            var steers = LiftMatch.SteersPitch(elements.Select(e => (e.Gains.TryGetValue("pitch", out var deg) ? (double)deg : 0, (double)e.Area, (double)(e.Point.z - cg.z))));
+            int at = 0;
             foreach (var e in elements)
             {
+                bool steer = steers[at++];
                 bool vertical = Mathf.Abs(e.Up.x) > Mathf.Abs(e.Up.y);
                 float ex = e.Point.x / designSemi, ez = (e.Point.z - designZc) / designLen;
                 DonorLift? best = null; double bestScore = double.MaxValue;
                 // First only parts that move the way this piece moves: area the design keeps fixed never rides on a stock
                 // control surface, and a control only on a stock control of the same axis. (Main-wing area on the Revoker's
                 // canards stalled them at full deflection and pitched the nose down when the AI pulled up.) Only if no such
-                // part is left does a piece go to the nearest part of any kind.
-                for (int pass = 0; pass < 2 && best == null; pass++)
+                // part is left does a piece go to the nearest part of any kind. What steers the nose goes first of all to a part that does.
+                for (int pass = steer ? -1 : 0; pass < 2 && best == null; pass++)
                 foreach (var d in donors)
                 {
                     bool dVertical = Mathf.Abs(d.Up.x) > Mathf.Abs(d.Up.y);
                     if (dVertical != vertical) continue;
+                    if (pass < 0 && !d.Axes.Contains("pitch")) continue;
                     if (pass == 0 && d.IsControl && !e.Axes.Intersect(d.Axes).Any()) continue;
                     float dx = d.Point.x / donorSemi, dz = (d.Point.z - donorZc) / donorLen;
                     if (Mathf.Abs(ex) > 0.08f && Mathf.Abs(dx) > 0.08f && Mathf.Sign(ex) != Mathf.Sign(dx)) continue; // keep left on left
@@ -1545,11 +1558,10 @@ namespace OpenPlane.Mod
 
         /// <summary>A station set of built-in guns (its options are ammunition, not stores).</summary>
         /// <summary>
-        /// Where the carrier tail hook goes on the design: on the centre line under its body, as far back as it can be while the
-        /// stock hook still reaches the deck with the plane pitched up 10 degrees about its main wheels (no lower than it does on
-        /// the stock plane, 0.15 m to spare). Null when no point of the body behind the main wheels qualifies.
+        /// Where the carrier tail hook goes on the design (<see cref="HookPlace"/>), and how much bigger than the stock hook it has to be
+        /// to reach the deck with the plane pitched up 10 degrees about its main wheels. Null when the tail is too high for it.
         /// </summary>
-        private static Vector3? TailHookSpot(GameObject prefab, AircraftDesign design, FlightReport flight, List<MeshData> meshes,
+        private static (Vector3 at, float size, bool own)? TailHookSpot(GameObject prefab, AircraftDesign design, FlightReport flight, List<MeshData> meshes,
                                              Func<double[], Vector3> toRoot, HardpointSet set)
         {
             var root = prefab.transform;
@@ -1578,26 +1590,14 @@ namespace OpenPlane.Mod
             if (mains.Count == 0) return null;
             float ground = contacts.Min(c => c.y), mainZ = mains.Average(c => c.z);
 
-            // The body's underside on the centre line, in 0.25 m slices from the main wheels back.
-            var bottom = new Dictionary<int, float>();
-            foreach (var m in meshes)
-            {
-                if (m.Role == MeshData.Interior) continue;
-                for (int v = 0; v + 2 < m.Vertices.Length; v += 3)
-                {
-                    var q = toRoot(new double[] { m.Vertices[v], m.Vertices[v + 1], m.Vertices[v + 2] });
-                    if (Mathf.Abs(q.x) > 0.5f || q.z > mainZ - 1f) continue;
-                    int k = Mathf.FloorToInt(q.z / 0.25f);
-                    bottom[k] = bottom.TryGetValue(k, out var y) ? Mathf.Min(y, q.y) : q.y;
-                }
-            }
-            foreach (var kv in bottom.OrderBy(kv => kv.Key))
-            {
-                float z = (kv.Key + 0.5f) * 0.25f, h = kv.Value - ground;
-                if (h < 0.3f) continue;
-                if (h - (mainZ - z) * tan <= stockClear + 0.15f) return new Vector3(0, kv.Value + 0.05f, z);
-            }
-            return null;
+            // (Heights and places in the design's own axes: the drawing sits on the plane without a turn.)
+            var off = toRoot(new double[3]);
+            double length = 1.8;
+            var working = set.weaponOptions?.Where(m => m != null && m.prefab != null).Select(m => m.prefab.GetComponentInChildren<TailHook>(true)).FirstOrDefault(t => t != null);
+            if (working != null && working.hookEnd != null && PlaneSystems.Get(working, "hinge") is Transform hinge && hinge != null) length = Mathf.Clamp(Vector3.Distance(hinge.position, working.hookEnd.position), 0.5f, 4f);
+            var spot = HookPlace.Find(design, meshes, ground - off.y, mainZ - off.z, stockClear, length);
+            if (spot == null) return null;
+            return (new Vector3(0, (float)spot.Position[1] + off.y, (float)spot.Position[2] + off.z), (float)spot.Size, spot.Own);
         }
 
         private static bool IsGunSet(HardpointSet s)
@@ -1935,19 +1935,20 @@ namespace OpenPlane.Mod
                     foreach (var hp in set.hardpoints)
                     {
                         if (hp?.transform == null) continue;
-                        var target = root.TransformPoint(spot.Value);
+                        var target = root.TransformPoint(spot.Value.at);
                         var delta = target - hp.transform.position;
                         foreach (var r in PylonRenderers(hp))
                             if (!r.transform.IsChildOf(hp.transform)) r.transform.position += delta;
                         hp.transform.position = target;
+                        hp.transform.localScale *= spot.Value.size;
                         // Held by a body part that stays heavy: arresting the plane pulls hard on it.
                         var near = parts.Where(p => !(p is AeroPart a && dead != null && dead.Contains(a)))
-                                        .OrderBy(p => (PartCentre(root, p) - spot.Value).sqrMagnitude).FirstOrDefault();
+                                        .OrderBy(p => (PartCentre(root, p) - spot.Value.at).sqrMagnitude).FirstOrDefault();
                         if (near != null && near != hp.part) { hp.part = near; hp.transform.SetParent(near.transform, true); }
                     }
                     offered++;
                     noRules.Add(i);
-                    setLog.Add($"#{i} tail hook -> ({spot.Value.y:0.00},{spot.Value.z:0.0})");
+                    setLog.Add($"#{i} tail hook -> ({spot.Value.at.y:0.00},{spot.Value.at.z:0.0}){(spot.Value.own ? " where the design draws it" : "")}{(spot.Value.size > 1.01f ? $", {spot.Value.size:0.00} times as big" : "")}");
                     continue;
                 }
                 bool bodyGun = opts.Count > 0 && opts.All(m => m.info != null && m.info.gun)
@@ -2177,6 +2178,10 @@ namespace OpenPlane.Mod
                 foreach (var set in sets)
                 {
                     if (set?.weaponOptions == null || IsGunSet(set) || set.weaponOptions.Count <= 1) continue;
+                    // The plane's cannon and its tail hook are stations with one choice, always their own heaviest: they stay
+                    // (a plane under 90 % of its stock plane's weight lost both until 0.2.5).
+                    bool Fixed(WeaponMount m) => m == null || m.tailHook || (m.info != null && m.info.gun);
+                    if (set.weaponOptions.All(Fixed)) continue;
                     float heaviest = set.weaponOptions.Select(MountMass).DefaultIfEmpty(0).Max();
                     var kept = set.weaponOptions.Where(m => m == null || MountMass(m) <= heaviest * keep + 0.5f).ToList();
                     heavyDropped += set.weaponOptions.Count - kept.Count;

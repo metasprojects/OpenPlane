@@ -155,6 +155,69 @@ namespace OpenPlane.Core.Builder
             return this;
         }
 
+        // Letters drawn as strokes on a grid 4 wide and 6 high: points "xy", strokes apart by a space.
+        private static readonly Dictionary<char, string> Letters = new Dictionary<char, string>
+        {
+            ['A'] = "0004264440 0242", ['B'] = "00063645443303 3342413000", ['C'] = "4536160501103041", ['D'] = "00062644422000", ['E'] = "46060040 0333", ['F'] = "460600 0333",
+            ['G'] = "45361605011030414323", ['H'] = "0006 4046 0343", ['I'] = "2026", ['J'] = "4641301001", ['K'] = "0006 460340", ['L'] = "060040", ['M'] = "0006234640", ['N'] = "00064046",
+            ['O'] = "100105163645413010", ['P'] = "00063645443303", ['Q'] = "100105163645413010 2240", ['R'] = "00063645443303 2340", ['S'] = "453616050433424130 301001", ['T'] = "0646 2620",
+            ['U'] = "060110304146", ['V'] = "062046", ['W'] = "0610233046", ['X'] = "0046 0640", ['Y'] = "062346 2320", ['Z'] = "06460040",
+            ['0'] = "100105163645413010", ['1'] = "152620", ['2'] = "05163645440040", ['3'] = "06462333424130 301001", ['4'] = "30360242", ['5'] = "46060333424130 301001", ['6'] = "4536160501103041423303",
+            ['7'] = "064610", ['8'] = "163645443313040516 13020110304142 4233", ['9'] = "0110304145361605041343", ['-'] = "1333", ['/'] = "0046", ['.'] = "2021", ['+'] = "1333 2422",
+        };
+
+        /// <summary>Whether there is at least one letter here that <see cref="Text"/> can draw.</summary>
+        public static bool CanWrite(string text) => text.Any(c => Letters.ContainsKey(char.ToUpperInvariant(c)));
+
+        /// <summary>
+        /// Raised lettering, <paramref name="height"/> high, its middle at a place: on a face that looks back at the pilot, or lying
+        /// (<paramref name="flat"/>) on a console and read from the seat.
+        /// </summary>
+        public KitMesh Text(string text, double x, double y, double z, double height, bool flat = false)
+        {
+            double u = height / 6, pen = height * 0.085, deep = 0.0006, step = 5.6 * u, from = x - (text.Length * step - 1.6 * u) / 2;
+            Vec3 At(double px, double py, double back) => flat ? new Vec3(px, y - back, z + py) : new Vec3(px, y + py, z + back);
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (!Letters.TryGetValue(char.ToUpperInvariant(text[i]), out var strokes)) continue;
+                foreach (var stroke in strokes.Split(' '))
+                    for (int k = 0; k + 3 < stroke.Length; k += 2)
+                    {
+                        double ax = from + i * step + (stroke[k] - '0') * u, ay = (stroke[k + 1] - '0' - 3) * u, bx = from + i * step + (stroke[k + 2] - '0') * u, by = (stroke[k + 3] - '0' - 3) * u;
+                        double l = System.Math.Sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+                        double dx = (bx - ax) / l * pen, dy = (by - ay) / l * pen;
+                        ax -= dx * 0.6; ay -= dy * 0.6; bx += dx * 0.6; by += dy * 0.6;
+                        // A flat stroke with a ridge behind it, so that it is a solid.
+                        var v = new List<Vec3> { At(ax - dy, ay + dx, 0), At(bx - dy, by + dx, 0), At(bx + dy, by - dx, 0), At(ax + dy, ay - dx, 0), At(ax, ay, deep), At(bx, by, deep) };
+                        Add(v, new List<int[]> { new[] { 0, 1, 2, 3 }, new[] { 0, 4, 5, 1 }, new[] { 2, 5, 4, 3 }, new[] { 0, 3, 4 }, new[] { 1, 5, 2 } }, Vec3.Zero);
+                    }
+            }
+            return this;
+        }
+
+        /// <summary>A solid through a row of sections with the same number of corners each, its ends closed.</summary>
+        public KitMesh Loft(IReadOnlyList<Vec3[]> sections)
+        {
+            int n = sections[0].Length, m = sections.Count;
+            var v = sections.SelectMany(q => q).ToList(); var f = new List<int[]>();
+            for (int i = 0; i + 1 < m; i++)
+                for (int k = 0; k < n; k++) f.Add(new[] { i * n + k, i * n + (k + 1) % n, (i + 1) * n + (k + 1) % n, (i + 1) * n + k });
+            f.Add(Enumerable.Range(0, n).Reverse().ToArray()); f.Add(Enumerable.Range((m - 1) * n, n).ToArray());
+            Add(v, f, Vec3.Zero);
+            return this;
+        }
+
+        /// <summary>A flat plate of any convex outline (x, y points) facing the pilot.</summary>
+        public KitMesh Plate(double z, double thick, params double[][] outline)
+        {
+            int n = outline.Length;
+            var v = outline.Select(p => new Vec3(p[0], p[1], z)).Concat(outline.Select(p => new Vec3(p[0], p[1], z + thick))).ToList();
+            var f = new List<int[]> { Enumerable.Range(0, n).Reverse().ToArray(), Enumerable.Range(n, n).ToArray() };
+            for (int k = 0; k < n; k++) f.Add(new[] { k, (k + 1) % n, n + (k + 1) % n, n + k });
+            Add(v, f, Vec3.Zero);
+            return this;
+        }
+
         /// <summary>The fitting as plain triangles, in its own frame.</summary>
         public MeshData ToMesh()
         {

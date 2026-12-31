@@ -20,6 +20,14 @@ namespace OpenPlane.Core.Physics
         public double FrontRangeKm { get; set; }
         public double SideRangeKm { get; set; }
         public double RearRangeKm { get; set; }
+        /// <summary>What the weapons outside add (one on each outside station), from every side; and how far off the plane is seen with them.</summary>
+        public double StoresM2 { get; set; }
+        public double ArmedFrontRangeKm { get; set; }
+        public double ArmedSideRangeKm { get; set; }
+        public double ArmedRearRangeKm { get; set; }
+        /// <summary>What open weapon bays and lowered (folding) gear add at most, in square metres.</summary>
+        public double BaysOpenM2 { get; set; }
+        public double GearDownM2 { get; set; }
         /// <summary>Square metres by direction: [from below, level, from above][0 = nose, then every 15 degrees round to 12 = tail].</summary>
         public double[][] ByDirection { get; set; } = new double[0][];
         /// <summary>What adds most to the radar return from the front, in plain words, biggest first.</summary>
@@ -51,7 +59,7 @@ namespace OpenPlane.Core.Physics
         private const int Looks = 4, LooksWhenBig = 2, BigFacets = 40000;
         private const int Grid = 72;
 
-        private struct Facet { public Vec3 C, N, A, B, D; public double Area, Skin; }
+        private struct Facet { public Vec3 C, N, A, B, D; public double Area, Skin; public string Part; }
 
         /// <summary>How far off a radar sees a plane this size: range x 2 x size^0.25, at most twice its range (the game's rule).</summary>
         public static double DetectionKm(double m2, double radarKm = 50) => System.Math.Min(2 * radarKm, 2 * radarKm * System.Math.Pow(System.Math.Max(0, m2), 0.25));
@@ -59,43 +67,9 @@ namespace OpenPlane.Core.Physics
         public static SignatureEstimate Estimate(AircraftDesign d, IList<MeshData> meshes)
         {
             var stealth = d.Stealth ?? new StealthDef();
-            double coat = StealthDef.CoatingFactor(stealth.Coating);
-            bool coated = coat < 1;
-            var facets = new List<Facet>();
-            void Add(Vec3 a, Vec3 b, Vec3 c, double skin)
-            {
-                var n = Vec3.Cross(b - a, c - a);
-                double len = n.Length;
-                if (len < 1e-9 || double.IsNaN(len) || double.IsInfinity(len)) return;
-                facets.Add(new Facet { A = a, B = b, D = c, C = (a + b + c) / 3, N = n / len, Area = len / 2, Skin = skin });
-            }
-            foreach (var m in meshes)
-            {
-                if (m.Role == MeshData.Interior) continue;
-                Vec3 P(int i) => new Vec3(m.Vertices[i * 3], m.Vertices[i * 3 + 1], m.Vertices[i * 3 + 2]);
-                int tris = m.Triangles.Length / 3;
-                for (int t = 0; t < tris; t++)
-                {
-                    int slot = t < m.TriangleMaterials.Length ? m.TriangleMaterials[t] : 0;
-                    // Clear glass lets the radar in: seat, pilot and panel corners send it straight back. A coated plane's canopy has a metal film.
-                    double skin = DesignMaterials.ForSlot(d, m, slot).Kind == MaterialDef.Glass ? (coated ? coat : 1.6) : coat;
-                    int a = m.Triangles[t * 3], b = m.Triangles[t * 3 + 1], c = m.Triangles[t * 3 + 2];
-                    int most = m.Vertices.Length / 3;
-                    if (a < 0 || b < 0 || c < 0 || a >= most || b >= most || c >= most) continue;
-                    Add(P(a), P(b), P(c), skin);
-                }
-            }
-            var shapes = WingShape.Of(d);
-            for (int i = 0; i < d.Wings.Count; i++)
-            {
-                var pieces = new List<SkinMesh> { shapes[i].Panel() };
-                pieces.AddRange(d.Wings[i].Surfaces.Select(s => shapes[i].Surface(s, true)));
-                foreach (var m in pieces)
-                    for (int t = 0; t + 2 < m.Triangles.Count; t += 3) Add(m.P(m.Triangles[t]), m.P(m.Triangles[t + 1]), m.P(m.Triangles[t + 2]), coat);
-            }
-
+            bool coated = StealthDef.CoatingFactor(stealth.Coating) < 1;
+            var set = Collect(d, meshes);
             var r = new SignatureEstimate();
-            var set = facets.ToArray();
             var body = new double[Elevations.Length][];
             var other = new double[Elevations.Length][];
             for (int e = 0; e < Elevations.Length; e++) { body[e] = new double[Azimuths]; other[e] = new double[Azimuths]; }
@@ -122,6 +96,11 @@ namespace OpenPlane.Core.Physics
             r.MeanM2 = Mean(r.ByDirection, 0, Azimuths - 1);
             r.FrontRangeKm = Round(DetectionKm(r.FrontM2), 1); r.SideRangeKm = Round(DetectionKm(r.SideM2), 1); r.RearRangeKm = Round(DetectionKm(r.RearM2), 1);
 
+            r.StoresM2 = StoresOf(d);
+            r.ArmedFrontRangeKm = Round(DetectionKm(r.FrontM2 + r.StoresM2), 1); r.ArmedSideRangeKm = Round(DetectionKm(r.SideM2 + r.StoresM2), 1); r.ArmedRearRangeKm = Round(DetectionKm(r.RearM2 + r.StoresM2), 1);
+            r.BaysOpenM2 = System.Math.Min(MostBayM2, WeaponBay.Plan(d, meshes).Sum(b => System.Math.Max(0, b.X1 - b.X0) * System.Math.Max(0, b.Z1 - b.Z0)) * BayM2);
+            r.GearDownM2 = d.Gear.Count(g => g.Retractable) * LegM2;
+
             // Why the front is as big as it is.
             double Front(double[][] t) => Mean(t, 0, 3);
             Engines(d, stealth, Direction(10, 0), out var parts);
@@ -132,6 +111,123 @@ namespace OpenPlane.Core.Physics
             r.HeatFactor = stealth.ShieldedExhaust ? 0.45 : 1;
             r.VisibleRangeM = VisibleRange(d);
             return r;
+        }
+
+        /// <summary>
+        /// What the game's own weapons add outside: a missile 0.005 m², a bomb of 250 kg 0.05 m². The game
+        /// adds each weapon that hangs there; the builder counts one a station, the smallest kind the station takes.
+        /// </summary>
+        private const double MissileM2 = 0.005, BombM2 = 0.05;
+        /// <summary>OpenPlane's own: an open bay by its opening, and each folding leg while it is down.</summary>
+        private const double BayM2 = 0.01, MostBayM2 = 0.1, LegM2 = 0.02;
+
+        /// <summary>Square metres the weapons outside add with one on each station (0 when all are inside).</summary>
+        public static double StoresOf(AircraftDesign d)
+        {
+            double sum = 0;
+            foreach (var h in d.Hardpoints)
+            {
+                if (h.Internal) continue;
+                var own = h.Carries == null ? null : d.Munitions.FirstOrDefault(m => m.Id == h.Carries);
+                IEnumerable<string> kinds = own != null ? new[] { own.StationKind } : (IEnumerable<string>)h.Allows;
+                if (!kinds.Any()) continue;
+                sum += kinds.Any(k => k == WeaponKinds.IrMissile || k == WeaponKinds.RadarMissile || k == WeaponKinds.GroundMissile) ? MissileM2 : BombM2;
+            }
+            return sum;
+        }
+
+        /// <summary>
+        /// What open bays (0 to 1) and lowered gear add, seen from a direction in the plane's own axes (towards the radar). Both hang
+        /// under the belly: a radar below or beside sees them in full, one ahead sees less of a bay, one well above nothing.
+        /// </summary>
+        public static double OpenedM2(SignatureEstimate s, double x, double y, double z, double bays, bool gearDown)
+        {
+            double len = System.Math.Sqrt(x * x + y * y + z * z);
+            if (s == null || !(len > 0)) return 0;
+            double up = y / len, side = System.Math.Abs(x) / len;
+            double under = System.Math.Max(0, System.Math.Min(1, (0.3 - up) / 0.5));
+            double bay = under * System.Math.Max(0.25 + 0.75 * side, System.Math.Min(1, System.Math.Max(0, -up) * 2));
+            return s.BaysOpenM2 * System.Math.Max(0, System.Math.Min(1, bays)) * bay + (gearDown ? s.GearDownM2 * under : 0);
+        }
+
+        /// <summary>Every outside facet of the plane, with its skin and the part it belongs to.</summary>
+        private static Facet[] Collect(AircraftDesign d, IList<MeshData> meshes)
+        {
+            var stealth = d.Stealth ?? new StealthDef();
+            double coat = StealthDef.CoatingFactor(stealth.Coating);
+            bool coated = coat < 1;
+            var facets = new List<Facet>();
+            void Add(Vec3 a, Vec3 b, Vec3 c, double skin, string part)
+            {
+                var n = Vec3.Cross(b - a, c - a);
+                double len = n.Length;
+                if (len < 1e-9 || double.IsNaN(len) || double.IsInfinity(len)) return;
+                facets.Add(new Facet { A = a, B = b, D = c, C = (a + b + c) / 3, N = n / len, Area = len / 2, Skin = skin, Part = part });
+            }
+            foreach (var m in meshes)
+            {
+                if (m.Role == MeshData.Interior) continue;
+                Vec3 P(int i) => new Vec3(m.Vertices[i * 3], m.Vertices[i * 3 + 1], m.Vertices[i * 3 + 2]);
+                int tris = m.Triangles.Length / 3;
+                for (int t = 0; t < tris; t++)
+                {
+                    int slot = t < m.TriangleMaterials.Length ? m.TriangleMaterials[t] : 0;
+                    // Clear glass lets the radar in: seat, pilot and panel corners send it straight back. A coated plane's canopy has a metal film.
+                    double skin = DesignMaterials.ForSlot(d, m, slot).Kind == MaterialDef.Glass ? (coated ? coat : 1.6) : coat;
+                    int a = m.Triangles[t * 3], b = m.Triangles[t * 3 + 1], c = m.Triangles[t * 3 + 2];
+                    int most = m.Vertices.Length / 3;
+                    if (a < 0 || b < 0 || c < 0 || a >= most || b >= most || c >= most) continue;
+                    Add(P(a), P(b), P(c), skin, m.Name);
+                }
+            }
+            var shapes = WingShape.Of(d);
+            for (int i = 0; i < d.Wings.Count; i++)
+            {
+                var pieces = new List<SkinMesh> { shapes[i].Panel() };
+                pieces.AddRange(d.Wings[i].Surfaces.Select(s => shapes[i].Surface(s, true)));
+                foreach (var m in pieces)
+                    for (int t = 0; t + 2 < m.Triangles.Count; t += 3) Add(m.P(m.Triangles[t]), m.P(m.Triangles[t + 1]), m.P(m.Triangles[t + 2]), coat, string.IsNullOrEmpty(d.Wings[i].Name) ? "Wing" : d.Wings[i].Name);
+            }
+            return facets.ToArray();
+        }
+
+        private static (Vec3 min, Vec3 max) Box(Facet[] set)
+        {
+            var min = Vec3.Zero; var max = Vec3.Zero;
+            if (set.Length > 0) { min = max = set[0].C; foreach (var f in set) { min = Vec3.Min(min, Vec3.Min(f.A, Vec3.Min(f.B, f.D))); max = Vec3.Max(max, Vec3.Max(f.A, Vec3.Max(f.B, f.D))); } }
+            return (min, max);
+        }
+
+        /// <summary>Degrees between the directions of <see cref="Around"/>.</summary>
+        public const double FineStep = 2.5;
+
+        /// <summary>
+        /// The square metres seen level all the way round, nose to tail, every <see cref="FineStep"/> degrees: the spikes as they are,
+        /// for the builder's plot. The game goes by <see cref="Estimate"/>, which evens them out.
+        /// </summary>
+        public static double[] Around(AircraftDesign d, IList<MeshData> meshes)
+        {
+            var set = Collect(d, meshes); var (min, max) = Box(set); var stealth = d.Stealth ?? new StealthDef();
+            var all = new double[(int)(180 / FineStep) + 1];
+            Parallel.For(0, all.Length, i =>
+            {
+                var u = Direction(i * FineStep, 0);
+                all[i] = Clamp((Facets(set, min, max, u) + Engines(d, stealth, u, out _)) * Scale);
+            });
+            return all;
+        }
+
+        /// <summary>The parts that send most back towards one direction (degrees from the nose, and up), biggest first, with their share of it all.</summary>
+        public static List<(string part, double share)> Hot(AircraftDesign d, IList<MeshData> meshes, double azimuth, double elevation = 0)
+        {
+            var set = Collect(d, meshes); var (min, max) = Box(set);
+            var each = new double[set.Length]; var u = Direction(System.Math.Max(0, System.Math.Min(180, azimuth)), System.Math.Max(-90, System.Math.Min(90, elevation)));
+            Facets(set, min, max, u, each);
+            Engines(d, d.Stealth ?? new StealthDef(), u, out var engines);
+            double nozzles = Engines(d, d.Stealth ?? new StealthDef(), u, out _) - engines.Sum(e => e.Item2);
+            var parts = set.Select((f, i) => (f.Part, each[i])).GroupBy(x => x.Part).Select(g => (g.Key, g.Sum(x => x.Item2))).Concat(engines).Append(("the engine nozzles", nozzles)).ToList();
+            double total = parts.Sum(x => x.Item2);
+            return total > 0 ? parts.Where(x => x.Item2 > 0.01 * total).OrderByDescending(x => x.Item2).ThenBy(x => x.Item1, System.StringComparer.Ordinal).Select(x => (x.Item1, x.Item2 / total)).ToList() : new List<(string, double)>();
         }
 
         /// <summary>The square metres seen from a direction given in the plane's own axes (x right, y up, z ahead; towards the radar).</summary>
@@ -160,7 +256,7 @@ namespace OpenPlane.Core.Physics
             return Round(System.Math.Max(1200, System.Math.Min(12000, 560 * System.Math.Pow(span * length, 0.35) * contrast)), 0);
         }
 
-        private static double Facets(Facet[] set, Vec3 min, Vec3 max, Vec3 u)
+        private static double Facets(Facet[] set, Vec3 min, Vec3 max, Vec3 u, double[]? each = null)
         {
             // A small depth picture from the radar's side, so what lies behind other skin doesn't count.
             var right = System.Math.Abs(u.Y) > 0.95 ? Vec3.Right : Vec3.Cross(Vec3.Up, u).Normalized;
@@ -194,8 +290,9 @@ namespace OpenPlane.Core.Physics
                     }
             }
             double sum = 0, slack = 2.2 * cell;
-            foreach (var f in set)
+            for (int n = 0; n < set.Length; n++)
             {
+                var f = set[n];
                 double cos = Vec3.Dot(f.N, u);
                 if (cos <= 0.02) continue;
                 double seen = 0;
@@ -206,7 +303,9 @@ namespace OpenPlane.Core.Physics
                 }
                 if (seen <= 0) continue;
                 double off = System.Math.Acos(System.Math.Min(1, cos)) * 180 / System.Math.PI / FlashWidth;
-                sum += f.Area * f.Skin * seen * (Flash * System.Math.Exp(-off * off) + Floor * cos * cos);
+                double back = f.Area * f.Skin * seen * (Flash * System.Math.Exp(-off * off) + Floor * cos * cos);
+                sum += back;
+                if (each != null) each[n] = back;
             }
             return sum;
         }

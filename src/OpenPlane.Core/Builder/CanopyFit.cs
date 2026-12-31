@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using OpenPlane.Core.Design;
+using OpenPlane.Core.Math;
 using OpenPlane.Core.Skin;
 
 namespace OpenPlane.Core.Builder
@@ -14,9 +15,8 @@ namespace OpenPlane.Core.Builder
     {
         public const string GlassId = "canopy", FrameId = "canopy-frame";
         /// <summary>The frames of canopies before this one, replaced with it.</summary>
+        public const string MirrorsId = "canopy-mirrors";
         private const string OldFrameId = "canopy-bows";
-
-        private const double AboveEye = 0.24, HalfWidth = 0.38, Ahead = 1.12, Behind = 1.40;
 
         /// <summary>The plane's skin as triangles: its bodies and shapes, without glass and cockpit pieces.</summary>
         public static List<MeshData> Skin(PlaneSpec s)
@@ -59,9 +59,10 @@ namespace OpenPlane.Core.Builder
             if (s.Cockpit == null) return false;
             var eye = s.Cockpit.EyeOrDefault();
             double ex = eye[0], ey = eye[1], ez = eye[2];
+            var size = (s.Cockpit.Canopy ?? new CanopyDef()).Within();
             // A pilot well to one side sits in a cockpit for two: its glass spans the body.
-            double cx = System.Math.Abs(ex) > 0.12 ? 0 : ex, want = System.Math.Abs(ex - cx) + HalfWidth;
-            var skin = Near(Skin(s), cx, ez, 1.2, Behind + 0.6);
+            double cx = System.Math.Abs(ex) > 0.12 ? 0 : ex, want = System.Math.Abs(ex - cx) + size.WidthM / 2;
+            var skin = Near(Skin(s), cx, ez, 1.2, System.Math.Max(size.AheadM, size.BehindM) + 0.6);
             double? H(double x, double z) => CockpitOpening.HighestAt(skin, x, z, ey + 0.6);
             var under = H(cx + 0.003, ez);
             if (under == null || under > ey - 0.02 || under < ey - 1.1) return false;
@@ -82,7 +83,7 @@ namespace OpenPlane.Core.Builder
                 while (length > 0.7 && H(cx + 0.003, ez + way * length) == null) length -= 0.05;
                 return length;
             }
-            double front = Reach(Ahead, 1), back = Reach(Behind, -1), peak = ez + 0.10, tall = ey + AboveEye - rim;
+            double front = Reach(size.AheadM, 1), back = Reach(size.BehindM, -1), peak = ez + 0.10, tall = ey + size.AboveM - rim;
 
             // The outline: (z, share of the width, share of the height) from the windscreen's foot back to the tail of the fairing.
             var line = new List<(double z, double w, double h)>();
@@ -127,9 +128,39 @@ namespace OpenPlane.Core.Builder
 
             // The frame: a rail round the glass's edge, and a bow ahead of the panel's sides and one behind the seat, from rail to rail.
             var frame = new KitMesh();
-            foreach (int side in new[] { -1, 1 })
+            var mirrors = new KitMesh();
+            if (size.FrameM is double broad)
+            {
+                // The bows are slimmer than the rails and stand in them: their feet go down past the rail's top on both sides.
+                double bow = size.BowM ?? broad * 0.55, deep = System.Math.Max(0.010, System.Math.Min(0.024, bow * 0.45));
+                // Broad flat rails and bows, with the grips the pilot pulls themself up by and three mirrors on the bow ahead.
+                foreach (int side in new[] { -1, 1 })
+                    frame.Loft(foot.Select(f => new[] { new Vec3(side * (f[0] + 0.007), f[1] - 0.012, f[2]), new Vec3(side * (f[0] + 0.004), f[1] + broad * 0.62, f[2]), new Vec3(side * System.Math.Max(0.001, f[0] - 0.020), f[1] + broad * 0.62, f[2]), new Vec3(side * System.Math.Max(0.001, f[0] - 0.024), f[1] - 0.012, f[2]) }).ToList());
+                foreach (double dz in new[] { -0.46, 0.50 }.Take(size.Bows))
+                {
+                    double z = ez + dz; int at = line.FindIndex(l => l.z <= z);
+                    if (at <= 0) continue;
+                    double k = (line[at - 1].z - z) / (line[at - 1].z - line[at].z);
+                    double w = wide * (line[at - 1].w + k * (line[at].w - line[at - 1].w)), h = line[at - 1].h + k * (line[at].h - line[at - 1].h);
+                    Vec3 At(double angle, double inset, double along) { last = rim; var p = Section(z, w, h, angle, inset); return new Vec3(p[0] - mid[0], p[1] - mid[1], p[2] - mid[2] + along); }
+                    frame.Loft(Enumerable.Range(0, 41).Select(i => System.Math.PI * i / 40).Select(a => new[] { At(a, -0.003, -bow / 2), At(a, -0.003, bow / 2), At(a, deep, bow / 2 - 0.004), At(a, deep, 0.004 - bow / 2) }).ToList());
+                    if (dz < 0) continue;
+                    foreach (double side in new[] { -1.0, 1.0 })
+                    {
+                        var path = new[] { (0.62, deep - 0.004), (0.58, deep + 0.036), (0.38, deep + 0.036), (0.34, deep - 0.004) }.Select(g => At(System.Math.PI / 2 - side * (System.Math.PI / 2 - g.Item1), g.Item2, 0)).Select(q => new[] { q.X, q.Y, q.Z }).ToArray();
+                        frame.Tube(0.0070, 10, path);
+                    }
+                    foreach (var (a, sx) in new[] { (System.Math.PI / 2, 0.16), (0.98, 0.10), (System.Math.PI - 0.98, 0.10) })
+                    {
+                        var q = At(a, deep + 0.026, -bow * 0.5 - 0.008); double roll = (a - System.Math.PI / 2) * 180 / System.Math.PI * 0.75;
+                        frame.Box(q.X, q.Y, q.Z, sx, 0.050, 0.014, 0.005, roll: roll);
+                        mirrors.Box(q.X, q.Y, q.Z - 0.008, sx - 0.012, 0.038, 0.003, roll: roll);
+                    }
+                }
+            }
+            else foreach (int side in new[] { -1, 1 })
                 frame.Tube(0.013, 8, foot.Select(f => new[] { side * f[0], f[1] + 0.012, f[2] }).ToArray());
-            foreach (double dz in new[] { 0.50, -0.46 })
+            foreach (double dz in new[] { -0.46, 0.50 }.Take(size.FrameM == null ? size.Bows : 0))
             {
                 double z = ez + dz;
                 int at = line.FindIndex(l => l.z <= z);
@@ -141,8 +172,13 @@ namespace OpenPlane.Core.Builder
             }
 
             int place = s.Shapes.FindIndex(x => x?.Id == GlassId);
-            s.Shapes.RemoveAll(x => x?.Id == GlassId || x?.Id == FrameId || x?.Id == OldFrameId);
+            s.Shapes.RemoveAll(x => x?.Id == GlassId || x?.Id == FrameId || x?.Id == MirrorsId || x?.Id == OldFrameId);
             s.Shapes.InsertRange(place < 0 ? 0 : System.Math.Min(place, s.Shapes.Count), new[] { glass, frame.ToShape(FrameId, "Canopy frame", glass.Position, Material(s, "cockpit")) });
+            if (!mirrors.IsEmpty)
+            {
+                if (!s.Materials.Any(m => m.Id == "mirror")) s.Materials.Add(new MaterialDef { Id = "mirror", Name = "Mirror", Color = new[] { 0.85, 0.88, 0.90, 1.0 }, Metallic = 1, Smoothness = 0.97 });
+                s.Shapes.Insert(s.Shapes.FindIndex(x => x?.Id == FrameId) + 1, mirrors.ToShape(MirrorsId, "Canopy mirrors", glass.Position, "mirror"));
+            }
             CockpitRoom.Trim(s);   // a cockpit already in place keeps inside the new glass
             return true;
         }
@@ -158,7 +194,7 @@ namespace OpenPlane.Core.Builder
                 Driver = MotionDef.Canopy, Axis = new double[] { 1, 0, 0 }, Amount = -35, Seconds = 2.5,
                 Pivot = new[] { Round(glass.Position[0]), Round(glass.Position[1] + low + (high - low) * 0.1), Round(glass.Position[2] + back) },
             };
-            foreach (var frame in s.Shapes.Where(x => x?.Id == FrameId)) frame.Motion = new MotionDef { Driver = MotionDef.None, AttachedTo = GlassId, Amount = 0 };
+            foreach (var frame in s.Shapes.Where(x => x?.Id == FrameId || x?.Id == MirrorsId)) frame.Motion = new MotionDef { Driver = MotionDef.None, AttachedTo = GlassId, Amount = 0 };
             return true;
         }
 

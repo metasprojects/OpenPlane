@@ -55,6 +55,17 @@ namespace OpenPlane.Core.Tests
             s.Shapes.Add(Box("door", 1.2, -1.2, 2, 0.4, new MotionDef { Driver = MotionDef.Gear, Pivot = new[] { 1.4, -1.0, 2 }, Axis = new double[] { 0, 0, 1 }, Amount = 85, From = 0.1, To = 0.6, Seconds = 1.5 }, mirror: true));
             s.Shapes.Add(Box("lamp", 1.25, -1.5, 2, 0.1, new MotionDef { Driver = MotionDef.None, AttachedTo = "door" }, mirror: true));
             s.Shapes.Add(Box("dish", 0, 1.6, -3, 0.5, new MotionDef { Driver = MotionDef.Spin, Pivot = new[] { 0, 1.6, -3 }, Axis = new double[] { 0, 1, 0 }, Amount = 30 }));
+            var made = Box("made", 0, 1.2, -2, 0.3);
+            made.Recipe = new ShapeRecipe
+            {
+                Vertices = made.Vertices.ToList(), Faces = made.Faces.ToList(),
+                Round = new RoundStep { WidthM = 0.013, Steps = 3, Edges = new List<int[]> { new[] { 0, 1 }, new[] { 5, 6 } } },
+                Copies = new CopiesStep { Kind = "ring", Count = 7, SpacingM = 0.21, Along = "round", Degrees = 270, Around = "engine:e1", Follow = false, Places = new List<double[]> { new[] { 0.1, 0.2, 0.3, 0, 0, 0.6, 0.8 } } },
+            };
+            s.Shapes.Add(made);
+            var pipe = Box("pipe", 0.4, 1.1, -1, 0.2);
+            pipe.Recipe = new ShapeRecipe { Pipe = new PipeStep { Points = new List<double[]> { new double[] { 0, 0, 0 }, new[] { 0.1, 0, -0.7 } }, Ups = new List<double[]> { new double[] { 0, 1, 0 }, new[] { 0.6, 0.8, 0 } }, WidthM = 0.05, HeightM = 0.011, Sides = 4, Curved = false } };
+            s.Shapes.Add(pipe);
             return s;
         }
 
@@ -77,6 +88,9 @@ namespace OpenPlane.Core.Tests
                 BuilderPackage.Write(path, spec, made);
                 var back = BuilderPackage.Read(path);
                 Assert.True(back.FromBuilderData, back.Note);
+                var kept = back.Spec.Shapes.Single(x => x.Id == "made").Recipe!;
+                Assert.Equal((3, 2, 7, 270.0, "engine:e1", false), (kept.Round!.Steps, kept.Round.Edges!.Count, kept.Copies!.Count, kept.Copies.Degrees, kept.Copies.Around, kept.Copies.Follow));
+                Assert.Equal((2, 4, false), (back.Spec.Shapes.Single(x => x.Id == "pipe").Recipe!.Pipe!.Points.Count, back.Spec.Shapes.Single(x => x.Id == "pipe").Recipe!.Pipe!.Sides, back.Spec.Shapes.Single(x => x.Id == "pipe").Recipe!.Pipe!.Curved));
                 Assert.Equal(Text(BuilderPackage.Bake(spec, made)), Text(back.Spec));
                 // And it makes the same plane again.
                 Assert.Equal(OplanePackage.ToJson(made.Design.Wings), OplanePackage.ToJson(DesignGenerator.Generate(back.Spec, back.SourceMeshes).Design.Wings));

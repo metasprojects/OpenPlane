@@ -66,6 +66,8 @@ public static class ApiJson
     {
         front_m2 = s.FrontM2, side_m2 = s.SideM2, rear_m2 = s.RearM2, mean_m2 = s.MeanM2,
         front_km = s.FrontRangeKm, side_km = s.SideRangeKm, rear_km = s.RearRangeKm,
+        stores_m2 = s.StoresM2, armed_front_km = s.ArmedFrontRangeKm, armed_side_km = s.ArmedSideRangeKm, armed_rear_km = s.ArmedRearRangeKm,
+        bays_open_m2 = s.BaysOpenM2, gear_down_m2 = s.GearDownM2,
         level_m2 = s.ByDirection[1], front_causes = s.FrontCauses, heat = s.HeatFactor, visible_m = s.VisibleRangeM,
     };
 
@@ -102,7 +104,7 @@ public static class ApiJson
         tilt_pivots = f.TiltPivots,
         sight = f.Sight is { } see ? new
         {
-            over_nose_deg = see.OverNoseDeg, hud_clear = System.Math.Round(see.HudClear, 2), hud_behind = see.HudBehind, headroom_m = see.HeadroomM,
+            over_nose_deg = see.OverNoseDeg, hud_clear = System.Math.Round(see.HudClear, 2), hud_behind = see.HudBehind, headroom_m = see.HeadroomM, sill_m = see.SillM,
             instruments = see.Instruments.Select(i => new { id = i.Id, name = i.Name, seen = i.Seen, why = i.Why }).ToList(),
         } : null,
         stock_cockpit = f.StockCockpit is { } sc ? new
@@ -188,6 +190,15 @@ public static class ApiJson
     };
 
     /// <summary>Request body for analyse/save: the editable plane and the id of its fixed meshes.</summary>
+    public sealed class RadarRequest
+    {
+        public PlaneSpec Spec { get; set; } = new PlaneSpec();
+        public string? MeshSet { get; set; }
+        /// <summary>Where the radar stands: degrees from the nose (0 to 180) and up.</summary>
+        public double Azimuth { get; set; }
+        public double Elevation { get; set; }
+    }
+
     public sealed class SpecRequest
     {
         public PlaneSpec Spec { get; set; } = new PlaneSpec();

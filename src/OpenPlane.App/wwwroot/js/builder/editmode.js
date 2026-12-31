@@ -6,6 +6,7 @@ import {
   panelsPivot, mirrorIndex, hasPoints,
 } from './geometry.js';
 import { getItem, parseKey, fitWing } from './parts.js';
+import { pieceOf, setPiece } from './recipes.js';
 
 const R5 = v => Math.round(v * 1e5) / 1e5;
 const r5 = a => a.map(R5);
@@ -16,7 +17,7 @@ export function editModes(spec, key) {
   const it = getItem(spec, key);
   if (!it) return null;
   if (kind === 'fuselage') return it.kind === 'mesh' ? null : ['vert', 'ring'];
-  if (kind === 'shape') return ['vert', 'edge', 'face'];
+  if (kind === 'shape') return it.recipe?.pipe ? ['vert'] : ['vert', 'edge', 'face'];
   if (kind === 'wing') return ['vert', 'face'];
   return null;
 }
@@ -98,8 +99,8 @@ function shapeTopology(s) {
   return topo;
 }
 
-function shapeElements(s) {
-  const T = shapeTransform(s);
+function shapeElements(shape) {
+  const T = shapeTransform(shape), s = pieceOf(shape);
   const verts = new Map();
   (s.vertices || []).forEach((v, i) => verts.set(i, { p: T.toPlane([+v[0], +v[1], +v[2]]), local: v }));
   const topo = shapeTopology(s);
@@ -109,7 +110,9 @@ function shapeElements(s) {
     const k = 1 / f.verts.length;
     return { id: f.id, verts: f.verts, c: [x * k, y * k, z * k] };
   });
-  return { kind: 'shape', verts, edges: topo.edges, faces, rings: [] };
+  // A pipe is edited by its points, joined in order.
+  const edges = shape.recipe?.pipe ? s.vertices.slice(1).map((_, i) => ({ id: `${i}|${i + 1}`, a: i, b: i + 1 })) : topo.edges;
+  return { kind: 'shape', verts, edges, faces, rings: [] };
 }
 
 /** Plane-space corners of a fixed panel wing after its move/scale (the right-hand side). */
@@ -214,6 +217,7 @@ export function mirrorPartner(el, item, id) {
     return p === id ? null : p;
   }
   if (el.kind === 'shape') {
+    if (item.recipe?.pipe) return null;
     el.mirrorMap ||= buildMirrorMap(item);
     const p = el.mirrorMap.get(id);
     return p === undefined || p === id ? null : p;
@@ -221,7 +225,8 @@ export function mirrorPartner(el, item, id) {
   return null;
 }
 
-function buildMirrorMap(s) {
+function buildMirrorMap(shape) {
+  const s = pieceOf(shape);
   const map = new Map();
   const key = v => `${Math.round(v[0] * 1e4)},${Math.round(v[1] * 1e4)},${Math.round(v[2] * 1e4)}`;
   const idx = new Map();
@@ -269,7 +274,7 @@ export function writeVerts(spec, key, orig, el, moved, opts = {}) {
   if (!it) return;
   if (el.kind === 'shape') {
     const T = shapeTransform(orig);
-    it.vertices = (orig.vertices || []).map((v, i) => (moved.has(i) ? r5(T.fromPlane(moved.get(i))) : v));
+    setPiece(it, pieceOf(orig).vertices.map((v, i) => (moved.has(i) ? r5(T.fromPlane(moved.get(i))) : v)));
     return;
   }
   if (el.kind === 'wing') {
@@ -356,7 +361,7 @@ export function ringBetween(f, j, t) {
 
 /** The edges crossed by a loop cut started on edge a–b: walks across quads both ways. Returns [[a, b], ...]. */
 export function edgeRing(s, a, b) {
-  const faces = shapeFaces(s);
+  const faces = shapeFaces(pieceOf(s));
   const key = (x, y) => (x < y ? `${x}|${y}` : `${y}|${x}`);
   const byEdge = new Map();
   faces.forEach((f, fi) => f.forEach((v, k) => {

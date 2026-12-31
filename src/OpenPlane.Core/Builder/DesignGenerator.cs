@@ -258,6 +258,7 @@ namespace OpenPlane.Core.Builder
                     {
                         Id = n.Id, Name = n.Name, Kind = n.Kind, Reads = n.Reads, Position = p.pos, Rotation = p.mirrored ? MirrorRotation(n.Rotation) : Copy(n.Rotation, 4),
                         Size = n.Size, Min = n.Min, Max = n.Max, MinDeg = n.MinDeg, MaxDeg = n.MaxDeg, SourcePartId = n.SourcePartId,
+                        Aspect = n.Kind == "screen" ? n.Aspect : null,
                         Pages = n.Kind == "screen" && n.Pages != null && n.Pages.Count > 1 ? n.AllPages() : null,
                         Readouts = OpenPlane.Core.Design.Readouts.For(n) is { Count: > 0 } shown ? shown : null,
                     });

@@ -363,6 +363,16 @@ public static class Endpoints
             return ApiJson.Ok(new { spec });
         });
 
+        // One fitting of the kits by itself, about the point where the builder sets it down (CockpitPieces).
+        app.MapPost("/api/cockpit/piece", async (HttpRequest req) =>
+        {
+            var body = await ApiJson.Body<CockpitPieceRequest>(req);
+            var kind = body.Kind ?? "";
+            var piece = CockpitPieces.Make(kind, body.Text, body.Id is { Length: > 0 and < 40 } id ? id : "piece")
+                ?? throw new UserFacingException(CockpitPieces.TakesText(kind) ? "Type some words first: letters, digits and - / . + can be drawn." : "That cockpit part doesn't exist.");
+            return ApiJson.Ok(new { shapes = piece.Shapes, materials = piece.Materials });
+        });
+
         // A canopy made to fit the body under the pilot (CanopyFit), in place of the one it has.
         app.MapPost("/api/cockpit/canopy", async (HttpRequest req) =>
         {
@@ -370,6 +380,15 @@ public static class Endpoints
             if (spec.Cockpit == null) throw new UserFacingException("Add a cockpit first (Add, Cockpit), then fit a canopy over it.");
             if (!CanopyFit.Apply(spec)) throw new UserFacingException("There's no body right under the pilot to fit a canopy to. Move the seat so the pilot's eye is 20 to 60 cm above the body.");
             return ApiJson.Ok(new { spec });
+        });
+
+        // The pilot seated with the body's edge at the shoulder; the kit and the canopy follow.
+        app.MapPost("/api/cockpit/seat", async (HttpRequest req) =>
+        {
+            var spec = (await ApiJson.Body<CockpitKitRequest>(req)).Spec ?? throw new UserFacingException("The request has no plane.");
+            if (spec.Cockpit == null) throw new UserFacingException("Add a cockpit first (Add, Cockpit).");
+            var up = CockpitKits.Seat(spec) ?? throw new UserFacingException("There's no body under the pilot to seat them in.");
+            return ApiJson.Ok(new { spec, up });
         });
 
         app.MapGet("/api/templates/{id}", (string id) =>
@@ -407,6 +426,21 @@ public static class Endpoints
             }
             http.Response.Headers.CacheControl = "private, max-age=86400";
             return Results.Bytes(px, "application/octet-stream");
+        });
+
+        // The radar plot: size and distance all the way round, and the parts that send most back towards one direction.
+        app.MapPost("/api/radar", async (HttpRequest req) =>
+        {
+            var body = await ApiJson.Body<ApiJson.RadarRequest>(req);
+            var plane = DesignGenerator.Generate(body.Spec, MeshesFor(s, body.MeshSet));
+            var all = Signature.Around(plane.Design, plane.Meshes); double stores = Signature.StoresOf(plane.Design);
+            return ApiJson.Ok(new
+            {
+                step_deg = Signature.FineStep,
+                m2 = all, dbsm = all.Select(v => Math.Round(10 * Math.Log10(v), 1)),
+                km = all.Select(v => Math.Round(Signature.DetectionKm(v), 1)), armed_km = all.Select(v => Math.Round(Signature.DetectionKm(v + stores), 1)),
+                hot = Signature.Hot(plane.Design, plane.Meshes, body.Azimuth, body.Elevation).Take(6).Select(x => new { part = x.part, share = Math.Round(x.share, 3) }),
+            });
         });
 
         app.MapPost("/api/analyze", async (HttpRequest req) =>
@@ -722,6 +756,7 @@ public static class Endpoints
     private sealed class TokenRequest { public string? Token { get; set; } }
     /// <summary>Replace: put each new plane in place of the one converted from the same craft before (that one goes to "Deleted planes"). Off unless asked for.</summary>
     private sealed class ConvertRequest { public List<string> Ids { get; set; } = new(); public string? Builder { get; set; } public bool Replace { get; set; } }
+    private sealed class CockpitPieceRequest { public string? Kind { get; set; } public string? Text { get; set; } public string? Id { get; set; } }
     private sealed class CockpitKitRequest { public PlaneSpec? Spec { get; set; } public string? Kind { get; set; } }
     private sealed class ExportRequest { public string? To { get; set; } public string? Folder { get; set; } public bool IncludeReferences { get; set; } }
     private sealed class PackRequest { public List<string> Ids { get; set; } = new(); public bool All { get; set; } public string? To { get; set; } public string? Folder { get; set; } public string? Name { get; set; } }

@@ -257,8 +257,11 @@ namespace OpenPlane.Mod
 
             if (Phase("landing")) yield return StartCoroutine(LandingPhase(hq, ours));
             if (Phase("weapons")) yield return StartCoroutine(WeaponsPhase(hq, ours));
+            if (Phase("trigger")) yield return StartCoroutine(TriggerPhase(hq, ours));
             if (Phase("systems")) yield return StartCoroutine(SystemsPhase(hq, ours));
             if (Phase("damage")) yield return StartCoroutine(DamagePhase(hq, ours));
+            if (Phase("tail")) yield return StartCoroutine(TailPhase(hq, ours));
+            if (Phase("radar")) yield return StartCoroutine(RadarPhase(hq, ours));
 
             if (_film != null) yield return StartCoroutine(Showcase(hq, ours));
 

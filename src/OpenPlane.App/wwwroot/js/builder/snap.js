@@ -2,6 +2,8 @@
 import { vec, quatRotate, eulerToQuat, angleAxis, orderedRings } from './geometry.js';
 import { getItem, parseKey, originOf } from './parts.js';
 import { buildElements } from './editmode.js';
+import { pieceOf } from './recipes.js';
+import { isDetail } from './details.js';
 
 export const SNAP_TO = [
   { id: 'grid', label: 'Grid (10 cm)' },
@@ -33,11 +35,12 @@ export function footOf(spec, key, sourceMeshes) {
   const { kind } = parseKey(key), at = originOf(spec, key, sourceMeshes), none = () => 0;
   if (kind === 'shape') {
     const q = eulerToQuat(it.rotation_deg || [0, 0, 0]), s = (it.scale || [1, 1, 1]).map(Number);
-    const v = (it.vertices || []).map(p => [p[0] * s[0], p[1] * s[1], p[2] * s[2]]);
+    const v = ((it.recipe?.copies ? pieceOf(it).vertices : it.vertices) || []).map(p => [p[0] * s[0], p[1] * s[1], p[2] * s[2]]);
     if (!v.length) return { at, up: null, gap: none };
     const lo = i => v.reduce((m, p) => Math.min(m, p[i]), Infinity), hi = i => v.reduce((m, p) => Math.max(m, p[i]), -Infinity);
     // Under its own origin when that is inside it (a pitot tube stands on its foot, not on its middle), and up to 1 cm in, so no gap shows on a curved skin.
-    const mid = i => (lo(i) <= 0 && hi(i) >= 0 ? 0 : (lo(i) + hi(i)) / 2), foot = lo(1) + Math.min(0.01, (hi(1) - lo(1)) * 0.1);
+    // A ready-made detail knows how deep it goes: a gear door lies flush, its thickness inside.
+    const mid = i => (lo(i) <= 0 && hi(i) >= 0 ? 0 : (lo(i) + hi(i)) / 2), foot = isDetail(it) ? 0 : lo(1) + Math.min(0.01, (hi(1) - lo(1)) * 0.1);
     return { at: vec.add(it.position || [0, 0, 0], quatRotate(q, [mid(0), foot, mid(2)])), up: quatRotate(q, [0, 1, 0]), gap: none };
   }
   if (kind === 'light') return { at, up: it.kind === 'strip' ? quatRotate(it.rotation || [0, 0, 0, 1], [0, 1, 0]) : null, gap: none };

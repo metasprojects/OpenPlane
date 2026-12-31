@@ -8,7 +8,7 @@ namespace OpenPlane.Mod
     /// <summary>A drawn piece that moves in flight (MotionDef): gear doors, opening canopies, airbrake panels, intake ramps, dishes.</summary>
     internal sealed class PartMover : MonoBehaviour
     {
-        private static readonly AccessTools.FieldRef<BayDoor, float> DoorOpen = AccessTools.FieldRefAccess<BayDoor, float>("openAmount");
+        internal static readonly AccessTools.FieldRef<BayDoor, float> DoorOpen = AccessTools.FieldRefAccess<BayDoor, float>("openAmount");
         private static readonly AccessTools.FieldRef<Airbrake, float> BrakeOpen = AccessTools.FieldRefAccess<Airbrake, float>("openAmount");
 
         // Plain public fields: Unity carries them over to the planes spawned from the prefab.

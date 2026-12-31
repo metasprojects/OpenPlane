@@ -77,6 +77,12 @@ namespace OpenPlane.Core.Design
         public double[] Rotation { get; set; } = new double[] { 0, 0, 0, 1 };
         /// <summary>Face diameter (gauges) or width (screens, mirrors), metres.</summary>
         public double Size { get; set; } = 0.08;
+        /// <summary>A screen's height for each metre of its width (1 is square); null: three quarters.</summary>
+        public double? Aspect { get; set; }
+        public bool ShouldSerializeAspect() => Aspect.HasValue && Kind == "screen";
+        public const double UsualAspect = 0.75, LeastAspect = 0.2, MostAspect = 2;
+        /// <summary>A screen's height, metres.</summary>
+        public double ScreenHeight() => Size * (Aspect is double a && !double.IsNaN(a) ? System.Math.Max(LeastAspect, System.Math.Min(MostAspect, a)) : UsualAspect);
         /// <summary>Dial: the value at <see cref="MinDeg"/> and at <see cref="MaxDeg"/> (needle angles clockwise from 12 o'clock).</summary>
         public double Min { get; set; }
         public double Max { get; set; } = 1;

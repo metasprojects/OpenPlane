@@ -1,14 +1,16 @@
 // Properties: the settings of whatever is selected (or of the plane), plus Edit-mode tools for the part being edited.
 // Number boxes scrub like Blender's: drag sideways on one to change it, click to type.
+import { screenHigh } from './instruments.js';
 import { wingSection, camberLine } from './wingsection.js';
 import { halfThickness } from './wingshape.js';
 import { SKIN_STYLES, WEAR_LEVELS } from './skin.js';
 import { html, esc, fmt, fmtKg, donorLabel, donorName, DONORS, HELI_DONORS, STOCK_COCKPITS } from '../ui.js';
 import { icon } from '../icons.js';
-import { buildWing, quadArea, isPropEngine, propThrustN, hasTwin, engineThrust, shapeFaces, triangulate, eulerToQuat, quatToEuler, faceAlong } from './geometry.js';
+import { buildWing, quadArea, isPropEngine, propThrustN, hasTwin, engineThrust, shapeFaces, triangulate, eulerToQuat, quatToEuler, quatRotate, quatConj, vec, faceAlong } from './geometry.js';
 import { KIND_LABEL, parseKey, getItem, paletteOf, newMaterialId, eyeOf } from './parts.js';
 import { MODE_LABEL, countOf } from './editmode.js';
-import { SECTIONS as RING_SECTIONS, ENDS, sectionPicture, endPicture } from './sections.js';
+import { MAX_COPIES, pieceOf, isFullRing } from './recipes.js';
+import { SECTIONS as RING_SECTIONS, ENDS, sectionPicture, endPicture, shouldersOf, poseOf, withPose } from './sections.js';
 import { DRIVERS, MOTION_PRESETS, driverOf, isStick, amountOf, suggestMotion } from './motion.js';
 import { MUNITION_KINDS, stationKind, isPowered, munitionOf } from './munitions.js';
 import { INSTRUMENT_KINDS, LIGHT_KINDS, LIGHT_COLORS } from './defaults.js';
@@ -178,6 +180,7 @@ function live(ctx, draw) {
 }
 
 function row2(a, b) { const el = html(`<div class="row2"></div>`); el.append(a, ...(b ? [b] : [])); return el; }
+function row3(...fields) { const el = html(`<div class="row3"></div>`); el.append(...fields); return el; }
 
 /** A colour picker; `set([r, g, b], final)` while picking and when the picker closes. */
 function colorField(label, color, set) {
@@ -258,6 +261,8 @@ export function renderInspector(host, ctx) {
   }
 }
 
+const LAY = 'Straight onto the skin next to it, turned to lie flat, however far it floats or has sunk in';
+
 function multiFields(host, ctx) {
   host.append(html(`<div class="insp-head"><h2>${ctx.count} parts selected</h2></div>`));
   host.append(html(`<span class="insp-kind">The last one you clicked is the active part (brighter in the view).</span>`));
@@ -266,7 +271,7 @@ function multiFields(host, ctx) {
   grid.append(button('Move', 'move', () => ctx.run('grab'), { keys: 'G' }), button('Rotate', 'rotate', () => ctx.run('rotate'), { keys: 'R' }),
     button('Scale', 'scale', () => ctx.run('scale'), { keys: 'S' }), button('Duplicate', 'copy', () => ctx.run('duplicate'), { keys: 'Shift+D' }),
     button('Hide', 'eyeOff', () => ctx.run('hide'), { keys: 'H' }), button('Frame', 'frame', () => ctx.run('frameSel'), { keys: 'F' }),
-    button('Delete', 'trash', () => ctx.run('delete'), { keys: 'X' }));
+    button('Delete', 'trash', () => ctx.run('delete'), { keys: 'X' }), ctx.actions.canLayFlat?.() ? button('Lay on the skin', 'magnet', () => ctx.run('layOn'), { keys: 'Alt+G', title: LAY }) : '');
   g.append(grid);
   host.append(g);
   if (ctx.actions.instrumentsSelected?.() > 1) host.append(group('Instruments',
@@ -294,6 +299,10 @@ function editTools(host, ctx, item, set) {
     op('Extrude ring', 'extrude', 'extrude', 'E', 'Copy the selected end ring and pull it out');
     op('Loop cut', 'loopcut', 'loopcut', 'Ctrl+R', 'Add a ring between two rings');
     op('Delete ring', 'trash', 'delete', 'X');
+  } else if (item.recipe?.pipe) {
+    op('Add point', 'extrude', 'extrude', 'E', 'One more point at the selected end');
+    op('Point between', 'loopcut', 'loopcut', 'Ctrl+R', 'One more point between two');
+    op('Delete', 'trash', 'delete', 'X');
   } else if (kind === 'shape') {
     op('Extrude', 'extrude', 'extrude', 'E', 'Pull the selected faces out');
     op('Inset', 'inset', 'inset', 'I', 'A smaller face inside each selected face');
@@ -303,6 +312,8 @@ function editTools(host, ctx, item, set) {
     op('Subdivide', 'smooth', 'subdivideApply', '', 'Smooth the shape once and keep the new vertices');
     op('Outside out', 'refresh', 'recalc', 'Shift+N', 'Make every face point outwards');
     op('Flip faces', 'mirror', 'flip', '', 'Turn the selected faces inside out');
+    op('Round these edges', 'smooth', 'roundEdges', '', 'Round the selected edges off');
+    if (item.recipe?.round) op('Keep sharp', 'edge', 'sharpEdges', '', 'Take the selected edges out of the rounded ones');
     op('Hinge here', 'rotate', 'hingeHere', '', 'Make the shape turn about the selected edge in flight');
   } else if (kind === 'wing') {
     op('Sweep', 'wing', 'wingSweep', '', 'Drag to change the sweep');
@@ -363,6 +374,7 @@ function planeFields(host, ctx, set) {
     row2(num('Empty weight', s.mass?.empty_kg || 0, (v, f) => set(p => { p.mass = { ...(p.mass || {}), empty_kg: v }; }, f, { inspector: false }), { unit: 'kg', step: 50, min: 0, digits: 0 }),
       num((s.engines || []).length && s.engines.every(e => e.variant === 'electric') ? 'Battery' : 'Fuel', s.mass?.fuel_kg || 0, (v, f) => set(p => { p.mass = { ...(p.mass || {}), fuel_kg: v }; }, f, { inspector: false }), { unit: 'kg', step: 50, min: 0, digits: 0 })),
     live(ctx, x => html(`<span class="faint small">0 means "work it out from the shape"${x?.flight ? ` (now ${fmtKg(x.flight.empty_mass_kg)} empty, ${fmtKg(x.flight.fuel_mass_kg)} fuel)` : ''}.</span>`))));
+  host.append(balanceGroup(ctx, s, set));
 
   host.append(group('Fly-by-wire',
     row2(num('G limit', s.handling?.g_limit || 0, (v, f) => set(p => { p.handling = { ...(p.handling || {}), g_limit: v }; }, f, { inspector: false }), { unit: 'g', step: 0.5, min: 0, max: 20, digits: 1 }),
@@ -406,9 +418,9 @@ function planeFields(host, ctx, set) {
     select('Radar-absorbing coating', st.coating || 'none', [['none', 'None'], ['partial', 'Partial: edges and joints'], ['full', 'Full: skin and canopy']], v => setStealth('coating', v === 'none' ? null : v)),
     check('Curved intakes', st.hidden_intakes, v => setStealth('hidden_intakes', v), 'hide the engine faces from radar'),
     check('Shielded exhaust', st.shielded_exhaust, v => setStealth('shielded_exhaust', v), 'less than half the heat, and a smaller return from behind'),
-    live(ctx, x => { const seen = x?.signature; return [seen ? html(`<table class="seen-table"><thead><tr><th></th><th>Radar size</th><th>Seen by a fighter's radar</th></tr></thead><tbody>
-      ${[['Front', seen.front_m2, seen.front_km], ['Side', seen.side_m2, seen.side_km], ['Behind', seen.rear_m2, seen.rear_km]].map(([k, m2, km]) => `<tr><td>${k}</td><td class="num">${size(m2)}</td><td class="num">${Math.round(km)} km</td></tr>`).join('')}</tbody></table>`) : null,
-    seen ? html(`<span class="faint small">${seen.front_causes?.length ? `From the front it's mostly ${esc(seen.front_causes[0])}. ` : ''}Shape counts most: sweep the edges, cant the fins and avoid flat sides. Weapons outside add to it. Stock planes go from 0.001 m² (stealth jets) to 0.6 m² (attack planes). By eye it's seen from ${(seen.visible_m / 1000).toFixed(1)} km.</span>`) : null]; })));
+    live(ctx, x => { const seen = x?.signature; return [seen ? html(`<table class="seen-table"><thead><tr><th></th><th>Radar size</th><th>A fighter's radar sees it at</th>${seen.stores_m2 ? '<th>With weapons outside</th>' : ''}</tr></thead><tbody>
+      ${[['Front', seen.front_m2, seen.front_km, seen.armed_front_km], ['Side', seen.side_m2, seen.side_km, seen.armed_side_km], ['Behind', seen.rear_m2, seen.rear_km, seen.armed_rear_km]].map(([k, m2, km, armed]) => `<tr><td>${k}</td><td class="num">${size(m2)}</td><td class="num">${Math.round(km)} km</td>${seen.stores_m2 ? `<td class="num">${Math.round(armed)} km</td>` : ''}</tr>`).join('')}</tbody></table>`) : null,
+    seen ? html(`<span class="faint small">${seen.front_causes?.length ? `From the front it's mostly ${esc(seen.front_causes[0])}. ` : ''}Shape counts most: sweep the edges, cant the fins and avoid flat sides. ${seen.stores_m2 ? 'The last column counts one weapon on each outside station, the smallest kind it takes: bombs and racks add more. Weapons inside a bay add nothing. ' : ''}${seen.bays_open_m2 ? 'Open bay doors' + (seen.gear_down_m2 ? ' and lowered gear' : '') + ' make it easier to see while they are open. ' : ''}Stock planes go from 0.001 m² (stealth jets) to 0.6 m² (attack planes). By eye it's seen from ${(seen.visible_m / 1000).toFixed(1)} km.</span>`) : null]; })));
 
   const never = new Set(s.loadout?.never || []);
   const neverBox = group('Never carries');
@@ -609,10 +621,38 @@ function materialEditor(ctx, m, i) {
 
 // ---------------------------------------------------------------- bodies
 
+/** Where the plane balances: worked out from its parts, or put somewhere by the builder, as a designer does by moving fuel and equipment. */
+function balanceGroup(ctx, s, set) {
+  const own = s.mass?.center_of_mass, now = ctx.analysis?.flight, R = v => Math.round(v * 100) / 100;
+  const put = v => set(p => { p.mass = { ...(p.mass || {}), center_of_mass: v }; }, true);
+  const at = i => (v, f) => set(p => { const c = p.mass?.center_of_mass || own; p.mass = { ...(p.mass || {}), center_of_mass: [0, 1, 2].map(k => (k === i ? v : c[k] || 0)) }; }, f, { inspector: false });
+  const g = group('Balance', check('Place the centre of gravity myself', !!own, v => put(v ? [0, R(now?.center_of_mass[1] || 0), R(now?.center_of_mass[2] || 0)] : null), '(as designers do by moving fuel and equipment)'));
+  if (own) g.append(row2(num('Balance point forward', own[2] || 0, at(2), { unit: 'm', step: 0.05 }), num('Balance point up', own[1] || 0, at(1), { unit: 'm', step: 0.05 })));
+  g.append(live(ctx, x => {
+    const f = x?.flight; if (!(f?.mean_chord_m > 0)) return null;
+    const m = f.static_margin_percent, say = m < 0 ? 'the nose wants to swing round: it needs its fly-by-wire' : m < 3 ? 'very nimble' : m < 15 ? 'steady and nimble' : 'steady, slower to turn';
+    return html(`<span class="faint small">Now at ${fmt(f.center_of_mass[2], 2)} m, ${fmt(Math.abs(m), 0)}% ${m < 0 ? 'behind' : 'ahead of'} the point where the lift acts: ${say}.</span>`);
+  }), btnRow(button('Balance it for me', 'check', () => { const f = ctx.analysis?.flight; if (f?.mean_chord_m > 0) put([0, R(f.center_of_mass[1]), R(f.neutral_point_z + 0.05 * f.mean_chord_m)]); }, { title: 'Puts the centre of gravity 5% ahead of the point where the lift acts: steady, and it still turns well' })));
+  return g;
+}
+
+/** New numbers for where a part stands: the hinge it turns on goes along, as it does when you drag the part. */
+function place(it, p) {
+  const m = it.motion;
+  if (m?.pivot) {
+    const was = { at: it.position || [0, 0, 0], q: eulerToQuat(it.rotation_deg || [0, 0, 0]), s: it.scale || [1, 1, 1] };
+    const now = { at: p.position || was.at, q: p.rotation_deg ? eulerToQuat(p.rotation_deg) : was.q, s: p.scale || was.s };
+    const own = quatRotate(quatConj(was.q), vec.sub(m.pivot, was.at)).map((v, i) => v / (was.s[i] || 1) * (now.s[i] || 1));
+    const r4 = a => a.map(v => Math.round(v * 1e4) / 1e4);
+    it.motion = { ...m, pivot: r4(vec.add(now.at, quatRotate(now.q, own))), ...(p.rotation_deg && m.axis ? { axis: r4(vec.norm(quatRotate(now.q, quatRotate(quatConj(was.q), m.axis)))) } : {}) };
+  }
+  Object.assign(it, p);
+}
+
 function transformGroup(item, set, { rotation = true, scale = null, positionLabel = 'Position' } = {}) {
-  const g = group('Transform', vec3(positionLabel, item.position, (v, f) => set(it => { it.position = v; }, f)));
-  if (rotation) g.append(vec3('Rotation', item.rotation_deg || [0, 0, 0], (v, f) => set(it => { it.rotation_deg = v; }, f), { unit: '°', step: 1, digits: 2 }));
-  if (scale === 'vec') g.append(vec3('Scale', item.scale || [1, 1, 1], (v, f) => set(it => { it.scale = v; }, f), { unit: '×', step: 0.05, digits: 3 }));
+  const g = group('Transform', vec3(positionLabel, item.position, (v, f) => set(it => place(it, { position: v }), f)));
+  if (rotation) g.append(vec3('Rotation', item.rotation_deg || [0, 0, 0], (v, f) => set(it => place(it, { rotation_deg: v }), f), { unit: '°', step: 1, digits: 2 }));
+  if (scale === 'vec') g.append(vec3('Scale', item.scale || [1, 1, 1], (v, f) => set(it => place(it, { scale: v }), f), { unit: '×', step: 0.05, digits: 3 }));
   if (scale === 'one') g.append(num('Scale', item.scale ?? 1, (v, f) => set(it => { it.scale = v; }, f), { unit: '×', step: 0.05, min: 0.05, max: 20, digits: 3 }));
   return g;
 }
@@ -638,12 +678,25 @@ function sectionPicker(ctx, title, editing) {
   const A = ctx.actions, el = html(`<div class="insp-sub"><span class="label-caps">${esc(title)}</span></div>`), mine = A.mySections();
   el.append(pictures(RING_SECTIONS.map(s => [s.id, s.label, sectionPicture(s.id)]), id => A.section(id)));
   if (mine.length) el.append(html('<span class="faint small">My cross-sections</span>'), pictures(mine.map(p => [p.id, p.name, sectionPicture(p.section)]), id => A.section(mine.find(p => p.id === id).section)));
+  const sh = A.shouldersNow();
+  if (sh) {
+    const o = shouldersOf(sh), field = (label, k, more) => num(label, o[k], (v, fin) => A.setShoulders({ [k]: v }, fin), { step: 0.02, digits: 2, ...more });
+    el.append(row3(field('Body', 'body', { min: 0.1, max: 1, title: 'How much of the width is body; the rest runs out into the edge' }), field('Edge height', 'edge', { min: -0.8, max: 0.8, title: 'Where the edge lies: 0 the middle, 1 the top, -1 the bottom' }), field('Edge thickness', 'thick', { min: 0.01, max: 0.6, title: 'As a share of the height' })));
+  }
   if (!editing) return el;
+  const pose = A.poseNow();
+  if (pose) {
+    const at = (label, k, more) => num(label, pose[k], (v, fin) => A.setPose({ [k]: v }, fin), more);
+    el.append(html('<span class="label-caps">Where the ring stands</span>'), row3(at('To the side', 'x', { unit: 'm', step: 0.02, title: 'Moves only this ring sideways, so a duct can run from the cheek of the body to its middle' }),
+      at('Top forward', 'top', { unit: '°', step: 1, min: -75, max: 75, digits: 1, title: 'Leans the ring: a raked intake lip or a slanted nozzle' }),
+      at('Outside forward', 'side', { unit: '°', step: 1, min: -75, max: 75, digits: 1, title: 'Turns the ring to the side: a swept intake lip' })));
+  }
   const row = html('<div class="btn-row"></div>'), n = A.ringsPicked();
   const add = (label, run, on, title) => { const b = button(label, '', run, { title }); b.classList.add('small'); b.disabled = !on; row.append(b); };
   add('Copy', A.copySection, n === 1, 'Remember the selected ring\'s shape, also for other bodies and planes');
   add('Paste', () => A.section(A.copiedSection()), !!A.copiedSection(), 'Give the rings the copied shape, in the size they have');
   add('Blend', A.blendSections, n >= 2, 'The rings between the first and the last selected one go from the one\'s shape to the other\'s');
+  add('Straight back', A.straightBack, n === 1, 'The rings behind this one get its width: a straight body to the tail, like an F-16\'s');
   add('Keep…', A.keepSection, n === 1, 'Save the selected ring\'s shape for every plane');
   el.append(row);
   return el;
@@ -669,7 +722,7 @@ function loftFields(host, ctx, f, set, nameField) {
   host.append(group('Look', materialField(ctx, 'Material', materialValue(ctx.spec, f.material_id), v => set((it, spec) => { it.material_id = pickMaterial(spec, v); }, true)),
     interiorField(f, set)));
   host.append(transformGroup(f, set));
-  const sideOptions = [['12', 'Low (12 sides)'], ['16', 'Medium (16)'], ['24', 'Smooth (24)'], ['32', 'Very smooth (32)'], ['48', 'Ultra (48)']];
+  const sideOptions = [['12', 'Low (12 sides)'], ['16', 'Medium (16)'], ['24', 'Smooth (24)'], ['32', 'Very smooth (32)'], ['48', 'Ultra (48)'], ['64', 'Finest (64)']];
   const sides = String(f.sides || 24);
   if (!sideOptions.some(o => o[0] === sides)) sideOptions.push([sides, `${sides} sides`]);
   sideOptions.sort((a, b) => +a[0] - +b[0]);
@@ -703,8 +756,9 @@ function loftFields(host, ctx, f, set, nameField) {
       const ring = it.rings[i];
       if (custom && (k === 'width' || k === 'height')) {
         // Scale the custom shape to the new size.
-        const idx = k === 'width' ? 0 : 1, cur = Math.max(1e-6, ring[k]);
-        ring.points = ring.points.map(p => { const q = [...p]; q[idx] = q[idx] * v / cur; return q; });
+        const idx = k === 'width' ? 0 : 1, cur = Math.max(1e-6, ring[k]), pose = poseOf(ring, it.sides), mid = k === 'width' ? pose.x : 0;
+        ring.points = ring.points.map(p => { const q = [...p]; q[idx] = mid + (q[idx] - mid) * v / cur; return q; });
+        ring.points = withPose(ring, pose, it.sides).points;
       }
       ring[k] = v;
     }, fin, { inspector: false });
@@ -715,7 +769,7 @@ function loftFields(host, ctx, f, set, nameField) {
       custom ? html(`<div class="numfield"><span class="label">Shape</span><button type="button" class="btn small" data-a="reset" title="Back to a round section">Round</button></div>`) : num('Roundness', r.roundness ?? 1, setRing('roundness'), { step: 0.05, min: 0, max: 1 }));
     row.append(a, b);
     row.querySelector('.pick').onclick = () => ctx.actions.selectRing(i);
-    row.querySelector('[data-a=reset]')?.addEventListener('click', () => set(it => { delete it.rings[i].points; it.rings[i].roundness = 1; }, true));
+    row.querySelector('[data-a=reset]')?.addEventListener('click', () => set(it => { delete it.rings[i].points; delete it.rings[i].shoulders; it.rings[i].roundness = 1; }, true));
     row.querySelector('[data-a=ins]').onclick = () => ctx.actions.insertRingAfter(n);
     row.querySelector('[data-a=rm]').onclick = () => set(it => { it.rings.splice(i, 1); }, true);
     rl.append(row);
@@ -737,6 +791,8 @@ function meshFields(host, ctx, f, set, nameField) {
 function shapeFields(host, ctx, s, set, nameField) {
   host.append(group('', nameField(), mirrorField(s, set, 'shape')));
   host.append(transformGroup(s, set, { scale: 'vec' }));
+  if (!s.interior && ctx.actions.canLayFlat?.()) host.append(group('', btnRow(button('Lay on the skin', 'magnet', () => ctx.run('layOn'), { keys: 'Alt+G', title: LAY }))));
+  recipeGroups(host, ctx, s);
   const faces = shapeFaces(s);
   const tris = triangulate(faces).length / 3;
   const level = Math.max(0, Math.min(3, +s.subdivision || 0));
@@ -754,7 +810,51 @@ function shapeFields(host, ctx, s, set, nameField) {
     html(`<dl class="kv"><dt>Vertices</dt><dd>${(s.vertices || []).length}</dd><dt>Faces</dt><dd>${faces.length}</dd><dt>Triangles in game</dt><dd>${(tris * Math.pow(4, level)).toLocaleString()}</dd></dl>`),
     html(`<span class="faint small">Subdivision smooths the shape in the game too. Shapes count as body (weight, drag and balance) unless they are interior pieces.</span>`)));
   host.append(motionGroup(ctx, s, set));
-  host.append(group('', html(`<span class="faint small">Press <kbd>Tab</kbd> to edit vertices, edges and faces: extrude, inset, loop cut, merge.</span>`)));
+  host.append(group('', html(`<span class="faint small">${s.recipe?.pipe ? 'Press <kbd>Tab</kbd> to move its points, add some or take some out.' : 'Press <kbd>Tab</kbd> to edit vertices, edges and faces: extrude, inset, loop cut, merge.'}</span>`)));
+}
+
+/** How big a shape's piece is, in metres, along its own three axes. */
+const pieceSize = s => { const v = pieceOf(s).vertices; return [0, 1, 2].map(i => (v.length ? (v.reduce((m, p) => Math.max(m, p[i]), -Infinity) - v.reduce((m, p) => Math.min(m, p[i]), Infinity)) * Math.abs(+s.scale?.[i] || 1) : 0)); };
+/** A rounding to start from: a tenth of the shape's thinnest side. */
+export const roundWidth = s => Math.max(0.002, Math.round(Math.min(...pieceSize(s)) * 100) / 1000);
+
+/** The steps a shape is made in: a pipe's thickness, rounded edges, copies. Each number can be changed later. */
+function recipeGroups(host, ctx, s) {
+  const r = s.recipe || {}, step = ctx.actions.recipeStep, p = r.pipe, o = r.round, c = r.copies;
+  if (!step) return;
+  if (p) {
+    const flat = p.sides === 4 || Math.abs(p.width_m - p.height_m) > 1e-6;
+    host.append(group('Pipe',
+      select('Kind', flat ? 'flat' : 'round', [['round', 'Round'], ['flat', 'Flat strip']], v => step('pipe', v === 'flat' ? { height_m: Math.max(0.002, Math.round(p.width_m * 200) / 1000), sides: 4 } : { height_m: p.width_m, sides: 12 })),
+      flat ? row2(num('Width', p.width_m, (v, f) => step('pipe', { width_m: v }, f), { unit: 'm', step: 0.005, min: 0.001, max: 5, digits: 3 }), num('Height', p.height_m, (v, f) => step('pipe', { height_m: v }, f), { unit: 'm', step: 0.001, min: 0.001, max: 5, digits: 3 }))
+        : row2(num('Thickness', p.width_m, (v, f) => step('pipe', { width_m: v, height_m: v }, f), { unit: 'm', step: 0.002, min: 0.001, max: 5, digits: 3 }), num('Sides', p.sides, (v, f) => step('pipe', { sides: Math.round(v) }, f), { step: 1, min: 5, max: 24, digits: 0 })),
+      check('Smooth bends', p.curved !== false, v => step('pipe', { curved: v }), '(off: straight pieces)'),
+      html(`<span class="faint small">${(p.points || []).length} points.</span>`)));
+  } else {
+    const g = group('Rounded edges', check('Round the edges', !!o, v => step('round', v ? { width_m: roundWidth(s), steps: 2, edges: null } : null)));
+    if (o) {
+      g.append(row2(num('Width', o.width_m, (v, f) => step('round', { width_m: v }, f), { unit: 'm', step: 0.005, min: 0.001, max: 10, digits: 3 }), num('Steps', o.steps, (v, f) => step('round', { steps: Math.round(v) }, f), { step: 1, min: 1, max: 6, digits: 0, title: 'More steps make a rounder edge' })));
+      g.append(o.edges ? btnRow(button('Round every sharp edge', 'smooth', () => step('round', { edges: null }))) : '');
+      g.append(html(`<span class="faint small">${o.edges ? `${o.edges.length} chosen edge${o.edges.length === 1 ? '' : 's'}.` : 'Every sharp edge.'} To choose, press <kbd>Tab</kbd>, select edges and click Round these edges or Keep sharp. Where there is no room, an edge gets less.</span>`));
+    } else g.append(html(`<span class="faint small">Or only some: press <kbd>Tab</kbd>, select edges, Round these edges.</span>`));
+    host.append(g);
+  }
+  const size = pieceSize(s), gap = Math.max(0.05, Math.round(size[2] * 150) / 100);
+  const start = { row: { kind: 'row', count: 4, spacing_m: gap, along: 'back', follow: true }, ring: { kind: 'ring', count: 8, degrees: 360, follow: true } };
+  const g = group('Copies', select('Arrange', c?.kind || '', [['', 'None'], ['row', 'In a row'], ['ring', 'In a ring']], v => step('copies', v ? { ...start[v], ...(c ? { count: c.count, follow: c.follow !== false } : {}), ...(v === 'row' && c?.spacing_m ? { spacing_m: c.spacing_m } : {}) } : null)));
+  if (c) {
+    const count = num('How many', c.count, (v, f) => step('copies', { count: Math.round(v) }, f), { step: 1, min: 2, max: MAX_COPIES, digits: 0, title: 'With the shape itself' });
+    if (c.kind === 'ring') {
+      const parts = [...(ctx.spec.fuselages || []).map(x => [`fuselage:${x.id}`, x.name || 'Fuselage']), ...(ctx.spec.engines || []).map(x => [`engine:${x.id}`, x.name || 'Engine']), ...(ctx.spec.shapes || []).filter(x => x.id !== s.id && !x.interior).map(x => [`shape:${x.id}`, x.name || 'Shape'])];
+      g.append(row2(count, num('Covers', c.degrees || 360, (v, f) => step('copies', { degrees: v }, f), { unit: '°', step: 5, min: -360, max: 360, digits: 1, title: '360 is the full round; less makes an arc, and a minus goes the other way' })),
+        select('Around', c.around && parts.some(([k]) => k === c.around) ? c.around : '', [['', 'The part it stands on'], ...parts], v => step('copies', { around: v || null })));
+    } else g.append(row2(count, num('Spacing', c.spacing_m, (v, f) => step('copies', { spacing_m: v }, f), { unit: 'm', step: 0.01, min: 0.001, max: 50, digits: 3 })),
+      select('Direction', c.along || 'back', [['back', 'Back'], ['forward', 'Forward'], ['out', 'To the right'], ['in', 'To the left'], ['up', 'Up'], ['down', 'Down'], ['round', 'Round the body']], v => step('copies', { along: v })));
+    g.append(check('Follow the skin', c.follow !== false, v => step('copies', { follow: v }), '(where there is one)'));
+    if (isFullRing(c) && s.mirror) g.append(html('<span class="faint small">Mirror is on too, so there is a second ring on the other side.</span>'));
+  }
+  host.append(g);
+  if (s.recipe) host.append(group('', btnRow(button('Make it an ordinary shape', 'cube', () => ctx.actions.plainShape(), { title: 'Keeps it as it looks now, so every corner can be edited; these numbers go away' }))));
 }
 
 /** How a shape moves in flight: ready-made movements, what drives it, its hinge, and a slider to try it. */
@@ -832,7 +932,7 @@ function wingFields(host, ctx, w, set, nameField) {
       num('Sweep', w.sweep_deg, (v, f) => set(it => { it.sweep_deg = v; }, f), { unit: '°', step: 0.5, min: -60, max: 75, digits: 1 })),
     row2(num('Root chord', w.root_chord, (v, f) => set(it => { it.root_chord = v; }, f), { unit: 'm', step: 0.05, min: 0.05 }),
       num('Tip chord', w.tip_chord, (v, f) => set(it => { it.tip_chord = v; }, f), { unit: 'm', step: 0.05, min: 0.02 })),
-    row2(num(w.vertical ? 'Cant (lean out)' : 'Dihedral', w.dihedral_deg, (v, f) => set(it => { it.dihedral_deg = v; }, f), { unit: '°', step: 0.5, min: -45, max: 60, digits: 1 }),
+    row2(num(w.vertical ? 'Cant (lean out)' : 'Dihedral', w.dihedral_deg, (v, f) => set(it => { it.dihedral_deg = v; }, f), { unit: '°', step: 0.5, min: -90, max: 90, digits: 1 }),
       num('Incidence', w.incidence_deg, (v, f) => set(it => { it.incidence_deg = v; }, f), { unit: '°', step: 0.25, min: -10, max: 10, digits: 2 })),
     row2(num('Tip twist', w.twist_deg || 0, (v, f) => set(it => { it.twist_deg = v; }, f), { unit: '°', step: 0.25, min: -30, max: 30, digits: 2, title: 'Washout: a negative twist turns the tip nose-down so it stalls last' }),
       num('Thickness', (w.thickness_ratio ?? 0.12) * 100, (v, f) => set(it => { it.thickness_ratio = v / 100; }, f), { unit: '%', step: 1, min: 2, max: 30, digits: 0 })),
@@ -1097,7 +1197,7 @@ function engineFields(host, ctx, e, set, nameField) {
   host.append(group('Placement', vec3('Position', e.position, (v, f) => set(it => {
     if (f && startedCentred && Math.abs(v[0]) >= 0.01 && !it.mirror) it.mirror = true; // a centred engine moved aside gets its twin
     it.position = v;
-  }, f, { outline: true }))));
+  }, f, { outline: true })), btnRow(button('Select its nozzle and parts too', 'select', () => ctx.actions.selectEngineParts(), { title: 'The nozzle, its petals and the body round the engine, so they all move together' }))));
 }
 
 const ROTOR_ROLES = [['main', 'Main rotor'], ['tail', 'Tail rotor'], ['fan', 'Ducted fan (fenestron)'], ['notar', 'NOTAR tail (the look; flies as a hidden fan)']];
@@ -1311,6 +1411,19 @@ function facingField(item, set, hint = '') {
     { unit: '°', step: 1, digits: 1, names: ['Tilt (x)', 'Turn (y)', 'Roll (z)'], hint });
 }
 
+/** The fitted canopy's size; it is fitted again when a number is set. Nothing before there is one. */
+function canopySize(ctx, c, set) {
+  if (!(ctx.spec.shapes || []).some(x => x.id === 'canopy')) return [];
+  const usual = { ahead_m: 1.12, behind_m: 1.4, width_m: 0.76, above_m: 0.24, bows: 2 }, now = { ...usual, ...c.canopy };
+  const put = (k, v, fin) => { if (!fin) return; set(it => { it.canopy = { ...usual, ...it.canopy, [k]: v }; }, true); ctx.actions.fitCanopy?.(); };
+  const field = (label, k, min, max, title) => num(label, now[k], (v, fin) => put(k, v, fin), { unit: 'm', step: 0.05, min, max, digits: 2, title });
+  return [row2(field('Ahead of the eye', 'ahead_m', 0.6, 3), field('Behind the eye', 'behind_m', 0.6, 5)),
+    row2(field('Width', 'width_m', 0.4, 2, 'At most as wide as the top of the body'), field('Above the eye', 'above_m', 0.12, 0.8)),
+    check('Broad frame, with grips and mirrors', now.frame_m > 0, v => put('frame_m', v ? 0.055 : undefined, true)),
+    now.frame_m > 0 && +now.bows > 0 ? num('Bow width', now.bow_m || Math.round(now.frame_m * 550) / 1000, (v, fin) => put('bow_m', v, fin), { unit: 'm', step: 0.005, min: 0.015, max: 0.12, digits: 3, title: 'The posts the pilot looks past: slimmer lets them see more' }) : null,
+    select('Bows in the glass', String(now.bows), [['2', 'Two'], ['1', 'One, behind the seat'], ['0', 'None (one piece of glass)']], v => put('bows', +v, true))].filter(Boolean);
+}
+
 function cockpitFields(host, ctx, c, set) {
   const eye = eyeOf(c);
   const R = v => Math.round(v * 1e4) / 1e4;
@@ -1336,11 +1449,16 @@ function cockpitFields(host, ctx, c, set) {
     if (all) g.append(line(!no.length, no.length ? `${no.length} of ${all} instruments can't be seen: ${no.slice(0, 5).map(x => `${esc(x.name)} (${esc(x.why)})`).join(', ')}${no.length > 5 ? ' and more' : ''}` : `All ${all} instruments`));
     if (ctx.spec.cockpit?.hud !== 'none') g.append(line(s.hud_clear >= 0.6, s.hud_clear >= 0.6 ? 'The head-up display is clear' : `${esc(s.hud_behind || 'Something')} stands in front of the head-up display`));
     if (s.over_nose_deg !== null && s.over_nose_deg !== undefined) g.append(line(s.over_nose_deg >= 8, `${fmt(s.over_nose_deg, 0)}° down over the nose${s.over_nose_deg >= 8 ? '' : ' (little: you won\'t see the runway when you land)'}`));
+    if (s.sill_m !== null && s.sill_m !== undefined) {
+      const high = s.sill_m > 0.42;
+      g.append(line(!high, `The body's edge is ${fmt(s.sill_m * 100, 0)} cm below the eye${high ? ' (in a real fighter about 33: the pilot sits too high)' : ''}`));
+      g.append(btnRow(button('Seat the pilot', 'cockpit', () => ctx.actions.seatPilot?.(), { title: 'Moves the pilot up or down until the body\'s edge is at the shoulder, as in a real fighter. The panel and the canopy follow.' })));
+    }
     if (s.headroom_m !== null && s.headroom_m !== undefined) g.append(line(s.headroom_m >= 0.12, `${fmt(s.headroom_m * 100, 0)} cm from the eye to the canopy${s.headroom_m >= 0.12 ? '' : ' (a helmet needs about 12)'}`));
     return g;
   }));
   host.append(group('Cockpit kits',
-    btnRow(button('Analog jet', 'cockpit', () => ctx.actions.cockpitKit?.('analog-jet')), button('Glass cockpit', 'cockpit', () => ctx.actions.cockpitKit?.('glass')), button('Helicopter', 'cockpit', () => ctx.actions.cockpitKit?.('helicopter'))),
+    btnRow(button('Analog jet', 'cockpit', () => ctx.actions.cockpitKit?.('analog-jet')), button('Glass cockpit', 'cockpit', () => ctx.actions.cockpitKit?.('glass')), button('Strike fighter', 'cockpit', () => ctx.actions.cockpitKit?.('strike'), { title: 'Square screens with keys all round, a keypad under the head-up display, a map between the knees, a side stick' }), button('Helicopter', 'cockpit', () => ctx.actions.cockpitKit?.('helicopter'))),
     html(`<span class="faint small">Puts a complete panel around the pilot's eye: consoles, dials or screens with pages (radar, targeting camera, flight, engine, fuel, weapons, threats), warning lights, stick, throttle and gear lever. It replaces the kit put in before; your own parts stay.</span>`)));
   const st = c.stock, stock = (fn, final = true) => set(it => { it.stock = { ...it.stock }; fn(it.stock); }, final);
   host.append(group('A stock plane\'s cockpit',
@@ -1361,6 +1479,7 @@ function cockpitFields(host, ctx, c, set) {
       : 'Puts a stock plane\'s whole working cockpit into this one: panel, screen, stick, throttle, warning lights and its head-up display\'s dials.'}</span>`)));
   host.append(group('Canopy',
     btnRow(button('Fit a canopy', 'cockpit', () => ctx.actions.fitCanopy?.(), { title: 'Glass with a frame, made to fit the body under the pilot' })),
+    ...canopySize(ctx, c, set),
     (ctx.spec.shapes || []).some(x => x.id === 'canopy') ? check('It opens on the ground', ctx.spec.shapes.some(x => x.id === 'canopy' && x.motion), v => ctx.actions.canopyOpens?.(v), '(open when you spawn, then it shuts, as on the game\'s own planes)') : null,
     html(`<span class="faint small">Puts a teardrop of glass on the body over the pilot, its edge following the skin, with a frame and bows. Press it again after changing the body or moving the seat.</span>`)));
   host.append(group('Head-up and helmet displays',
@@ -1384,7 +1503,7 @@ function layoutFields(ctx, n, set) {
   const save = (final = true, opts) => set(it => { it.readouts = list.length ? copyOf(list) : undefined; }, final, opts);
   const box = html('<div class="insp-sub layout-edit"></div>');
   const board = html(`<div class="board ${hud ? 'glass' : ''}" role="group" aria-label="${hud ? 'The glass, as the pilot sees it' : 'The screen, as the pilot sees it'}"></div>`);
-  const canvas = document.createElement('canvas'), high = hud ? 0.8 : 0.75;
+  const canvas = document.createElement('canvas'), high = hud ? 0.8 : screenHigh(n);
   canvas.width = 640; canvas.height = Math.round(640 * high);
   board.style.aspectRatio = `1 / ${high}`;
   const draw = () => { const g = canvas.getContext('2d'); g.clearRect(0, 0, canvas.width, canvas.height); drawReadouts(g, canvas.width, canvas.height, list, sight); };
@@ -1496,6 +1615,7 @@ function instrumentFields(host, ctx, n, set, nameField) {
       num('Needle at the end', n.max_deg ?? 330, (v, f) => set(it => { it.max_deg = v; }, f), { unit: '°', step: 5, min: -360, max: 720, digits: 0 })));
     g.append(html(`<span class="faint small">Needle angles go clockwise from 12 o'clock. Leave the dial at 0 to 1 to use the usual range of what it shows (for airspeed, 0 to 1,000 km/h).</span>`));
   } else if (kind === 'screen') {
+    g.append(num('Height for its width', n.aspect ?? 0.75, (v, f) => set(it => { it.aspect = Math.abs(v - 0.75) < 0.001 ? undefined : v; }, f), { step: 0.05, min: 0.2, max: 2, hint: '1 is a square screen, 0.75 the usual one' }));
     g.append(select('Shows', n.reads || '', SCREEN_PAGES, v => set(it => { if (v) it.reads = v; else delete it.reads; it.pages = it.pages?.length > 1 ? [v || it.pages[0], ...it.pages.filter(p => p !== v)].filter(Boolean) : undefined; if (v === 'own') firstLayout(it); }, true, { outline: true })));
     g.append(html(`<span class="faint small">${esc(SCREEN_HELP[n.reads || ''] || INSTRUMENT_HELP.screen)}</span>`));
     if (n.reads) {

@@ -16,6 +16,40 @@ namespace OpenPlane.Core.Builder
         private const double TipBackDeg = 15;
         /// <summary>How far the plane must be able to pitch up about its main wheels before its tail touches (takeoff and landing).</summary>
         public const double RotationDeg = 10;
+        /// <summary>The steepest line from the ground beside the wheels up to the centre of gravity that still stands safely in a turn on the ground:
+        /// 63 degrees is the usual limit, 54 the one for carrier planes. (At 65 the light fighter fell over turning off the runway at 45 km/h.)</summary>
+        public const double TipOverDeg = 54;
+
+        /// <summary>That angle for a nose wheel in the middle and a pair of main wheels: 90 and more tips over standing still.</summary>
+        public static double TipOver(double noseZ, double mainZ, double halfTrack, double cgZ, double cgHeight)
+        {
+            double wheelbase = System.Math.Abs(noseZ - mainZ), diagonal = System.Math.Sqrt(wheelbase * wheelbase + halfTrack * halfTrack);
+            if (diagonal < 1e-6) return 90;
+            double beside = halfTrack * System.Math.Abs(noseZ - cgZ) / diagonal;
+            return System.Math.Atan2(cgHeight, beside) * 180 / System.Math.PI;
+        }
+
+        /// <summary>Steeper than this a plane falls over on the ground (the usual limit); <see cref="TipOverDeg"/> is what the placer itself keeps to.</summary>
+        public const double MostTipOverDeg = 63;
+
+        /// <summary>
+        /// The same angle for a finished design with one wheel in the middle and a pair beside it, at either end. Null where that doesn't describe it: a helicopter,
+        /// wheels beside the middle at both ends, or a balance point that doesn't lie between them.
+        /// </summary>
+        public static double? TipOver(AircraftDesign d, double[] balance)
+        {
+            if (d.IsHelicopter()) return null;
+            var feet = d.Gear.Where(g => g?.Position != null && g.Position.Length == 3 && !g.Skid).ToList();
+            var middle = feet.Where(g => System.Math.Abs(g.Position[0]) < 0.15).ToList(); var beside = feet.Where(g => System.Math.Abs(g.Position[0]) >= 0.15).ToList();
+            if (middle.Count == 0 || beside.Count < 2) return null;
+            double cg = balance[2], half = beside.Max(g => System.Math.Abs(g.Position[0]));
+            if (beside.Any(g => g.Position[2] >= cg) && beside.Any(g => g.Position[2] < cg)) return null;
+            bool behind = beside[0].Position[2] < cg;
+            var ends = middle.Where(g => g.Position[2] >= cg == behind).ToList(); if (ends.Count == 0) return null;
+            double one = behind ? ends.Max(g => g.Position[2]) : ends.Min(g => g.Position[2]), pair = behind ? beside.Min(g => g.Position[2]) : beside.Max(g => g.Position[2]);
+            double ground = beside.Min(g => g.Position[1] - g.StrutLength - g.WheelRadius);
+            return TipOver(one, pair, half, cg, balance[1] - ground);
+        }
 
         public static List<GearSpec> AutoPlace(PlaneSpec spec, IList<MeshData>? sourceMeshes = null)
         {
@@ -78,14 +112,29 @@ namespace OpenPlane.Core.Builder
             noseGearZ = System.Math.Min(noseGearZ, noseZ - 0.05 * length);
 
             double halfWidth = SectionHalfWidth(hullTris, mainZ);
-            double halfTrack = System.Math.Max(System.Math.Max(0.5 * hCg, 0.85 * halfWidth), 0.6);
+            double Stand(double degrees)
+            {
+                double x = 0.6;
+                while (x < 5 && TipOver(noseGearZ, mainZ, x, cg.Z, hCg) > degrees) x += 0.01;
+                return x;
+            }
+            // With the nose wheel close by, more width hardly helps: then no wider than the usual limit asks for.
+            double stand = Stand(TipOverDeg);
+            if (stand > 0.8 * (noseGearZ - mainZ)) stand = System.Math.Min(stand, System.Math.Max(Stand(TipOverDeg + 6), 0.8 * (noseGearZ - mainZ)));
+            double halfTrack = System.Math.Max(stand, 0.85 * halfWidth);
             if (stats.SpanM > 0) halfTrack = System.Math.Min(halfTrack, 0.3 * stats.SpanM);
             halfTrack = System.Math.Round(halfTrack, 2);
             // Out on the wing with a body further in: under that body instead, as long as the plane still stands wide enough.
-            double least = System.Math.Max(0.5 * hCg, 0.6);
+            double least = System.Math.Min(stand, halfTrack);
             if (LowestHit(hullTris, halfTrack, mainZ) == null)
                 for (double x = halfTrack - 0.05; x >= least; x -= 0.05)
                     if (LowestHit(hullTris, x, mainZ) != null) { halfTrack = System.Math.Round(LowestHit(hullTris, x - 0.1, mainZ) != null ? System.Math.Max(least, x - 0.1) : x, 2); break; }
+
+            // Nothing above the wheels out there, neither body nor wing: the widest place that has something to hold the leg.
+            bool Held(double x) => LowestHit(hullTris, x, mainZ) != null || LowestHit(wingTris, x, mainZ) != null;
+            if (!Held(halfTrack))
+                for (double x = halfTrack - 0.05; x >= 0.3; x -= 0.05)
+                    if (Held(x)) { halfTrack = System.Math.Round(Held(x - 0.1) ? x - 0.1 : x, 2); break; }
 
             // Mount each strut a little inside the lowest skin above it (fuselage first, then wing).
             double Mount(double x, double z)

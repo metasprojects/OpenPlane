@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.IO.Compression;
 using OpenPlane.App.Services;
 using OpenPlane.Core.Builder;
+using OpenPlane.Core.Builder.Models;
 using OpenPlane.Core.Design;
 using OpenPlane.Core.Flyout;
 using OpenPlane.Core.Physics;
@@ -158,6 +159,7 @@ public static class Endpoints
             var meshSet = opened.SourceMeshes.Count > 0 ? s.Meshes.Register(opened.SourceMeshes) : "";
             s.References.AddAll(opened.ReferenceImages);
             s.References.AddAll(opened.Contents.DecalImages);
+            s.Models.AddAll(opened.Models);
             var path = s.Planes.PathFor(id);
             return ApiJson.Ok(new
             {
@@ -181,7 +183,7 @@ public static class Endpoints
         app.MapPost("/api/planes", async (HttpRequest req) =>
         {
             var body = await ApiJson.Body<ApiJson.SpecRequest>(req);
-            var plane = s.Planes.Save(null, body.Spec, MeshesFor(s, body.MeshSet), s.References.For(body.Spec), s.References.ForDecals(body.Spec));
+            var plane = s.Planes.Save(null, body.Spec, MeshesFor(s, body.MeshSet), s.References.For(body.Spec), s.References.ForDecals(body.Spec), models: s.Models.For(body.Spec));
             return ApiJson.Ok(new { plane });
         });
 
@@ -194,9 +196,27 @@ public static class Endpoints
                 if (Math.Abs((now - opened.ToUniversalTime()).TotalSeconds) > 2)
                     throw new UserFacingException("This plane's file was changed outside the builder after you opened it (another window, a copy from a friend, or a restore).", 409);
             }
-            var plane = s.Planes.Save(id, body.Spec, MeshesFor(s, body.MeshSet), s.References.For(body.Spec), s.References.ForDecals(body.Spec));
-            return ApiJson.Ok(new { plane });
+            string? note = null;
+            var plane = s.Planes.Save(id, body.Spec, MeshesFor(s, body.MeshSet), s.References.For(body.Spec), s.References.ForDecals(body.Spec), n => note = n, s.Models.For(body.Spec));
+            return ApiJson.Ok(new { plane, version_note = note });
         });
+
+        // Earlier versions: the plane's file from before each save. The list is quick; the details and the picture come one by one.
+        app.MapGet("/api/planes/{id}/versions", (string id) => ApiJson.Ok(new { versions = s.Planes.Versions(id) }));
+        app.MapGet("/api/planes/{id}/versions/{stamp}", (string id, string stamp) => ApiJson.Ok(VersionFacts(s.Planes.VersionFile(id, stamp))));
+        app.MapGet("/api/planes/{id}/versions/{stamp}/thumb", (string id, string stamp) =>
+        {
+            var c = OplanePackage.Read(s.Planes.VersionFile(id, stamp));
+            return Results.File(c.Thumbnail ?? PlanePicture.RenderPng(c.Design, c.Meshes, c.DecalImages), "image/png");
+        });
+        app.MapPost("/api/planes/{id}/versions/{stamp}/restore", (string id, string stamp) =>
+        {
+            var (plane, undo) = s.Planes.GoBack(id, stamp);
+            return ApiJson.Ok(new { plane, undo });
+        });
+        app.MapPost("/api/planes/{id}/versions/{stamp}/copy", (string id, string stamp) => ApiJson.Ok(new { plane = s.Planes.CopyVersion(id, stamp) }));
+        // The same facts for the plane as it is now, to compare with.
+        app.MapGet("/api/planes/{id}/facts", (string id) => ApiJson.Ok(VersionFacts(s.Planes.PathFor(id))));
 
         app.MapPost("/api/planes/{id}/duplicate", (string id) => ApiJson.Ok(new { plane = s.Planes.Duplicate(id) }));
         // A variant stays in the plane's family (?label= names it; B, C, ... otherwise).
@@ -232,6 +252,26 @@ public static class Endpoints
             Exported[Path.GetFullPath(path)] = true;
             return ApiJson.Ok(new { path, folder });
         });
+
+        // For other programs: a .glb model, or a folder for a game engine.
+        app.MapPost("/api/planes/{id}/model", async (string id, HttpRequest req) =>
+        {
+            var body = await ApiJson.Body<ExportRequest>(req);
+            string folder;
+            bool blender = body.To == "blender";
+            if (blender) folder = s.Blender.Out;
+            else if (body.To == "downloads") folder = s.Paths.DownloadsDir();
+            else if (!string.IsNullOrWhiteSpace(body.Folder)) folder = Path.GetFullPath(Environment.ExpandEnvironmentVariables(body.Folder.Trim().Trim('"')));
+            else throw new UserFacingException("Choose a folder to save the model in.");
+            var file = s.Planes.PathFor(id);
+            var made = await Task.Run(() => ModelOut.Save(file, folder, blender ? ModelOut.Glb : body.Kind, blender));
+            Exported[Path.GetFullPath(made.Path)] = true;
+            return ApiJson.Ok(new { path = made.Path, files = made.Files.Select(f => new { name = f.Name, bytes = f.Bytes, triangles = f.Triangles }), notes = made.Notes });
+        });
+
+        // What the Blender add-on sent (BlenderFolder). The page looks every few seconds, so this stays a plain folder listing.
+        app.MapGet("/api/blender", () => ApiJson.Ok(new { files = s.Blender.List() }));
+        app.MapGet("/api/blender/file", (HttpRequest req) => Results.File(s.Blender.PathOf(req.Query["name"].ToString()), "model/gltf-binary"));
 
         app.MapPost("/api/reveal-path", async (HttpRequest req) =>
         {
@@ -350,7 +390,7 @@ public static class Endpoints
 
         // ------------------------------------------------------------ builder
         // Planes first, then the helicopter templates (a preview: the builder draws and checks them; the mod flies them later).
-        app.MapGet("/api/templates", () => ApiJson.Ok(Templates.All.Select(t => new { id = t.Id, name = t.Name, description = t.Description, group = "plane" })
+        app.MapGet("/api/templates", () => ApiJson.Ok(Templates.All.Where(t => t.Listed).Select(t => new { id = t.Id, name = t.Name, description = t.Description, group = "plane" })
             .Concat(Templates.Helicopters.Select(t => new { id = t.Id, name = t.Name, description = t.Description, group = "helicopter" }))));
 
         // A cockpit kit put into the plane being built (the page sends its spec and gets it back with the kit in).
@@ -391,12 +431,29 @@ public static class Endpoints
             return ApiJson.Ok(new { spec, up });
         });
 
+        // The canopy and the kit made again, after a second seat was put in, moved or taken out.
+        app.MapPost("/api/cockpit/refit", async (HttpRequest req) =>
+        {
+            var spec = (await ApiJson.Body<CockpitKitRequest>(req)).Spec ?? throw new UserFacingException("The request has no plane.");
+            if (spec.Cockpit == null) throw new UserFacingException("Add a cockpit first (Add, Cockpit).");
+            CockpitKits.Refit(spec);
+            return ApiJson.Ok(new { spec });
+        });
+
+        // The kit's screens matched to the sensors and weapons the plane has now.
+        app.MapPost("/api/cockpit/pages", async (HttpRequest req) =>
+        {
+            var spec = (await ApiJson.Body<CockpitKitRequest>(req)).Spec ?? throw new UserFacingException("The request has no plane.");
+            return ApiJson.Ok(new { changed = CockpitKits.Pages(spec), instruments = spec.Instruments });
+        });
+
         app.MapGet("/api/templates/{id}", (string id) =>
         {
             var t = Templates.Find(id) ?? Templates.FindHelicopter(id) ?? throw new UserFacingException("That template doesn't exist.", 404);
             var spec = t.Create();
             spec.Id = OplanePackage.NewId(); // a new plane gets its own identity
             if (!string.IsNullOrWhiteSpace(s.Settings.Get().YourName)) spec.Author = s.Settings.Get().YourName!;
+            s.References.AddAll(t.Images);
             return ApiJson.Ok(new { spec });
         });
 
@@ -406,7 +463,7 @@ public static class Endpoints
             var png = TemplateThumbs.GetOrAdd(id, _ =>
             {
                 var g = DesignGenerator.Generate(t.Create());
-                return PlanePicture.RenderPng(g.Design, g.Meshes);
+                return PlanePicture.RenderPng(g.Design, g.Meshes, t.Images.ToDictionary(p => p.Key, p => p.Value));
             });
             return Results.File(png, "image/png");
         });
@@ -448,6 +505,45 @@ public static class Endpoints
             var body = await ApiJson.Body<ApiJson.SpecRequest>(req);
             var meshes = MeshesFor(s, body.MeshSet);
             return ApiJson.Ok(Analyze(body.Spec, meshes, body.IncludeDesign));
+        });
+
+        // The plane as a body in the air, for the flight inside the app (js/flight).
+        app.MapPost("/api/flight", async (HttpRequest req) =>
+        {
+            var body = await ApiJson.Body<ApiJson.SpecRequest>(req);
+            var plane = DesignGenerator.Generate(body.Spec, MeshesFor(s, body.MeshSet));
+            if (plane.Design.IsHelicopter()) throw new UserFacingException("Helicopters can't fly in the app yet. The flight check shows how this one hovers.");
+            if (FlightGearData.WhyNot(plane.Design) != null) throw new UserFacingException("This plane has no wings yet, so it can't fly.");
+            return ApiJson.Ok(FlightGearData.Of(plane.Design, plane.Meshes, "flight").Numbers(plane.Meshes));
+        });
+
+        // The plane for the wind tunnel (js/tunnel): its skin, its wings in strips, and what weighs and drags where.
+        app.MapPost("/api/tunnel", async (HttpRequest req) =>
+        {
+            var body = await ApiJson.Body<ApiJson.SpecRequest>(req);
+            var plane = DesignGenerator.Generate(body.Spec, MeshesFor(s, body.MeshSet));
+            var flight = FlightModel.Analyze(plane.Design, plane.Meshes); var model = TunnelModel.Of(plane.Design, plane.Meshes);
+            if (model.Part.Length == 0) throw new UserFacingException("There's nothing to put in the wind yet. Add a body or a wing first.");
+            return ApiJson.Ok(new
+            {
+                corners = Convert.ToBase64String(System.Runtime.InteropServices.MemoryMarshal.AsBytes<float>(model.Corners)),
+                part = Convert.ToBase64String(System.Runtime.InteropServices.MemoryMarshal.AsBytes<int>(model.Part)), parts = model.Parts, strips = model.Strips,
+                weights = flight.MassBreakdown.Select(i => new { name = i.Name, kg = System.Math.Round(i.Kg, 1), at = i.Position }),
+                balance = flight.CenterOfMass, neutral_z = flight.NeutralPointZ, gross_kg = flight.GrossMassKg, area = flight.Area,
+                flight = plane.Design.IsHelicopter() || FlightGearData.WhyNot(plane.Design) != null ? null : FlightGearData.Of(plane.Design, plane.Meshes, "tunnel").Numbers(plane.Meshes),
+            });
+        });
+
+        app.MapPost("/api/tunnel/radar", async (HttpRequest req) =>
+        {
+            var body = await ApiJson.Body<ApiJson.RadarRequest>(req);
+            var plane = DesignGenerator.Generate(body.Spec, MeshesFor(s, body.MeshSet));
+            var each = Signature.Flashes(plane.Design, plane.Meshes, body.Azimuth, body.Elevation);
+            return ApiJson.Ok(new
+            {
+                each = Convert.ToBase64String(System.Runtime.InteropServices.MemoryMarshal.AsBytes<float>(each)),
+                hot = Signature.Hot(plane.Design, plane.Meshes, body.Azimuth, body.Elevation).Take(6).Select(x => new { part = x.part, share = Math.Round(x.share, 3) }),
+            });
         });
 
         app.MapPost("/api/autogear", async (HttpRequest req) =>
@@ -516,8 +612,10 @@ public static class Endpoints
         app.MapDelete("/api/parts/{id}", (string id) => { s.Parts.Remove(id); return ApiJson.Ok(new { ok = true }); });
 
         ShapeEndpoints.Map(app, s);
+        ModelEndpoints.Map(app, s);
+        PartEndpoints.Map(app, s);
         MunitionEndpoints.Map(app);
-        EngineEndpoints.Map(app);
+        EngineEndpoints.Map(app, s);
 
         // ------------------------------------------------------------ mod, game, jobs
         app.MapGet("/api/mod/status", () => ApiJson.Ok(s.Installer.Status()));
@@ -610,6 +708,20 @@ public static class Endpoints
     }
 
 
+    /// <summary>What a plane file holds, in the few numbers that tell two versions apart.</summary>
+    private static object VersionFacts(string file)
+    {
+        var o = BuilderPackage.Read(file, includeReferences: false);
+        var p = o.Spec;
+        var stats = DesignStats.Compute(o.Contents.Design, o.Contents.Meshes);
+        return new
+        {
+            name = o.Contents.Design.Name, empty_mass_kg = FlightModel.Analyze(o.Contents.Design, o.Contents.Meshes).EmptyMassKg,
+            span_m = Math.Round(stats.SpanM, 2), length_m = Math.Round(stats.LengthM, 2),
+            parts = p.Fuselages.Count + p.Wings.Count + p.Engines.Count + p.Gear.Count + p.Hardpoints.Count + p.Guns.Count + p.Shapes.Count + p.Rotors.Count + p.Decals.Count + p.Lights.Count,
+        };
+    }
+
     private static List<MeshData> MeshesFor(OpenPlaneServices s, string? meshSet)
         => s.Meshes.Get(meshSet) ?? throw new UserFacingException("mesh_set_unknown", 409);
 
@@ -628,9 +740,14 @@ public static class Endpoints
             pylons = ApiJson.Pylons(plane.Design, plane.Meshes),
             skid_legs = ApiJson.SkidLegs(plane.Design, plane.Meshes),
             on_skin = ApiJson.OnSkin(plane.Design, plane.Meshes),
+            bare = PartEndpoints.Bare(spec, plane),
             munitions = flight.Munitions,
             game = ApiJson.Game(GameEstimates.PriceAndRank(plane.Design, flight, seen)),
-            notes = plane.Notes,
+            notes = plane.Notes.Concat(spec.Hardpoints.Where(h => !h.Internal && h.Position?.Length == 3 && OpenPlane.Core.Skin.Pylon.TooClose(plane.Design, h.Position)).Select(h => new BuilderNote
+            {
+                Level = "warning", ItemId = h.Id, Message = $"\"{h.Name}\" is too close to the wing for a pylon, so what it carries touches the wing. Move it lower, about 15 to 25 cm under the wing.",
+            })).Concat(PartChecks.Run(spec, plane, flight.CenterOfMass[2])).ToList(),
+            intakes = plane.Intakes is { AreaM2: > 0, WantsKgS: > 0 } air ? new { area_m2 = System.Math.Round(air.AreaM2, 4), lets_in_kg_s = System.Math.Round(air.LetsInKgS, 1), by_engine = air.ByEngine } : null,
             ground_y = GearPlacer.GroundLevel(plane.Design),
             takeoff = new
             {
@@ -758,7 +875,7 @@ public static class Endpoints
     private sealed class ConvertRequest { public List<string> Ids { get; set; } = new(); public string? Builder { get; set; } public bool Replace { get; set; } }
     private sealed class CockpitPieceRequest { public string? Kind { get; set; } public string? Text { get; set; } public string? Id { get; set; } }
     private sealed class CockpitKitRequest { public PlaneSpec? Spec { get; set; } public string? Kind { get; set; } }
-    private sealed class ExportRequest { public string? To { get; set; } public string? Folder { get; set; } public bool IncludeReferences { get; set; } }
+    private sealed class ExportRequest { public string? To { get; set; } public string? Folder { get; set; } public string? Kind { get; set; } public bool IncludeReferences { get; set; } }
     private sealed class PackRequest { public List<string> Ids { get; set; } = new(); public bool All { get; set; } public string? To { get; set; } public string? Folder { get; set; } public string? Name { get; set; } }
     private sealed class AssociationRequest { public bool On { get; set; } }
     private sealed class OpenFilesRequest { public List<string> Paths { get; set; } = new(); }

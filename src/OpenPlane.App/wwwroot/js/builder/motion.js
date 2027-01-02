@@ -1,6 +1,6 @@
 // Moving shapes (Core's MotionDef): what drives them, sensible starting hinges, and where they are for a given share of the way.
 
-import { angleAxis, quatRotate, shapeTransform } from './geometry.js';
+import { angleAxis, quatRotate, shapeTransform, vec } from './geometry.js';
 
 /** What can move a shape: [id, label, what it does]. */
 export const DRIVERS = [
@@ -52,12 +52,58 @@ export function movedBy(spec, item, tries, left = false, pivots = null) {
   const seen = new Set();
   for (let s = item; s?.motion && !seen.has(s.id); s = [...(spec.shapes || []), ...(spec.fuselages || [])].find(x => x.id === s.motion.attached_to)) {
     seen.add(s.id);
-    const share = +tries?.[s.motion.driver] || 0;
+    // Drawn at the far end of its way (a leg with its wheels down), it goes the other way; untried, everything is as drawn.
+    const t = tries?.[s.motion.driver], share = s.motion.reverse && !isStick(s.motion.driver) ? (t == null ? 0 : 1 - t) : +t || 0;
     if (s.motion.driver === 'tilt') { const { mid } = boxOf(s), t = share && tiltAt(pivots, [mid[0], mid[2]]); if (t) steps.push(moveBy(t, share)); }
     else if (share && s.motion.driver !== 'none') steps.push(moveBy(s.motion, left && (s.motion.driver === 'roll' || s.motion.driver === 'yaw') ? -share : share));
     if (!s.motion.attached_to) break;
   }
   return steps.length ? p => steps.reduce((q, f) => f(q), p) : null;
+}
+
+/** How far the wheels are out (0 to 1). On a plane whose legs don't fold, `gear` only moves the flaps. */
+export function wheelsOut(spec, tries) {
+  if (tries?.wheels != null) return +tries.wheels || 0;
+  const g = spec?.gear || [];
+  return tries?.gear == null || (g.length && !g.some(foldsAway)) ? 1 : Math.max(0, Math.min(1, +tries.gear || 0));
+}
+export const foldsAway = leg => leg.kind !== 'skid' && leg.retractable !== false;
+
+/** The doors swing during the whole way, the legs during the upper part of it: they are away before the doors shut. */
+export const legShare = out => Math.max(0, Math.min(1, (out - 0.3) / 0.7));
+
+/**
+ * The line a leg folds about (right-hand legs; the left one mirrors it): forward, back or inward, wherever its wheel comes nearest to the middle
+ * of a hole in the belly. Without a hole there the nose leg folds forward and the others inward.
+ */
+export function legAxis(spec, leg) {
+  const [x, , z] = (leg.position || [0, 0, 0]).map(Number), side = Math.abs(x) > 0.2, l = Math.max(0.05, +leg.strut_length || 0.5);
+  const ways = [[[-1, 0, 0], x, z + l], [[1, 0, 0], x, z - l]]; if (side) ways.push([[0, 0, x > 0 ? -1 : 1], x - Math.sign(x) * l, z]);
+  const wells = (spec?.openings || []).filter(o => o.kind === 'hole' && (o.normal?.[1] ?? 0) < -0.6).flatMap(o => [1, o.mirror ? -1 : 1].map(s => [s * o.position[0], o.position[2]]));
+  let best = null, near = Math.max(1, l);
+  for (const [axis, a, b] of ways) for (const w of wells) { const d = Math.hypot(a - w[0], b - w[1]); if (d < near - 1e-6) { near = d; best = axis; } }
+  return best || (side ? ways[2][0] : ways[0][0]);
+}
+
+/** What moves each input of a control surface, among the drivers above. */
+export const TRIED_BY = { roll: 'roll', pitch: 'pitch', yaw: 'yaw', flaps: 'gear', brake: 'airbrake' };
+
+/**
+ * How far a control surface has turned about its hinge (a to b) while the controls are tried out, in degrees. It goes the way that
+ * helps, as in the game: stick right lifts the left wing, stick back pushes the tail down. h: { a, b, mid (its middle), inputs, travel }.
+ */
+export function deflection(h, tries, balance = null) {
+  const axis = vec.norm(vec.sub(h.b, h.a)), arm = vec.sub(h.mid, h.a), r = quatRotate(angleAxis(1, axis), arm);
+  const goes = vec.sub(r, arm), push = vec.mul(goes, -1), from = vec.sub(h.mid, balance || [0, 0, 0]);
+  let deg = 0;
+  for (const i of h.inputs || []) {
+    const share = +tries?.[TRIED_BY[i.axis]] || 0, most = Math.min(Math.abs(+i.gain || 0), h.travel || 90);
+    if (!share || !most) continue;
+    const helps = i.axis === 'roll' ? from[1] * push[0] - from[0] * push[1] : i.axis === 'pitch' ? from[2] * push[1] : i.axis === 'yaw' ? from[2] * push[0] : i.axis === 'flaps' ? -goes[1] : goes[1] || Math.abs(goes[0]);
+    deg += (helps < 0 ? -1 : 1) * most * share;
+  }
+  const most = h.travel || 90;
+  return Math.max(-most, Math.min(most, deg));
 }
 
 /** A three.js matrix (column-major, 16 numbers) for a movement of the plane's space. */
@@ -76,7 +122,7 @@ export function boxOf(item) {
 
 /** Ready-made movements, each with the hinge where such a piece has it. */
 export const MOTION_PRESETS = [
-  ['gear-door', 'Gear door'], ['airbrake', 'Airbrake'], ['canopy', 'Canopy'], ['bay-door', 'Bay door'], ['ramp', 'Intake ramp'], ['dish', 'Spinning dish'],
+  ['gear-door', 'Gear door'], ['airbrake', 'Airbrake'], ['canopy', 'Canopy'], ['bay-door', 'Bay door'], ['ramp', 'Intake ramp'], ['cargo-ramp', 'Loading ramp'], ['dish', 'Spinning dish'],
 ];
 
 const R = v => Math.round(v * 1000) / 1000;
@@ -100,6 +146,8 @@ export function suggestMotion(item, preset, bodyMid = 0) {
       return { driver: 'airbrake', pivot: at(mid[0], mid[1], hi[2]), axis: [1, 0, 0], amount: mid[1] >= bodyMid ? 50 : -50, seconds: 0.7 };
     case 'canopy': return { driver: 'canopy', pivot: at(0, lo[1] + size[1] * 0.1, lo[2]), axis: [1, 0, 0], amount: -35, seconds: 2.5 };
     case 'ramp': return { driver: 'speed', pivot: at(mid[0], mid[1], hi[2]), axis: [1, 0, 0], amount: 10, from: 1, to: 2, seconds: 2 };
+    // Hinged at its lower front edge: as far down as it slopes up when shut, and a little more, so that its end reaches the ground. Opens with the canopy.
+    case 'cargo-ramp': return { driver: 'canopy', pivot: at(mid[0], lo[1], hi[2]), axis: [1, 0, 0], amount: -Math.round(Math.atan2(size[1], size[2]) * 180 / Math.PI + 14), seconds: 5 };
     case 'dish': return { driver: 'spin', pivot: mid.map(R), axis: [0, 1, 0], amount: 6 };
     default: return { driver: 'gear', pivot: mid.map(R), axis: [1, 0, 0], amount: 90, seconds: 1 };
   }

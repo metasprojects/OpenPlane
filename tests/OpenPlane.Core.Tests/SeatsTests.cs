@@ -16,7 +16,7 @@ namespace OpenPlane.Core.Tests
         [Fact]
         public void ATurretStandsOnTheSkinItIsNearest()
         {
-            var s = Templates.Find("bomber")!.Create();
+            var s = Templates.Bomber();
             s.Guns.Clear();
             s.Guns.Add(new GunSpec { Id = "top", Name = "Top", Position = new[] { 0, 2.0, -3.0 }, Turret = Turrets.All[0].Key });
             s.Guns.Add(new GunSpec { Id = "belly", Name = "Belly", Position = new[] { 0, -0.5, -3.0 }, Turret = Turrets.All[1].Key });
@@ -38,9 +38,10 @@ namespace OpenPlane.Core.Tests
             foreach (var t in Templates.Helicopters)
             {
                 var g = Build(t.Create());
-                var mast = Assert.Single(Seats.Masts(g.Design, g.Meshes));
-                double hub = g.Design.Rotors.First(r => r.Role == RotorDef.Main).Position[1];
-                Assert.InRange(mast!.FootY, hub - 2.0, hub - 0.2);
+                // One mast for each main rotor, in the rotors' order.
+                var masts = Seats.Masts(g.Design, g.Meshes); var mains = g.Design.Rotors.Where(r => r.Role == RotorDef.Main).ToList();
+                Assert.Equal(mains.Count, masts.Count);
+                for (int i = 0; i < mains.Count; i++) Assert.InRange(masts[i]!.FootY, mains[i].Position[1] - 2.0, mains[i].Position[1] - 0.2);
             }
             // A rotor high over the tail boom gets a fairing.
             var tandem = Templates.UtilityHelicopter();
@@ -67,6 +68,16 @@ namespace OpenPlane.Core.Tests
                         $"{t.Id}: a wheel leg starts at ({w.Position[0]:0.00}, {w.Position[1]:0.00}, {w.Position[2]:0.00}), the body is at ({top[0]:0.00}, {top[1]:0.00})");
                 }
             }
+        }
+
+        /// <summary>A leg that leans out of the body starts on the belly over its top end, not over its wheel, and the file keeps how far it leans.</summary>
+        [Fact]
+        public void ALeaningLegStartsInTheBody()
+        {
+            var s = Templates.Fighter(); var main = s.Gear.First(g => g.Mirror); main.Position[0] = 1.3; main.LegInM = 0.9;
+            var g = Build(s); var leaning = g.Design.Gear.Where(w => System.Math.Abs(w.Position[0]) > 0.5).ToList();
+            Assert.Equal(2, leaning.Count); Assert.All(leaning, w => { Assert.Equal(0.9, w.LegInM); var top = Seats.LegTop(w, g.Meshes); Assert.NotNull(top); Assert.True(System.Math.Abs(top![0]) < 0.41, $"starts at {top[0]:0.00}"); Assert.Equal(System.Math.Sign(w.Position[0]), System.Math.Sign(top[0])); });
+            main.LegInM = 9; Assert.All(Build(s).Design.Gear.Where(w => System.Math.Abs(w.Position[0]) > 0.5), w => Assert.Equal(1.3, w.LegInM, 6));      // never across the middle
         }
 
         /// <summary>The test jump jet as the game measured it: steady empty, on a knife's edge with 584 kg of missiles behind its balance point.</summary>

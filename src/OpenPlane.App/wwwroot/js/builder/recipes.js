@@ -1,7 +1,8 @@
 // How a shape is made: a pipe along points, rounded edges, and copies in a row or a ring. The steps are kept in shape.recipe, so every
 // number can be changed later; the corners and faces they give are kept in the shape itself, which is all the game reads.
 //
-//   recipe = { vertices, faces }                        the piece before the other steps (left out for a pipe)
+//   recipe = { vertices, faces }                        the piece before the other steps (left out for a pipe),
+//            { face_materials, face_uvs }               and its faces' materials and places on their pictures, when it has them
 //          + { pipe: { points, ups, width_m, height_m, sides, curved } }
 //          + { round: { width_m, steps, edges } }       edges: pairs of the piece's corners; null: every sharp one
 //          + { copies: { kind, count, spacing_m, along, degrees, around, follow, places } }   places: where the copies are, from the piece itself
@@ -16,19 +17,25 @@ export const MAX_COPIES = 200, MAX_POINTS = 200, SHARP_DEG = 30;
 export function pieceOf(shape) {
   const r = shape.recipe;
   if (r?.pipe) return { vertices: r.pipe.points || [], faces: [] };
-  return r?.vertices ? { vertices: r.vertices, faces: r.faces || [] } : { vertices: shape.vertices || [], faces: shape.faces || [] };
+  const s = r?.vertices ? r : shape;
+  return { vertices: s.vertices || [], faces: s.faces || [], face_materials: s.face_materials, face_uvs: s.face_uvs };
 }
 
-/** Puts a changed piece back and makes the shape from it again. */
-export function setPiece(shape, vertices, faces = null) {
+/** Gives a shape (or a recipe's piece) its faces' materials and picture places; without any, none stay behind. */
+function setLooks(s, on) {
+  for (const k of ['face_materials', 'face_uvs']) if (on?.[k]?.length === s.faces?.length && s.faces.length) s[k] = on[k]; else delete s[k];
+}
+
+/** Puts a changed piece back and makes the shape from it again. New faces come with their materials and picture places (on). */
+export function setPiece(shape, vertices, faces = null, on = null) {
   const r = shape.recipe;
   if (r?.pipe) r.pipe = { ...r.pipe, points: vertices };
   else if (r?.vertices) {
     if (faces && r.round?.edges) r.round = { ...r.round, edges: sameEdges(r.vertices, r.round.edges, vertices, faces) };
     r.vertices = vertices;
-    if (faces) r.faces = faces;
+    if (faces) { r.faces = faces; setLooks(r, on); }
   }
-  else { shape.vertices = vertices; if (faces) shape.faces = faces; return shape; }
+  else { shape.vertices = vertices; if (faces) { shape.faces = faces; setLooks(shape, on); } return shape; }
   return remake(shape);
 }
 
@@ -42,7 +49,7 @@ function sameEdges(was, edges, now, faces) {
 
 /** Changes a step of the recipe (null takes it away) and makes the shape again. */
 export function setStep(shape, step, value) {
-  const r = { ...(shape.recipe || { vertices: shape.vertices, faces: shape.faces }) };
+  const r = { ...(shape.recipe || pieceOf(shape)) };
   if (value) r[step] = { ...r[step], ...value }; else delete r[step];
   shape.recipe = r;
   remake(shape);
@@ -80,15 +87,39 @@ export function remake(shape) {
   if (!r) return shape;
   const S = scaleOf(shape), big = p => [p[0] * S[0], p[1] * S[1], p[2] * S[2]], small = p => [R(p[0] / S[0]), R(p[1] / S[1]), R(p[2] / S[2])];
   let m = r.pipe ? pipeMesh(r.pipe) : { vertices: (r.vertices || []).map(p => p.map(Number)), faces: shapeFaces(r) };
+  const on = m.faces.length === r.faces?.length ? r : {}, some = (list, from) => (list && list.length === r.faces?.length ? from.map(f => list[f]) : null);
+  let from = m.faces.map((_, i) => i);
   // Rounding and copying work in metres, so the shape's own scale goes in first and comes out last.
   m = { vertices: m.vertices.map(big), faces: m.faces };
   if (S[0] * S[1] * S[2] < 0) m.faces = m.faces.map(f => [...f].reverse());
-  if (r.round) m = roundEdges(m, { width: r.round.width_m, steps: r.round.steps, edges: r.round.edges });
-  if (r.copies) m = copied(m, r.copies.places);
+  const flat = m;
+  if (r.round) { m = roundEdges(m, { width: r.round.width_m, steps: r.round.steps, edges: r.round.edges }); from = m.from || from; }
+  let uvs = some(on.face_uvs, from);
+  // (The corners that moved: where they lie on the old face, seen the way its own corners run.)
+  if (uvs && m !== flat) uvs = uvs.map((uv, i) => uv && (S[0] * S[1] * S[2] < 0 ? [...m.faces[i]].reverse() : m.faces[i]).flatMap(v => placeOn((r.faces[from[i]] || []).map(k => flat.vertices[k]), uv, m.vertices[v])));
+  const looks = { face_materials: some(on.face_materials, from), face_uvs: uvs };
+  if (r.copies) { const one = m.faces.length; m = copied(m, r.copies.places); for (const k in looks) looks[k] = looks[k] && m.faces.map((_, i) => looks[k][i % one]); }
   if (S[0] * S[1] * S[2] < 0) m.faces = m.faces.map(f => [...f].reverse());
   shape.vertices = m.vertices.map(small);
   shape.faces = m.faces;
+  setLooks(shape, looks);
   return shape;
+}
+
+/** The place on the picture of a point on (or near) a face with corners at and places uv: ShapeMesh.PlaceOn. */
+function placeOn(at, uv, p) {
+  let best = Infinity, out = [uv[0], uv[1]];
+  const same = at.findIndex(q => len(sub(q, p)) < 1e-9);
+  if (same >= 0) return [uv[same * 2], uv[same * 2 + 1]];
+  for (let k = 1; k + 1 < at.length; k++) {
+    const e = sub(at[k], at[0]), f = sub(at[k + 1], at[0]), d = sub(p, at[0]), ee = dot(e, e), ff = dot(f, f), ef = dot(e, f), de = dot(d, e), df = dot(d, f), det = ee * ff - ef * ef;
+    if (!(det > 1e-12 * ee * ff)) continue;
+    const s = (de * ff - df * ef) / det, t = (df * ee - de * ef) / det, off = Math.max(0, -s) + Math.max(0, -t) + Math.max(0, s + t - 1);
+    if (off >= best) continue;
+    best = off;
+    out = [0, 1].map(i => R(uv[i] + s * (uv[k * 2 + i] - uv[i]) + t * (uv[k * 2 + 2 + i] - uv[i])));
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- copies
@@ -296,7 +327,7 @@ export function sharpEdges(m, degrees = SHARP_DEG) {
 function topology(m) {
   // Corners in the same place count as one (imported models often have a corner per face).
   const at = new Map(), weld = m.vertices.map((p, i) => { const k = p.map(v => Math.round(v * 1e5)).join(); if (!at.has(k)) at.set(k, i); return at.get(k); });
-  const faces = m.faces.map(f => { const g = f.map(i => weld[i]).filter((v, k, a) => v !== a[(k + a.length - 1) % a.length]); return g; }).filter(f => f.length >= 3 && new Set(f).size === f.length);
+  const was = [], faces = m.faces.map(f => { const g = f.map(i => weld[i]).filter((v, k, a) => v !== a[(k + a.length - 1) % a.length]); return g; }).filter((f, i) => f.length >= 3 && new Set(f).size === f.length && was.push(i));
   const normals = faces.map(f => newell(m.vertices, f)), half = new Map(), edges = new Map();
   faces.forEach((f, fi) => f.forEach((a, k) => { const b = f[(k + 1) % f.length], id = `${a}>${b}`; half.set(id, half.has(id) ? { bad: true } : { f: fi, k }); }));
   for (const [id, h] of half) {
@@ -305,12 +336,13 @@ function topology(m) {
     const o = half.get(`${b}>${a}`), ok = !!o && !o.bad && !h.bad;
     edges.set(key, { a: Math.min(a, b), b: Math.max(a, b), ok, n1: ok ? normals[h.f] : null, n2: ok ? normals[o.f] : null });
   }
-  return { weld, faces, normals, half, edges };
+  return { weld, faces, was, normals, half, edges };
 }
 
 /**
  * Rounds a mesh's edges off: each one becomes a strip `width` wide on both its faces, in `steps` steps, and corners become a cap.
  * Edges at a hole's border or where more than two faces meet stay sharp; where two would run into each other they get narrower.
+ * from: for each new face, the old one it belongs to (a strip's halves go with the faces beside them).
  */
 export function roundEdges(m, { width = 0.02, steps = 2, edges = null } = {}) {
   const V = m.vertices, T = topology(m), s = Math.max(1, Math.min(6, Math.round(+steps || 1))), want = Math.max(0, +width || 0);
@@ -373,9 +405,9 @@ export function roundEdges(m, { width = 0.02, steps = 2, edges = null } = {}) {
     room.set(v, w);
   }
 
-  const out = [], index = new Map(), faces = [];
+  const out = [], index = new Map(), faces = [], from = [];
   const id = p => { const k = p.map(x => Math.round(x * 1e6)).join(); if (!index.has(k)) { index.set(k, out.length); out.push(p); } return index.get(k); };
-  const push = f => { const g = f.filter((v, k, a) => v !== a[(k + a.length - 1) % a.length]); if (new Set(g).size >= 3) faces.push(g); };
+  const push = (f, of) => { const g = f.filter((v, k, a) => v !== a[(k + a.length - 1) % a.length]); if (new Set(g).size >= 3) { faces.push(g); from.push(T.was[of]); } };
   // A bow from p to q that leaves both along their faces; c: where those faces would meet.
   const bow = (p, c, q) => {
     const a = sub(c, p), b = sub(q, c), la = len(a), lb = len(b);
@@ -398,11 +430,11 @@ export function roundEdges(m, { width = 0.02, steps = 2, edges = null } = {}) {
       continue;
     }
     // The cap: once round the corner, over the strips' ends.
-    const loop = [];
+    const loop = [], cap = c.fan[0].f;
     c.fan.forEach((e, i) => { if (c.B[i]) loop.push(...[...ends.get(`${v}>${e.x}`)].reverse()); else loop.push(id(P(c.pts[i]))); });
     const ring = loop.filter((q, k, a) => q !== a[(k + a.length - 1) % a.length]);
     if (ring.length < 3 || new Set(ring).size < 3 || (new Set(ring).size < ring.length && c.count === 2)) continue;
-    if (s === 1) { push(ring); continue; }
+    if (s === 1) { push(ring, cap); continue; }
     // A ball that touches the faces: the cap lies on it. Without one that fits, a soft dome.
     const pts = ring.map(q => out[q]), mean = mul(pts.reduce(add, [0, 0, 0]), 1 / pts.length), toV = sub(V[v], mean);
     let centre = null;
@@ -418,7 +450,7 @@ export function roundEdges(m, { width = 0.02, steps = 2, edges = null } = {}) {
     }
     const top = centre ? add(centre.O, mul(norm(sub(V[v], centre.O)), centre.avg)) : add(mean, mul(toV, 0.36));
     const rings = Math.max(1, Math.round(s / 2));
-    let from = ring;
+    let last = ring;
     for (let j = 1; j < rings; j++) {
       const t = j / rings, next = pts.map(p => {
         const q = add(mul(p, 1 - t), mul(top, t));
@@ -426,11 +458,11 @@ export function roundEdges(m, { width = 0.02, steps = 2, edges = null } = {}) {
         const r = len(sub(p, centre.O)) * (1 - t) + centre.avg * t;
         return id(add(centre.O, mul(norm(sub(q, centre.O)), r)));
       });
-      from.forEach((a, k) => push([a, from[(k + 1) % from.length], next[(k + 1) % next.length], next[k]]));
-      from = next;
+      last.forEach((a, k) => push([a, last[(k + 1) % last.length], next[(k + 1) % next.length], next[k]], cap));
+      last = next;
     }
     const peak = id(top);
-    from.forEach((a, k) => push([a, from[(k + 1) % from.length], peak]));
+    last.forEach((a, k) => push([a, last[(k + 1) % last.length], peak], cap));
   }
   // The faces, with their new corners.
   T.faces.forEach((f, fi) => {
@@ -446,15 +478,16 @@ export function roundEdges(m, { width = 0.02, steps = 2, edges = null } = {}) {
       if (extra) g.push(...extra);
       if (!c.B[i]) g.push(P(c.pts[i]));
     });
-    push(g);
+    push(g, fi);
   });
   // The strips.
   for (const k of on) {
     const [a, b] = k.split('|').map(Number), A = ends.get(`${a}>${b}`), B = ends.get(`${b}>${a}`);
     // A goes from the face left of a>b to the right one; B the other way round.
-    for (let j = 0; j < s; j++) push([B[s - j], A[j], A[j + 1], B[s - j - 1]]);
+    const left = T.half.get(`${a}>${b}`).f, right = T.half.get(`${b}>${a}`).f;
+    for (let j = 0; j < s; j++) push([B[s - j], A[j], A[j + 1], B[s - j - 1]], 2 * j + 1 <= s ? left : right);
   }
   // Faces that weren't touched keep their corners; nothing else is left over.
   const used = [...new Set(faces.flat())].sort((x, y) => x - y), to = new Map(used.map((q, i) => [q, i]));
-  return { vertices: used.map(q => out[q]), faces: faces.map(f => f.map(q => to.get(q))) };
+  return { vertices: used.map(q => out[q]), faces: faces.map(f => f.map(q => to.get(q))), from };
 }

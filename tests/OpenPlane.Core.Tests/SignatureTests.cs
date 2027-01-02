@@ -11,7 +11,7 @@ namespace OpenPlane.Core.Tests
     {
         private static (GeneratedPlane plane, SignatureEstimate s) Of(string template, StealthDef? stealth = null)
         {
-            var spec = Templates.Find(template)!.Create();
+            var spec = template == "strike" ? Templates.StrikeFighter() : Templates.Find(template)!.Create();
             spec.Stealth = stealth;
             var g = DesignGenerator.Generate(spec, new System.Collections.Generic.List<MeshData>());
             return (g, Signature.Estimate(g.Design, g.Meshes));
@@ -162,7 +162,7 @@ namespace OpenPlane.Core.Tests
             var (bare, _) = Of("strike");
             var json = OplanePackage.ToJson(bare.Design);
             Assert.DoesNotContain("\"stealth\"", json);
-            var spec = Templates.Find("strike")!.Create();
+            var spec = Templates.StrikeFighter();
             spec.Stealth = All();
             spec.Sensors.Own = true; spec.Sensors.RadarRangeKm = 80; spec.Sensors.RadarAngleDeg = 45;
             var g = DesignGenerator.Generate(spec, new System.Collections.Generic.List<MeshData>());
@@ -183,7 +183,7 @@ namespace OpenPlane.Core.Tests
         {
             (double air, double ground, double radar) Of(string id, System.Action<OpenPlane.Core.Design.AircraftDesign>? change = null)
             {
-                var g = OpenPlane.Core.Builder.DesignGenerator.Generate(OpenPlane.Core.Builder.Templates.Find(id)!.Create());
+                var g = OpenPlane.Core.Builder.DesignGenerator.Generate(id == "strike" ? OpenPlane.Core.Builder.Templates.StrikeFighter() : OpenPlane.Core.Builder.Templates.Find(id)!.Create());
                 change?.Invoke(g.Design);
                 return GameEstimates.Role(g.Design, FlightModel.Analyze(g.Design, g.Meshes));
             }

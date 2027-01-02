@@ -47,10 +47,11 @@ public sealed class PlaneLibrary
     private static readonly Regex TokenPattern = new(@"^\d{8}-\d{6}-\d{3}(-\d+)?_[^\\/:*?""<>|\x00-\x1f]{1,200}\.oplane$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private readonly AppPaths _paths;
+    private readonly VersionStore _versions;
     private readonly ConcurrentDictionary<string, (DateTime stamp, long size, PlaneSummary summary)> _cache = new();
     private readonly object _writeLock = new();
 
-    public PlaneLibrary(AppPaths paths) { _paths = paths; }
+    public PlaneLibrary(AppPaths paths, VersionStore versions) { _paths = paths; _versions = versions; }
 
     public string Folder => _paths.Planes().Path ?? throw new UserFacingException("OpenPlane doesn't know where to save planes. Choose a planes folder in Settings.");
 
@@ -160,7 +161,7 @@ public sealed class PlaneLibrary
     /// one it makes a new file with a new plane id. The conversion report is kept.
     /// </summary>
     public PlaneSummary Save(string? id, PlaneSpec spec, List<MeshData> sourceMeshes, IDictionary<string, byte[]>? referenceImages = null,
-                             IDictionary<string, byte[]>? decalImages = null)
+                             IDictionary<string, byte[]>? decalImages = null, Action<string>? note = null, IDictionary<string, byte[]>? models = null)
     {
         lock (_writeLock)
         {
@@ -187,16 +188,20 @@ public sealed class PlaneLibrary
             if (existing == null)
             {
                 var target = UniqueFile(Folder, plane.Design.Name);
-                BuilderPackage.Write(target, spec, plane, report, thumb, referenceImages, decalImages);
+                BuilderPackage.Write(target, spec, plane, report, thumb, referenceImages, decalImages, models);
                 _cache.TryRemove(target, out _);
                 return Summary(target);
             }
+
+            // The file as it was stays among the earlier versions. The new work comes first: if that fails, the save goes on and says so.
+            if (_versions.Keep(spec.Id, existing) is string problem) note?.Invoke(problem);
 
             var wanted = Path.Combine(Path.GetDirectoryName(existing)!, FlyoutLibrary.Sanitize(plane.Design.Name) + OplanePackage.Extension);
             bool rename = !string.Equals(Path.GetFullPath(wanted), existing, StringComparison.OrdinalIgnoreCase) && !File.Exists(wanted);
             if (!rename)
             {
-                BuilderPackage.Write(existing, spec, plane, report, thumb, referenceImages, decalImages);
+                BuilderPackage.Write(existing, spec, plane, report, thumb, referenceImages, decalImages, models);
+                _versions.Remember(spec.Id, existing);
                 _cache.TryRemove(existing, out _);
                 return Summary(existing);
             }
@@ -204,12 +209,13 @@ public sealed class PlaneLibrary
             // write fails, the old file gets its old name back. Either way there is never a second copy.
             try { File.Move(existing, wanted); }
             catch (IOException e) { throw new UserFacingException($"\"{Path.GetFileName(existing)}\" couldn't be renamed ({e.Message}). If Nuclear Option or another program has it open, close it and save again."); }
-            try { BuilderPackage.Write(wanted, spec, plane, report, thumb, referenceImages, decalImages); }
+            try { BuilderPackage.Write(wanted, spec, plane, report, thumb, referenceImages, decalImages, models); }
             catch
             {
                 try { File.Move(wanted, existing); } catch { }
                 throw;
             }
+            _versions.Remember(spec.Id, wanted);
             _cache.TryRemove(existing, out _);
             _cache.TryRemove(wanted, out _);
             return Summary(wanted);
@@ -252,9 +258,67 @@ public sealed class PlaneLibrary
         }
     }
 
-    public PlaneSummary Duplicate(string id)
+    public PlaneSummary Duplicate(string id) => CopyOf(Open(id));
+
+    /// <summary>The id a plane's earlier versions are kept under; null for a plane file without one (it gets one at its next save).</summary>
+    private string? VersionKey(string file)
     {
-        var opened = Open(id);
+        try { return OplanePackage.Read(file, OplanePackage.ReadOptions.DesignOnly).Design.Id; }
+        catch (InvalidDataException) { return _versions.KeyForFile(file); }   // (a damaged file: that is when going back matters most)
+    }
+
+    /// <summary>The plane's earlier versions, newest first.</summary>
+    public IReadOnlyList<PlaneVersion> Versions(string id) => _versions.List(VersionKey(PathFor(id)));
+
+    /// <summary>The file of one earlier version.</summary>
+    public string VersionFile(string id, string stamp) =>
+        _versions.PathFor(VersionKey(PathFor(id)), stamp) ?? throw new UserFacingException("That earlier version isn't there any more.", 404);
+
+    /// <summary>
+    /// Puts an earlier version back in the plane's file. The present state is set aside first, so this can be undone: the second
+    /// value is its stamp. If it can't be set aside, nothing changes.
+    /// </summary>
+    public (PlaneSummary plane, string? undo) GoBack(string id, string stamp)
+    {
+        lock (_writeLock)
+        {
+            var path = PathFor(id);
+            var key = VersionKey(path);
+            var bytes = File.ReadAllBytes(VersionFile(id, stamp));   // (read first: setting the present state aside may drop the oldest one)
+            if (_versions.Keep(key, path) is string problem) throw new UserFacingException("Nothing was changed, because the plane as it is now couldn't be set aside first. " + problem);
+            var undo = _versions.List(key).FirstOrDefault()?.Stamp;
+            using var ms = new MemoryStream(bytes, writable: false);
+            var old = OplanePackage.Read(ms, OplanePackage.ReadOptions.DesignOnly).Design;
+            if (OplanePackage.SanitizeId(old.Id) != OplanePackage.SanitizeId(key))
+            {
+                // A version from before the plane had an id: written anew under the plane's own.
+                var opened = BuilderPackage.Read(new MemoryStream(bytes, writable: false));
+                opened.Spec.Id = key;
+                var plane = DesignGenerator.Generate(opened.Spec, opened.SourceMeshes);
+                BuilderPackage.Write(path, opened.Spec, plane, opened.Contents.Report, PlanePicture.RenderPng(plane.Design, plane.Meshes, opened.Contents.DecalImages), opened.ReferenceImages, opened.Contents.DecalImages, opened.Models);
+            }
+            else
+            {
+                var temp = path + ".tmp";
+                try { File.WriteAllBytes(temp, bytes); OplanePackage.ReplaceFile(temp, path); }
+                catch (IOException e)
+                {
+                    try { File.Delete(temp); } catch { }
+                    throw new UserFacingException($"\"{Path.GetFileName(path)}\" couldn't be written ({e.Message}). If Nuclear Option or another program has it open, close it and try again.");
+                }
+            }
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+            _cache.TryRemove(path, out _);
+            _thumbs.TryRemove(path, out _);
+            return (Summary(path), undo);
+        }
+    }
+
+    /// <summary>An earlier version as a plane of its own; the plane it came from stays as it is.</summary>
+    public PlaneSummary CopyVersion(string id, string stamp) => CopyOf(BuilderPackage.Read(VersionFile(id, stamp)));
+
+    private PlaneSummary CopyOf(BuilderPackage.Opened opened)
+    {
         var spec = BuilderJson.Clone(opened.Spec);
         spec.Name = CopyName(spec.Name);
         spec.DesignHash = null;
@@ -263,7 +327,7 @@ public sealed class PlaneLibrary
         lock (_writeLock)
         {
             var target = UniqueFile(Folder, spec.Name);
-            BuilderPackage.Write(target, spec, plane, opened.Contents.Report, PlanePicture.RenderPng(plane.Design, plane.Meshes, opened.Contents.DecalImages), opened.ReferenceImages, opened.Contents.DecalImages);
+            BuilderPackage.Write(target, spec, plane, opened.Contents.Report, PlanePicture.RenderPng(plane.Design, plane.Meshes, opened.Contents.DecalImages), opened.ReferenceImages, opened.Contents.DecalImages, opened.Models);
             return Summary(target);
         }
     }
@@ -296,7 +360,7 @@ public sealed class PlaneLibrary
         lock (_writeLock)
         {
             var target = UniqueFile(Folder, spec.Name);
-            BuilderPackage.Write(target, spec, plane, opened.Contents.Report, PlanePicture.RenderPng(plane.Design, plane.Meshes, opened.Contents.DecalImages), opened.ReferenceImages, opened.Contents.DecalImages);
+            BuilderPackage.Write(target, spec, plane, opened.Contents.Report, PlanePicture.RenderPng(plane.Design, plane.Meshes, opened.Contents.DecalImages), opened.ReferenceImages, opened.Contents.DecalImages, opened.Models);
             return Summary(target);
         }
     }
@@ -465,7 +529,7 @@ public sealed class PlaneLibrary
 
     /// <summary>
     /// Adds the starter planes (trainer, fighter, bomber and strike fighter with fixed ids, see Templates.Starters). A starter that is
-    /// already in the folder (by its id) is left as it is.
+    /// already in the folder (by its id) is left as it is; when it isn't the plane this version brings, the answer says so.
     /// </summary>
     public List<ImportOutcome> AddStarters()
     {
@@ -477,16 +541,31 @@ public sealed class PlaneLibrary
             {
                 var id = Templates.Starters[i].Id;
                 var have = List().FirstOrDefault(p => p.Error == null && p.DesignId == id);
-                if (have != null) { results.Add(new ImportOutcome(have, ImportOutcome.Same)); continue; }
-                var spec = Templates.Starter(i);
-                var plane = DesignGenerator.Generate(spec, new List<MeshData>());
-                var target = UniqueFile(Folder, spec.Name);
-                BuilderPackage.Write(target, spec, plane, null, PlanePicture.RenderPng(plane.Design, plane.Meshes));
+                if (have != null)
+                {
+                    var other = IsStarter(i, have.Path) ? null : $"Your \"{have.Name}\" is an older or changed one, so it was left as it is. To get the one that comes with this version, delete yours and add the starter planes again.";
+                    results.Add(new ImportOutcome(other == null ? have : have.WithWarning(other), ImportOutcome.Same));
+                    continue;
+                }
+                var target = UniqueFile(Folder, Templates.Starters[i].Name);
+                Templates.SaveStarter(i, target);
                 _cache.TryRemove(target, out _);
                 results.Add(new ImportOutcome(Summary(target), ImportOutcome.Added));
             }
         }
         return results;
+    }
+
+    /// <summary>Whether a file is the starter plane this version makes, to the game: lobbies only match when it is.</summary>
+    private bool IsStarter(int i, string file)
+    {
+        var check = Path.Combine(Folder, "starter.checking");
+        try
+        {
+            Templates.SaveStarter(i, check);
+            return OplanePackage.Read(check, OplanePackage.ReadOptions.DesignOnly).ContentHash == OplanePackage.Read(file, OplanePackage.ReadOptions.DesignOnly).ContentHash;
+        }
+        finally { try { File.Delete(check); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
     }
 
     /// <summary>File name ending of a plane pack: a zip of .oplane files.</summary>

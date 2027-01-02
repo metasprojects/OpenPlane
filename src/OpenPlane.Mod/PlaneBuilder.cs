@@ -86,10 +86,11 @@ namespace OpenPlane.Mod
 
             // Never trust stats stored in the file ("stats": {} would say length 0): work them out from the shape.
             var stats = DesignStats.Compute(design, meshes);
-            if (Positive(stats.SpanM) && Positive(stats.LengthM))
+            double wide = Signature.WidthM(stats);
+            if (Positive(wide) && Positive(stats.LengthM))
             {
                 def.length = (float)stats.LengthM;
-                def.width = (float)stats.SpanM;
+                def.width = (float)wide;
                 if (Positive(stats.HeightM)) def.height = (float)stats.HeightM;
             }
 
@@ -162,8 +163,9 @@ namespace OpenPlane.Mod
                 Step("pitch balance", notes, () => BalancePitch(prefab, flight, stats, loadedCg, stockAero, notes));
                 Step("flaps", notes, () => ScaleHighLift(prefab, stockAero, notes));
             }
-            Step("drag", notes, () => ScaleDrag(prefab, donor, stats, notes));
+            Step("drag", notes, () => ScaleDrag(prefab, donor, stats, flight, notes));
             Step("shock drag", notes, () => ShockDrag.Fit(prefab, flight, notes));
+            Step("borrowed jets", notes, () => BorrowedJets.Fit(prefab, aircraft, design, meshes, ToRoot, notes, Change));
             Step("engines", notes, () => PlaneEngines.Scale(prefab, design, flight, massRatio, notes, Change, Warn));
             Step("exhausts", notes, () => PlaneEngines.PlaceExhausts(prefab, design, meshes, ToRoot, notes));
             Step("thrust vectoring", notes, () => PlaneEngines.Vectoring(prefab, design, notes));
@@ -197,6 +199,8 @@ namespace OpenPlane.Mod
             Step("handling", notes, () => TuneParameters(def, donor, design, flight, notes));
             // Last: every step above works with the lift points as full physics places them.
             Step("lift markers", notes, () => AlignLiftMarkers(prefab, notes));
+            // After everything that measures the stock parts by their hit boxes.
+            if (aircraft != null && _tiltPose == null && !OwnAirframe.Contains(def)) Step("hit boxes", notes, () => FitHitBoxes(prefab, design, meshes, offset, loadedCg, notes));
 
             Plugin.Log.LogInfo($"  {design.Name}: span {stats.SpanM:0.0} m, length {stats.LengthM:0.0} m, empty {flight.EmptyMassKg:0} kg, " +
                                $"stability {flight.Stability} ({flight.StaticMarginPercent:0}%), T/W {flight.ThrustToWeight:0.00}. " + string.Join("; ", notes));
@@ -331,8 +335,8 @@ namespace OpenPlane.Mod
             }
 
             // The design's own colours, glass and lights, unless it asks for the stock livery (or has no colours of its own).
-            var mats = new DesignVisuals.MaterialFactory(prefab, skin);
-            bool stockLivery = design.Paint?.StockLivery == true || design.Materials == null || design.Materials.Count == 0 || !mats.CanPaint;
+            var mats = new DesignVisuals.MaterialFactory(prefab, skin) { Images = _decalImages };
+            bool stockLivery = DesignMaterials.WearsStockLivery(design) || !mats.CanPaint;
             // Fly from the design's own cockpit when it has one (and doesn't turn that off).
             bool ownView = design.Cockpit != null && design.Cockpit.OwnView != false && aircraft != null;
             var visual = new GameObject("OpenPlane Visual");
@@ -619,7 +623,7 @@ namespace OpenPlane.Mod
                 // The view moves to the design's eye; the stock cockpit interior never shows (the design's own does, always).
                 var eye = design.Cockpit.EyeOrDefault();
                 var eyeWorld = prefab.transform.TransformPoint(new Vector3((float)eye[0], (float)eye[1], (float)eye[2]) + offset);
-                SeatPilots(aircraft, design, eyeWorld, notes);
+                SeatPilots(aircraft, design, eyeWorld, p => { var at = prefab.transform.InverseTransformPoint(p) - offset; return OpenPlane.Core.Skin.CockpitOpening.UnderGlass(design, meshes, at.x, at.y, at.z); }, notes);
                 // A view point of our own, fixed to the cockpit part. The stock one is a bone on the animated pilot's head
                 // ("helmetCamPoint"), which the animation puts back every frame, so moving it doesn't stick.
                 var vp = new GameObject("OpenPlane eye").transform;
@@ -795,11 +799,21 @@ namespace OpenPlane.Mod
             // The two lengths of a folding wing lift together where the wing does in one piece.
             foreach (var (inner, outer, whole) in WingFold.Cuts(design.Wings))
             {
+                if (design.Wings[inner].WholeChordM != null) continue;
                 var (a, b) = (elements.Find(e => e.Key == $"w{inner}"), elements.Find(e => e.Key == $"w{outer}"));
                 var all = Element(whole.RootLeading, whole.RootTrailing, whole.TipTrailing, whole.TipLeading, whole.Up, null, toRoot);
                 if (a == null || b == null || !(a.Area + b.Area > 1e-4)) continue;
                 var shift = all.Point - (a.Point * (float)a.Area + b.Point * (float)b.Area) / (float)(a.Area + b.Area);
                 a.Point += shift; b.Point += shift;
+            }
+            // So do the stretches between a wing's points: each lifts a quarter of the whole wing's mean chord ahead of its middle.
+            foreach (var g in design.Wings.Select((w, i) => (w, e: elements.Find(e => e.Key == $"w{i}"))).Where(x => x.w.WholeChordM != null && x.e != null).GroupBy(x => (x.w.Name, x.w.WholeChordM)))
+            {
+                Vector3 Chord(WingPanel w) => (toRoot(w.RootLeading) + toRoot(w.TipLeading) - toRoot(w.RootTrailing) - toRoot(w.TipTrailing)) / 2;
+                float Wide(WingPanel w) => Vector3.Distance(toRoot(w.RootLeading) + toRoot(w.RootTrailing), toRoot(w.TipLeading) + toRoot(w.TipTrailing)) / 2;
+                float wide = g.Sum(x => Wide(x.w)); if (!(wide > 0.05f)) continue;
+                var mean = Vector3.zero; foreach (var x in g) mean += Chord(x.w) * (Wide(x.w) / wide);
+                foreach (var x in g) x.e.Point += 0.25f * (mean - Chord(x.w));
             }
             elements.RemoveAll(e => !(e.Area >= 1e-4) || !Finite(e.Point) || !Finite(e.Up));
             if (elements.Count == 0) { notes.Add("the design has no lifting area; lift unchanged"); return; }
@@ -1326,7 +1340,7 @@ namespace OpenPlane.Mod
             if (n > 0) notes.Add($"flaps and slats scaled on {n} parts");
         }
 
-        private static void ScaleDrag(GameObject prefab, AircraftDefinition donor, DesignStatsResult stats, List<string> notes)
+        private static void ScaleDrag(GameObject prefab, AircraftDefinition donor, DesignStatsResult stats, FlightReport flight, List<string> notes)
         {
             // Body drag follows the plane's side profile (length x height) compared with the stock plane.
             if (!(donor.length > 0) || !(donor.height > 0) || !Positive(stats.LengthM) || !Positive(stats.HeightM)) return;
@@ -1335,7 +1349,22 @@ namespace OpenPlane.Mod
             foreach (var p in prefab.GetComponentsInChildren<AeroPart>(true)) p.dragArea *= ratio;
             // With a leg down its part's drag becomes this figure.
             foreach (var g in prefab.GetComponentsInChildren<LandingGear>(true)) PlaneSystems.Scale(g, "extendedDrag", ratio);
-            notes.Add($"body drag x{ratio:0.00}");
+            float Of(LandingGear g) => HarmonyLib.Traverse.Create(g).Field("extendedDrag").GetValue<float>();
+            float Body(LandingGear g) { var part = HarmonyLib.Traverse.Create(g).Field("attachedPart").GetValue() as AeroPart ?? g.GetComponentInParent<AeroPart>(true); return part != null ? part.dragArea : 0f; }
+            var legs = prefab.GetComponentsInChildren<LandingGear>(true);
+            float adds = legs.Sum(g => Mathf.Max(0f, Of(g) - Body(g))), stock = adds;
+            float stockWheels = adds / ratio;
+            // The stock propeller plane has almost twice a trainer's power and wheels to match: they ate half its push just after take-off.
+            // (The game's drag area counts half.)
+            float want = 2f * (float)GameEstimates.WheelDragM2(flight.GrossMassKg);
+            // A jet slows down with its wheels, so they stay close to the stock plane's for its weight; a long body made them far more (the Heron's were 1.8 times that).
+            if (!flight.OnPropellers) want = (float)GameEstimates.MostJetWheelDrag(stockWheels, donor.mass, flight.EmptyMassKg);
+            if (want > 0f && adds > want)
+            {
+                foreach (var g in legs) { float body = Body(g), leg = Of(g) - body; if (leg > 0f) HarmonyLib.Traverse.Create(g).Field("extendedDrag").SetValue(body + leg * want / adds); }
+                adds = want;
+            }
+            notes.Add($"body drag x{ratio:0.00}, all of it {prefab.GetComponentsInChildren<AeroPart>(true).Sum(p => p.dragArea):0.00} m2, lowered wheels add " + (adds < stock ? $"{adds:0.00} m2, not {stock:0.00}" : $"{adds:0.00} m2"));
         }
 
         // ------------------------------------------------------------------ engines, mass, handling
@@ -1411,8 +1440,17 @@ namespace OpenPlane.Mod
             var armTargets = prefab.GetComponentsInChildren<Transform>(true)
                 .Where(t => t.name.IndexOf("armtarget", StringComparison.OrdinalIgnoreCase) >= 0).ToList();
             int moved = 0;
-            var spots = legs.Select(g => root.InverseTransformPoint(g.transform.position)).ToList();
-            foreach (var pick in GearMatch.Match(spots.Select(s => ((double)s.x, (double)s.z)).ToList(), wheels.Select(w => ((double)w.x, (double)w.z)).ToList(), cg.z, keepEnds: true))
+            // A leg stands where it feels for the ground. Most stock planes have the leg's own point right above that; the game's light attack plane has it 2 m ahead and
+            // on the other leg's side, and a design's main wheels found no leg there and got two more, made like the nose's (the starter trainer stood on five).
+            var spots = legs.Select(g =>
+            {
+                var own = root.InverseTransformPoint(g.transform.position);
+                var foot = root.InverseTransformPoint((g.castPoint != null ? g.castPoint : g.bumpStop != null ? g.bumpStop.transform : g.transform).position);
+                return new Vector2(foot.x - own.x, foot.z - own.z).magnitude > 0.75f ? foot : own;
+            }).ToList();
+            var picks = GearMatch.Match(spots.Select(s => ((double)s.x, (double)s.z)).ToList(), wheels.Select(w => ((double)w.x, (double)w.z)).ToList(), cg.z, keepEnds: true);
+            float? mainZ = spots.Any(s => s.z <= cg.z) ? spots.Where(s => s.z <= cg.z).Average(s => s.z) : (float?)null;
+            foreach (var pick in picks)
             {
                 var g = legs[pick.Leg]; var cur = spots[pick.Leg]; int best = pick.Wheel;
                 bool centre = Mathf.Abs(cur.x) < (float)GearMatch.Centre;
@@ -1439,10 +1477,22 @@ namespace OpenPlane.Mod
                 leg.position += worldDelta;
                 if (arm != null) { arm.position += worldDelta; armTargets.Remove(arm); }
                 moved++;
+                // Closer to the main legs it carries more of the weight.
+                float heavier = cur.z > cg.z && mainZ is float mz ? (float)GearMatch.NoseLoad(cur.z, z, mz) : 1f;
+                if (heavier > 1.05f) { g.springRate *= heavier; g.dampingRate *= heavier; notes.Add($"{g.name} stands {cur.z - z:0.0} m closer to the main legs: spring and damper x{heavier:0.00}"); }
             }
             notes.Add($"landing gear: {moved} of {legs.Count} legs moved under the design's wheels; steering changed on {steerSet}, brakes on {brakeSet}" +
                       $" (steering: {string.Join(",", legs.Select(l => HarmonyLib.Traverse.Create(l).Field("steering").GetValue<bool>() ? "y" : "n"))}, brakes: {string.Join(",", legs.Select(l => HarmonyLib.Traverse.Create(l).Field("braked").GetValue<bool>() ? "y" : "n"))})");
-            if (moved > 0) Change($"Its landing gear stands where you placed the wheels ({moved} of the {_donorName}'s legs moved there, at their stock length).");
+            int more = MoreLegs(prefab, legs, gearDefs, wheels, cg.z, picks, anySteers, anyBrakes, notes);
+            // A plane with a tail wheel keeps the stock nose leg, which carries it on the ground, but doesn't show it: it stood by itself ahead of the propeller.
+            foreach (int i in Enumerable.Range(0, legs.Count).Where(i => picks.Count > 0 && picks.All(p => p.Leg != i) && Mathf.Abs(spots[i].x) < (float)GearMatch.Centre
+                                                                         && wheels.All(w => Mathf.Abs(w.z - spots[i].z) > (float)GearMatch.Near || Mathf.Abs(w.x) >= (float)GearMatch.Centre)))
+            {
+                foreach (var r in LegRoot(root, legs[i].transform).GetComponentsInChildren<Renderer>(true)) r.enabled = false;
+                notes.Add($"{legs[i].name} has no wheel of the design: it still carries the plane, unseen");
+                Change($"On the ground it stands level, held by the {_donorName}'s nose leg, which isn't shown (OpenPlane doesn't stand planes on a tail wheel yet).");
+            }
+            if (moved > 0) Change($"Its landing gear stands where you placed the wheels ({moved} of the {_donorName}'s legs moved there, at their stock length{(more > 0 ? $", {more} more made like them" : "")}).");
         }
 
         // ------------------------------------------------------------------ decals
@@ -2284,6 +2334,18 @@ namespace OpenPlane.Mod
                     if (p.turningRadius > 0) p.turningRadius *= Mathf.Max(1f, k * k);
                     PlaneSystems.TuneControlSpeeds(def.unitPrefab, k, notes);
                     notes.Add($"AI speeds x{k:0.00}");
+                    // The game's pilot lifts the nose at 0.7 x takeoffSpeed (AIPilotTakeoffState). A propeller plane has little push left by then:
+                    // with the nose up too soon it gets no faster, hangs a metre above the runway and tips over (OP-1 Wren, 2027-01-01).
+                    // Only the take-off waits for it (TakeoffSpeedPatch); landings keep the setting above.
+                    if (flight.OnPropellers && p.takeoffSpeed > 0)
+                    {
+                        float at = 0.7f * p.takeoffSpeed, lift = (float)GameEstimates.PropRotateMs(flight.GrossMassKg, flight.WingAreaM2);
+                        if (lift > at)
+                        {
+                            LiftsNoseAt[def] = lift;
+                            notes.Add($"the game's pilot lifts its nose at {lift * 3.6f:0} km/h, not {at * 3.6f:0}");
+                        }
+                    }
                 }
 
                 // Runway this plane needs, for choosing which hangars offer it: the design's own takeoff run (the same estimate
@@ -2301,7 +2363,7 @@ namespace OpenPlane.Mod
                 }
             }
             if (design.Handling.GLimit > 3) p.aircraftGLimit = Mathf.Clamp((float)design.Handling.GLimit, 4f, 12f);
-            TuneFlyByWire(def.unitPrefab, design, notes);
+            TuneFlyByWire(def, def.unitPrefab, design, notes);
             MatchCruiseThrust(def, donor, flight, notes);
         }
 
@@ -2344,12 +2406,15 @@ namespace OpenPlane.Mod
 
         /// <summary>
         /// The design's g limit and angle-of-attack limit on the copy's fly-by-wire (ControlsFilter.FlyByWire: gLimitPositive,
-        /// what full stick asks for; alphaLimiter, where it starts easing the pull). 0 keeps the stock plane's.
+        /// what full stick asks for; alphaLimiter, where it starts easing the pull), and how it answers the stick
+        /// (<see cref="StickFeel"/>). What isn't set keeps the stock plane's.
         /// </summary>
-        private static void TuneFlyByWire(GameObject prefab, AircraftDesign design, List<string> notes)
+        private static void TuneFlyByWire(AircraftDefinition def, GameObject prefab, AircraftDesign design, List<string> notes)
         {
             double g = design.Handling.GLimit, aoa = design.Handling.AoaLimitDeg;
-            if (!(g > 3) && !(aoa > 0)) return;
+            var feel = StickFeel.Answer(design.Handling); double smooth = StickFeel.Smoothing(design.Handling), share = StickFeel.Computer(design.Handling);
+            bool felt = feel.Any(f => f != 1) || smooth > 0 || share < 1 || design.Handling.RollRateDps > 0;
+            if (!(g > 3) && !(aoa > 0) && !felt) return;
             var cf = prefab.GetComponentInChildren<ControlsFilter>(true);
             var fbw = cf == null ? null : HarmonyLib.Traverse.Create(cf).Field("flyByWire").GetValue();
             if (fbw == null) { notes.Add("fly-by-wire: none on the stock plane, limits not set"); return; }
@@ -2370,9 +2435,43 @@ namespace OpenPlane.Mod
                 parts.Add($"angle-of-attack limit {before:0.#}->{set:0.#} deg");
                 said.Add($"{set:0.#}° angle of attack");
             }
+            if (felt)
+            {
+                void Times(string field, double by) { if (by != 1) t.Field(field).SetValue(t.Field(field).GetValue<float>() * (float)by); }
+                // Twice as quick takes four times the push for the same error, and twice the damping.
+                Times("pFactorFast", feel[0] * feel[0]); Times("iFactor", feel[0] * feel[0]); Times("dFactorFast", feel[0]);
+                Times("rollTightness", feel[1]); Times("yawTightness", feel[2]); Times("yawWeathervaning", feel[2]);
+                if (smooth > 0) t.Field("inputSmoothing").SetValue(new Vector3((float)smooth, (float)smooth, (float)smooth));
+                if (share < 1) t.Field("opacity").SetValue((float)share);
+                if (design.Handling.RollRateDps > 0)
+                {
+                    // At its corner speed the game asks for this much of the figure it is given (all of it only far above).
+                    float rate = (float)StickFeel.RollRate(design.Handling, g), of = Mathf.Clamp(1f / Mathf.Max(0.01f, t.Field("maxRollSpeed").GetValue<float>()), 0.5f, 1f);
+                    t.Field("maxRollAngularVel").SetValue(rate / of);
+                    RollLimits[def] = rate;
+                    said.Add($"{rate * Mathf.Rad2Deg:0}° of roll a second");
+                }
+                parts.Add($"answers x{feel[0]:0.##} / x{feel[1]:0.##} / x{feel[2]:0.##}, stick smoothed {smooth:0.##} s, computer {share:0.##}");
+            }
+            // The game's older propeller planes have a trimmer in place of the computer: the same limits and feel on its own settings.
+            var trimmer = HarmonyLib.Traverse.Create(cf).Field("autoTrimmer").GetValue();
+            if (trimmer != null)
+            {
+                var tt = HarmonyLib.Traverse.Create(trimmer);
+                if (g > 3) tt.Field("gLimit").SetValue(Mathf.Clamp((float)g, 4f, 12f));
+                if (aoa > 0) tt.Field("aoaLimit").SetValue(Mathf.Clamp((float)aoa, 10f, 60f));
+                if (design.Handling.RollRateDps > 0) tt.Field("maxRollRate").SetValue((float)StickFeel.RollRate(design.Handling, g));
+                if (feel.Any(f => f != 1))
+                    foreach (var name in new[] { "correctionStrength", "trimP" })
+                        tt.Field(name).SetValue(Vector3.Scale(tt.Field(name).GetValue<Vector3>(), new Vector3((float)feel[0], (float)feel[2], (float)feel[1])));
+            }
             notes.Add("fly-by-wire: " + string.Join(", ", parts));
-            Change($"Its fly-by-wire keeps to the limits set in the builder: {string.Join(" and ", said)}.");
+            if (said.Count > 0) Change($"Its fly-by-wire keeps to the limits set in the builder: {string.Join(" and ", said)}.");
+            if (felt) Change("It answers the stick the way you set it in the builder.");
         }
+
+        /// <summary>The fastest roll of the planes that set one (radians a second), for <see cref="RollLimitPatch"/>.</summary>
+        internal static readonly Dictionary<AircraftDefinition, float> RollLimits = new Dictionary<AircraftDefinition, float>();
 
         /// <summary>Numbers the host's multiplayer rules check (see <see cref="HostRules"/>).</summary>
         internal sealed class PlaneFacts
@@ -2387,6 +2486,9 @@ namespace OpenPlane.Mod
 
         /// <summary>Estimated runway each OpenPlane plane needs (m), used only to choose the hangars that offer it.</summary>
         internal static readonly Dictionary<AircraftDefinition, float> RunwayNeeded = new Dictionary<AircraftDefinition, float>();
+
+        /// <summary>The speed (m/s) at which the game's own pilot lifts a propeller plane's nose (<see cref="TakeoffSpeedPatch"/>).</summary>
+        internal static readonly Dictionary<AircraftDefinition, float> LiftsNoseAt = new Dictionary<AircraftDefinition, float>();
 
         /// <summary>The copy's engine output compared with the stock plane's: jet thrust if the donor has jets, else turbine power.</summary>
         private static float ThrustScale(AircraftDefinition def, AircraftDefinition donor)

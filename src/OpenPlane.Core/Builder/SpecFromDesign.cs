@@ -22,7 +22,7 @@ namespace OpenPlane.Core.Builder
                 Id = d.Id, Name = d.Name, Author = d.Author, Description = d.Description, Origin = d.Origin,
                 Cockpit = d.Cockpit?.Clone(),
                 Sensors = d.Sensors ?? new SensorSet(), Stealth = d.Stealth, Protection = d.Protection, Game = d.Game, Handling = d.Handling ?? new HandlingDef(),
-                Mass = d.Mass ?? new MassDef(), Paint = d.Paint ?? new PaintDef(), PaintSheet = d.PaintSheet,
+                Mass = d.Mass ?? new MassDef(), Paint = d.Paint ?? new PaintDef(), PaintSheet = d.PaintSheet, PaintRelief = d.PaintRelief,
                 Loadout = d.Loadout != null && d.Loadout.HasRules() ? new LoadoutDef { Never = d.Loadout.Never.ToList() } : null,
                 Munitions = d.Munitions.Select(m => m.Clone()).ToList(),
             };
@@ -45,7 +45,7 @@ namespace OpenPlane.Core.Builder
                     Id = "eng" + ++n, Name = string.IsNullOrWhiteSpace(e.Title) ? (prop ? "Propeller engine" : "Jet engine") : e.Title!,
                     Type = prop ? EngineSpec.Prop : e.Type == "turboshaft" ? EngineSpec.Shaft : EngineSpec.Jet, SourceType = e.Type, Variant = VariantOf(e.Type), Title = e.Title,
                     Position = DesignGenerator.Copy(e.Position), Mirror = twin,
-                    ThrustKn = e.MaxThrustN / 1000, AfterburnerKn = e.AfterburnerThrustN / 1000, DiameterM = e.DiameterM, VectoringDeg = e.VectoringDeg, VectoringYaw = e.VectoringYaw, Hover = e.Hover,
+                    ThrustKn = e.MaxThrustN / 1000, AfterburnerKn = e.AfterburnerThrustN / 1000, Design = e.Design, DiameterM = e.DiameterM, VectoringDeg = e.VectoringDeg, VectoringYaw = e.VectoringYaw, Hover = e.Hover,
                     PowerKw = e.PowerKw ?? 0, PropDiameterM = e.PropDiameterM ?? 0, Estimated = e.Estimated, SourcePartId = e.SourcePartId,
                 });
             }
@@ -60,7 +60,7 @@ namespace OpenPlane.Core.Builder
                 {
                     Id = "gear" + ++n, Name = kind == "nose" ? "Nose gear" : kind == "main" ? "Main gear" : kind == "tail" ? "Tail wheel" : g.Skid ? "Skids" : "Landing gear",
                     Kind = kind, Position = DesignGenerator.Copy(g.Position), Mirror = twin, StrutLength = g.StrutLength,
-                    WheelRadius = g.WheelRadius, Travel = g.Travel, Steerable = g.Steerable, Brakes = g.Brakes, Retractable = g.Retractable, SkidLengthM = g.Skid ? g.SkidLengthM : 3,
+                    WheelRadius = g.WheelRadius, Travel = g.Travel, LegInM = g.LegInM, Wheels = g.Wheels, Steerable = g.Steerable, Brakes = g.Brakes, Retractable = g.Retractable, SkidLengthM = g.Skid ? g.SkidLengthM : 3,
                     SourcePartId = g.SourcePartId,
                 });
             }
@@ -71,8 +71,12 @@ namespace OpenPlane.Core.Builder
                 {
                     Id = "rotor" + ++n, Name = r.Title ?? (r.Role == RotorDef.Main ? "Main rotor" : "Tail rotor"), Role = r.Role, Position = DesignGenerator.Copy(r.Position),
                     TiltDeg = r.Role == RotorDef.Main ? System.Math.Atan2(r.Axis[2], r.Axis[1]) * 180 / System.Math.PI : 0, PushLeft = r.Role != RotorDef.Main && r.Axis[0] < 0,
-                    RadiusM = r.RadiusM, Blades = r.Blades, ChordM = r.ChordM, Rpm = r.Rpm, Direction = r.Direction, CollectiveMaxDeg = r.CollectiveMaxDeg, CyclicDeg = r.CyclicDeg,
+                    RadiusM = r.RadiusM, Blades = r.Blades, ChordM = r.ChordM, Rpm = r.Rpm, Direction = r.Direction, CollectiveMaxDeg = r.CollectiveMaxDeg, CyclicDeg = r.CyclicDeg, Look = r.Look,
                 });
+
+            n = 0;
+            foreach (var (t, twin) in Pair(d.Tanks ?? new List<FuelTankDef>(), t => t.Position, (a, b) => Near(a.Kg, b.Kg, 1e-3)))
+                spec.Tanks.Add(new TankSpec { Id = "tank" + ++n, Name = "Fuel tank " + n, Position = DesignGenerator.Copy(t.Position), Mirror = twin, Kg = t.Kg });
 
             n = 0;
             foreach (var (h, twin) in Pair(d.Hardpoints, h => h.Position, (a, b) => a.OriginalPayload == b.OriginalPayload && a.Allows.SequenceEqual(b.Allows) && a.Internal == b.Internal && a.Carries == b.Carries
@@ -157,7 +161,8 @@ namespace OpenPlane.Core.Builder
             }
             if (centred) return false;
             // Different paint on the two sides (a number, a name): they stay two parts, so each keeps its own.
-            return a.Uvs == null || b.Uvs == null ? a.Uvs == b.Uvs : a.Uvs.SequenceEqual(b.Uvs);
+            bool Same(float[]? x, float[]? y) => x == null || y == null ? x == y : x.SequenceEqual(y);
+            return Same(a.Uvs, b.Uvs) && Same(a.PictureUvs, b.PictureUvs);
         }
 
         private static void AddWings(AircraftDesign d, PlaneSpec spec)
@@ -258,7 +263,7 @@ namespace OpenPlane.Core.Builder
 
         private static string? VariantOf(string type) => type switch
         {
-            "turbofan" or "turbojet" or "ramjet" or "turboprop" or "turboshaft" => type,
+            "turbofan" or "turbojet" or "ramjet" or "rocket" or "turboprop" or "turboshaft" => type,
             "piston-prop" => "piston",
             "electric-prop" => "electric",
             _ => null,

@@ -63,7 +63,7 @@ namespace OpenPlane.Core.Tests
         [Fact]
         public void MoreThrustMeansFasterAndBetterClimb()
         {
-            var g = DesignGenerator.Generate(Templates.Find("fighter")!.Create());
+            var g = DesignGenerator.Generate(Templates.Fighter());   // its weight is worked out; the finished fighter's was weighed by hand
             var before = FlightModel.Analyze(g.Design, g.Meshes).Performance!;
             foreach (var e in g.Design.Engines) { e.MaxThrustN *= 1.5; e.AfterburnerThrustN *= 1.5; }
             var after = FlightModel.Analyze(g.Design, g.Meshes).Performance!;

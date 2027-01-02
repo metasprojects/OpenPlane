@@ -69,7 +69,7 @@ namespace OpenPlane.Core.Preview
         public static TopView Top(AircraftDesign design, IList<MeshData> meshes)
         {
             const int N = TopView.Size;
-            var s = Collect(design, meshes); var view = new TopView();
+            var s = Collect(design, meshes, null); var view = new TopView();
             double x0 = double.MaxValue, x1 = double.MinValue, z0 = double.MaxValue, z1 = double.MinValue;
             foreach (var c in s.Corners) { x0 = System.Math.Min(x0, c.P.X); x1 = System.Math.Max(x1, c.P.X); z0 = System.Math.Min(z0, c.P.Z); z1 = System.Math.Max(z1, c.P.Z); }
             double side = System.Math.Max(x1 - x0, z1 - z0);

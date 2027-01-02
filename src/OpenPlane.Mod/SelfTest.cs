@@ -113,7 +113,7 @@ namespace OpenPlane.Mod
                 try
                 {
                     t.Plane = NetworkSceneSingleton<Spawner>.i.SpawnAircraft(null, def.unitPrefab, new Loadout(), 0.5f, default, pos.ToGlobalPosition(),
-                        rot, forward * speed, null, hq, "OP test " + def.unitName, 1f, 0.5f);
+                        rot, forward * StartSpeed(def, speed), null, hq, "OP test " + def.unitName, 1f, 0.5f);
                     t.StartAlt = pos.GlobalY();
                 }
                 catch (Exception e) { t.Note = "spawn failed: " + e.Message; t.Lost = true; }
@@ -193,6 +193,7 @@ namespace OpenPlane.Mod
                     {
                         known.Add(a); r.Bound = true;
                         r.T.Plane = a; r.T.StartAlt = a.transform.position.GlobalY(); r.T.Start = Time.time;
+                        if (!r.Rotor) StartCoroutine(WatchRun(r, a));
                     }
                     else if (Time.time - r.Queued > 90f) { r.Done = true; r.Result = "queued but never appeared in 90 s"; }
                 }
@@ -240,7 +241,7 @@ namespace OpenPlane.Mod
             foreach (var r in runs)
             {
                 var t = r.T;
-                string result = r.Result ?? (r.AirborneAt >= 0 ? $"AIRBORNE after {r.AirborneAt:0} s" + (r.RollAt >= 0 ? $" ({r.AirborneAt - r.RollAt:0} s after starting its run)" : "") + (t.Lost ? " but LOST later" : "")
+                string result = r.Result ?? (r.AirborneAt >= 0 ? $"AIRBORNE after {r.AirborneAt:0} s" + (r.RollAt >= 0 ? $" ({r.AirborneAt - r.RollAt:0} s after starting its run)" : "") + (r.Off ?? "") + (t.Lost ? " but LOST later" : "")
                                            : t.Lost ? "LOST"
                                            : r.RollAt < 0 ? $"never started its takeoff run (AI: {t.LastState})"
                                            : "still on the ground 90 s after starting its run");
@@ -258,6 +259,7 @@ namespace OpenPlane.Mod
             if (Phase("landing")) yield return StartCoroutine(LandingPhase(hq, ours));
             if (Phase("weapons")) yield return StartCoroutine(WeaponsPhase(hq, ours));
             if (Phase("trigger")) yield return StartCoroutine(TriggerPhase(hq, ours));
+            if (Phase("engines")) yield return StartCoroutine(EnginesPhase(hq, ours));
             if (Phase("systems")) yield return StartCoroutine(SystemsPhase(hq, ours));
             if (Phase("damage")) yield return StartCoroutine(DamagePhase(hq, ours));
             if (Phase("tail")) yield return StartCoroutine(TailPhase(hq, ours));
@@ -269,6 +271,7 @@ namespace OpenPlane.Mod
             if (_cam != null) { Destroy(_cam.gameObject); _cam = null; }
             if (_rt != null) { _rt.Release(); Destroy(_rt); _rt = null; }
             if (_film != null) { _film.Stop = true; while (!_film.Idle) yield return null; Line(_film.Finish()); }
+            StockCheck.Compare("after the self-test");
             Line("self-test done");
             try { File.WriteAllText(Path.Combine(BepInEx.Paths.BepInExRootPath, "OpenPlane-selftest.txt"), _report.ToString()); } catch { }
             if (Plugin.SelfTestQuit.Value) { yield return new WaitForSeconds(2f); Application.Quit(); }
@@ -295,7 +298,7 @@ namespace OpenPlane.Mod
                 try
                 {
                     a = NetworkSceneSingleton<Spawner>.i.SpawnAircraft(null, def.unitPrefab, new Loadout(), 1f, default, pos.ToGlobalPosition(),
-                        Quaternion.LookRotation(forward, Vector3.up), forward * speed, null, hq, "OP film " + def.unitName, 1f, 0.5f);
+                        Quaternion.LookRotation(forward, Vector3.up), forward * StartSpeed(def, speed), null, hq, "OP film " + def.unitName, 1f, 0.5f);
                 }
                 catch (Exception e) { Line($"  showcase {def.unitName}: spawn failed: {e.Message}"); continue; }
                 yield return new WaitForSeconds(3f);
@@ -384,6 +387,32 @@ namespace OpenPlane.Mod
             public bool Rotor => T?.Def?.unitPrefab != null && T.Def.unitPrefab.GetComponentInChildren<RotorShaft>(true) != null;
             public bool Bound, Done, ShotGround, ShotRoll, ShotClimb, ShotLost;
             public string? Result;
+            /// <summary>How far it rolled and how fast it was when the wheels left the runway.</summary>
+            public string? Off;
+        }
+
+        /// <summary>Measures a take-off run: from where the plane last stood still to where it is a metre up.</summary>
+        private static IEnumerator WatchRun(Takeoff r, Aircraft a)
+        {
+            var from = a.transform.position.ToGlobalPosition(); float low = a.radarAlt, began = Time.time, nose = -1f, start = a.speed;
+            while (!r.Done && a != null && !a.disabled)
+            {
+                // (The world's origin moves along with the camera: places are compared as global ones.)
+                // The run starts where the throttle goes all the way up: the game's pilots often roll onto the runway without stopping.
+                if (a.speed < 3f || (a.controlInputs.throttle < 0.95f && a.radarAlt < low + 0.5f)) { from = a.transform.position.ToGlobalPosition(); low = a.radarAlt; began = Time.time; nose = -1f; start = a.speed; }
+                else
+                {
+                    float pitch = Mathf.Asin(Mathf.Clamp(a.transform.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
+                    if (nose < 0f && pitch > 4f) nose = a.speed;
+                    if (a.radarAlt > low + 1f && a.speed > 25f)
+                    {
+                        var went = a.transform.position.ToGlobalPosition() - from; went.y = 0f;
+                        r.Off = $", rolled {went.magnitude:0} m in {Time.time - began:0.0} s from {start * 3.6f:0} km/h, off at {a.speed * 3.6f:0} km/h, nose up from {Mathf.Max(nose, 0f) * 3.6f:0} km/h, {pitch:0} degrees";
+                        yield break;
+                    }
+                }
+                yield return new WaitForFixedUpdate();
+            }
         }
 
         // ------------------------------------------------------------------ screenshots

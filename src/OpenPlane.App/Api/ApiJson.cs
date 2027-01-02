@@ -80,20 +80,24 @@ public static class ApiJson
         neutral_point_z = f.NeutralPointZ,
         mean_chord_m = f.MeanChordM,
         static_margin_percent = f.StaticMarginPercent,
+        empty_balance_z = f.EmptyBalanceZ,
+        fuel_at = f.FuelAt,
         stability = f.Stability,
         wing_area_m2 = f.WingAreaM2,
         span_m = f.SpanM,
         aspect_ratio = f.AspectRatio,
         wing_loading_kg_m2 = f.WingLoadingKgM2,
         thrust_to_weight = f.ThrustToWeight,
-        stall_speed_ms = f.StallSpeedMs,
+        stall_speed_ms = f.StallSpeedMs, slowest_ms = f.SlowestMs,
         stall_speed_knots = f.StallSpeedKnots,
         // How hard the pitch controls can lift the nose against the plane's stability (null when it has no pitch control), and
         // the runway the game will want: the takeoff panel in the builder shows both.
         pitch_reach = double.IsInfinity(f.PitchReach) || double.IsNaN(f.PitchReach) ? (double?)null : System.Math.Round(f.PitchReach, 2),
         runway_needed_m = f.RunwayNeededM,
+        on_propellers = f.OnPropellers,
         has_problems = f.HasProblems,
         checks = f.Checks.Select(c => new { level = c.Level.ToString().ToLowerInvariant(), message = c.Message }).ToList(),
+        push = f.Push == null ? null : new { at = f.Push.At, way = f.Push.Way, newtons = f.Push.Newtons, above_m = f.Push.AboveM },
         mass_breakdown = f.MassBreakdown.Select(m => new { name = m.Name, kg = m.Kg, position = m.Position }).ToList(),
         // Top speed, climb, ceiling and turns (estimates; the builder's readouts and flight check show them).
         wetted_area_m2 = f.WettedAreaM2,
@@ -114,6 +118,8 @@ public static class ApiJson
         cockpit_opening = f.CockpitOpening is { } o ? new
         {
             min = new[] { o.X0, o.Floor, o.Z0 }, max = new[] { o.X1, o.Top, o.Z1 },
+            // Where it narrows with the glass: behind and ahead of these places, by so much a side for every metre.
+            narrows = new[] { o.RearSlope > 0 ? o.ZRear : -1e6, o.FrontSlope > 0 ? o.ZFront : 1e6, o.RearSlope, o.FrontSlope },
             tub = new { vertices = o.Tub.Vertices, triangles = o.Tub.Triangles }, sill = new { vertices = o.Sill.Vertices, triangles = o.Sill.Triangles },
         } : null,
     };
@@ -121,7 +127,7 @@ public static class ApiJson
     /// <summary>
     /// The weapon bays as the game cuts them (<see cref="WeaponBay.Cut"/>), for the builder's picture: which stations are in
     /// each, the opening, and its doors' seams, hinges and skin (corner by corner, a list for each colour; no material: the
-    /// plane's paint; "places" are the corners' spots on the paint sheet, -1 where bare). "doors" is false where there is too little skin under the stations to cut doors from.
+    /// plane's paint; "places" are the corners' spots on the paint sheet, -1 where bare; "pictures" those on the material's own pictures). "doors" is false where there is too little skin under the stations to cut doors from.
     /// </summary>
     public static object? Bays(AircraftDesign d, List<MeshData> meshes)
     {
@@ -132,28 +138,30 @@ public static class ApiJson
             stations = b.Stations, doors = true,
             min = new[] { b.X0, b.LeftHingeA[1] - 100, b.Z0 }, max = new[] { b.X1, b.Top, b.Z1 },
             outline = b.Outline(skin), middle = b.MiddleSeam(skin),
-            left = Door(b.Left, b.LeftInside, b.LeftHingeA, b.LeftHingeB), right = Door(b.Right, b.RightInside, b.RightHingeA, b.RightHingeB),
-            inside = Corners(b.Inside, null),
+            left = Door(b.Left, b.LeftInside, b.LeftRibs, b.LeftHingeA, b.LeftHingeB), right = Door(b.Right, b.RightInside, b.RightRibs, b.RightHingeA, b.RightHingeB),
+            inside = Corners(b.Inside, null), ribs = Corners(b.Ribs, null), rails = Corners(b.Rails, null), pipes = Corners(b.Pipes, null), between = Skin(b.Between), color = d.BayDoors?.Color,
         } : (object)new { stations = b.Stations, doors = false }).ToList();
 
-        object Door(List<MeshData> parts, MeshData inner, double[] a, double[] b)
+        object Door(List<MeshData> parts, MeshData inner, MeshData ribs, double[] a, double[] b) => new { hinge = new[] { a, b }, inner = Corners(inner, null), ribs = Corners(ribs, null), skin = Skin(parts) };
+
+        object Skin(List<MeshData> parts)
         {
-            var colours = new SortedDictionary<int, (List<double> corners, List<double> places)>();
+            var colours = new SortedDictionary<int, (List<double> corners, List<double> places, List<double> pictures)>();
             foreach (var m in parts)
                 foreach (var slot in m.TriangleMaterials.Distinct())
                 {
                     int key = m.Materials != null && slot >= 0 && slot < m.Materials.Length ? m.Materials[slot] : -1;
-                    if (!colours.TryGetValue(key, out var list)) colours[key] = list = (new List<double>(), new List<double>());
+                    if (!colours.TryGetValue(key, out var list)) colours[key] = list = (new List<double>(), new List<double>(), new List<double>());
                     list.corners.AddRange(Corners(m, slot));
                     for (int i = 0; i < m.Triangles.Length; i++)
                         if (m.TriangleMaterials[i / 3] == slot)
-                            for (int k = 0; k < 2; k++) list.places.Add(m.Uvs == null ? -1 : Math.Round(m.Uvs[m.Triangles[i] * 2 + k], 5));
+                            for (int k = 0; k < 2; k++)
+                            {
+                                list.places.Add(m.Uvs == null ? -1 : Math.Round(m.Uvs[m.Triangles[i] * 2 + k], 5));
+                                list.pictures.Add(m.PictureUvs == null ? 0 : Math.Round(m.PictureUvs[m.Triangles[i] * 2 + k], 5));
+                            }
                 }
-            return new
-            {
-                hinge = new[] { a, b }, inner = Corners(inner, null),
-                skin = colours.Select(c => new { material = c.Key >= 0 && c.Key < d.Materials.Count ? d.Materials[c.Key] : null, c.Value.corners, places = c.Value.places.Any(x => x >= 0) ? c.Value.places : null }),
-            };
+            return colours.Select(c => new { material = c.Key >= 0 && c.Key < d.Materials.Count ? d.Materials[c.Key] : null, c.Value.corners, places = c.Value.places.Any(x => x >= 0) ? c.Value.places : null, pictures = c.Value.pictures.Any(x => x != 0) ? c.Value.pictures : null });
         }
     }
 

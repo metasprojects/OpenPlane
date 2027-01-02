@@ -173,8 +173,10 @@ namespace OpenPlane.Core.Tests
 
             Assert.Throws<MeshOpException>(() => ShapeMesh.ImportModel(Encoding.UTF8.GetBytes("hello"), "x.glb"));
             Assert.Throws<MeshOpException>(() => ShapeMesh.ImportModel(new byte[100], "x.stl"));
-            var fbx = Assert.Throws<MeshOpException>(() => ShapeMesh.ImportModel(Encoding.UTF8.GetBytes("Kaydara FBX Binary"), "x.fbx"));
-            Assert.Contains(".stl", fbx.Message);
+            var blend = Assert.Throws<MeshOpException>(() => ShapeMesh.ImportModel(Encoding.UTF8.GetBytes("BLENDER-v502"), "x.blend"));
+            Assert.Contains(".stl", blend.Message);
+            var fbx = Assert.Throws<MeshOpException>(() => ShapeMesh.ImportModel(Encoding.UTF8.GetBytes("Kaydara FBX Binary  "), "x.fbx"));
+            Assert.Contains("damaged", fbx.Message);
         }
 
         [Fact]

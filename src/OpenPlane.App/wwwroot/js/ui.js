@@ -18,7 +18,7 @@ export function $$(sel, root = document) { return [...root.querySelectorAll(sel)
 export function debounce(fn, ms) {
   let t = null;
   const d = (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
-  d.flush = (...a) => { clearTimeout(t); fn(...a); };
+  d.flush = (...a) => { clearTimeout(t); return fn(...a); };
   d.cancel = () => clearTimeout(t);
   return d;
 }
@@ -65,29 +65,33 @@ export function showError(e, prefix = '') {
 
 // ---------------------------------------------------------------- dialogs (in-page, keyboard friendly)
 let openDialogs = 0;
+const dialogs = [];      // the open ones, the topmost last: only that one hears Escape and Tab
 export const dialogOpen = () => openDialogs > 0;
 
 /**
  * Opens a modal. `build(close)` returns the dialog's content element. Resolves with the value given to close().
- * Escape and clicking the backdrop close it with `undefined`. Focus moves in and returns afterwards.
+ * Escape and clicking the backdrop close it with `undefined`, or ask `leave(close)` when that is given. Focus moves in and returns afterwards.
  */
-export function modal(build, { wide = false, label = 'Dialog' } = {}) {
+export function modal(build, { wide = false, label = 'Dialog', className = '', leave = null } = {}) {
   return new Promise(resolve => {
     const previous = document.activeElement;
-    const backdrop = html(`<div class="dialog-backdrop"><div class="dialog ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(label)}"></div></div>`);
+    const backdrop = html(`<div class="dialog-backdrop"><div class="dialog ${wide ? 'wide' : ''} ${className}" role="dialog" aria-modal="true" aria-label="${esc(label)}"></div></div>`);
     const box = backdrop.firstElementChild;
     let done = false;
     const close = value => {
       if (done) return;
       done = true;
       openDialogs--;
+      dialogs.splice(dialogs.indexOf(backdrop), 1);
       backdrop.remove();
       document.removeEventListener('keydown', onKey, true);
       if (previous && previous.focus) previous.focus();
       resolve(value);
     };
+    const dismiss = () => { if (leave) leave(close); else close(undefined); };
     const onKey = e => {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(undefined); }
+      if (dialogs[dialogs.length - 1] !== backdrop) return;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); dismiss(); }
       else if (e.key === 'Tab') {
         const f = [...box.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(x => !x.disabled && x.offsetParent !== null);
         if (!f.length) return;
@@ -98,8 +102,9 @@ export function modal(build, { wide = false, label = 'Dialog' } = {}) {
     };
     box.append(build(close));
     hydrateIcons(box);
-    backdrop.addEventListener('mousedown', e => { if (e.target === backdrop) close(undefined); });
+    backdrop.addEventListener('mousedown', e => { if (e.target === backdrop) dismiss(); });
     document.addEventListener('keydown', onKey, true);
+    dialogs.push(backdrop);
     document.body.append(backdrop);
     openDialogs++;
     const auto = box.querySelector('[autofocus]') || box.querySelector('input, select, textarea, .btn.primary, button');

@@ -45,6 +45,8 @@ namespace OpenPlane.Core.Design
         public SensorSet Sensors { get; set; } = new SensorSet();
         /// <summary>What the plane does to stay unseen, besides its shape; null for nothing.</summary>
         public StealthDef? Stealth { get; set; }
+        public BayDoorsDef? BayDoors { get; set; }
+        public bool ShouldSerializeBayDoors() => BayDoors != null && BayDoors.Any();
         public bool ShouldSerializeStealth() => Stealth != null && Stealth.Any();
         /// <summary>Armour and tanks that seal themselves; null leaves the stock plane's.</summary>
         public ProtectionDef? Protection { get; set; }
@@ -60,12 +62,20 @@ namespace OpenPlane.Core.Design
         public bool ShouldSerializeLoadout() => Loadout != null && Loadout.HasRules();
         /// <summary>The plane's own missiles and bombs, each made in the game from the stock weapon nearest it.</summary>
         public List<MunitionDef> Munitions { get; set; } = new List<MunitionDef>();
+        /// <summary>Fuel tanks the player placed; empty when the fuel sits where the app puts it (in the wings).</summary>
+        public List<FuelTankDef> Tanks { get; set; } = new List<FuelTankDef>();
+        public bool ShouldSerializeTanks() => Tanks != null && Tanks.Count > 0;
         public bool ShouldSerializeMunitions() => Munitions != null && Munitions.Count > 0;
         /// <summary>Pictures on the skin (roundels, numbers, nose art); their images are in the .oplane's decals folder.</summary>
         public List<DecalDef> Decals { get; set; } = new List<DecalDef>();
         public bool ShouldSerializeDecals() => Decals != null && Decals.Count > 0;
         /// <summary>One picture with everything painted on the bodies, laid on them by their meshes' <see cref="MeshData.Uvs"/>. Kept with the decals' pictures; null when nothing is painted.</summary>
         public string? PaintSheet { get; set; }
+        /// <summary>
+        /// A second picture laid like <see cref="PaintSheet"/>, or null: red and green are the skin's bumps (a normal map's x and y, green up), blue its shine
+        /// (128 the paint's own, up to 255 bare metal, down to 0 dull with soot and dirt).
+        /// </summary>
+        public string? PaintRelief { get; set; }
 
         /// <summary>The plane's materials (paints, glass, lights). Meshes, panels and surfaces point at them by index.</summary>
         public List<MaterialDef> Materials { get; set; } = new List<MaterialDef>();
@@ -126,6 +136,16 @@ namespace OpenPlane.Core.Design
         /// <summary>The section's camber, nose and tip thickness; null is the plain symmetric one.</summary>
         public WingSection? Section { get; set; }
         public bool FuelTank { get; set; }
+        /// <summary>The g its wing takes before it breaks off; null for the usual joints, which no pull breaks.</summary>
+        public double? HoldsG { get; set; }
+        public bool ShouldSerializeHoldsG() => HoldsG.HasValue;
+        /// <summary>For a stretch between two points of a wing: the mean chord of that whole wing, in metres. Every stretch lifts a
+        /// quarter of it ahead of its own middle, so a point that changes nothing leaves the lift where it was. Null for a wing in one piece.</summary>
+        public double? WholeChordM { get; set; }
+        public bool ShouldSerializeWholeChordM() => WholeChordM.HasValue;
+        /// <summary>The builder's name for the wing it belongs to, and its side (1 right, -1 left, 0 a wing that is there once); not in the file.</summary>
+        [Newtonsoft.Json.JsonIgnore] public string? ItemId { get; set; }
+        [Newtonsoft.Json.JsonIgnore] public int Side { get; set; }
         /// <summary>Palette material (index into <see cref="AircraftDesign.Materials"/>); null is the plane's paint.</summary>
         public int? Material { get; set; }
         public List<SurfaceDef> Surfaces { get; set; } = new List<SurfaceDef>();
@@ -212,6 +232,8 @@ namespace OpenPlane.Core.Design
         public int? Material { get; set; }
         /// <summary>The strip's places on the plane's paint sheet; null when nothing is painted on it.</summary>
         public PaintPatch? Paint { get; set; }
+        /// <summary>The builder's name for it while the plane is made (<c>SurfaceSpec.Id</c>); not in the file.</summary>
+        [Newtonsoft.Json.JsonIgnore] public string? ItemId { get; set; }
     }
 
     /// <summary>How much a control input moves something: gain is degrees at full input (sign gives direction).</summary>
@@ -251,6 +273,47 @@ namespace OpenPlane.Core.Design
         public double MaxThrustN { get; set; }
         /// <summary>With afterburner (N); 0 when there is none.</summary>
         public double AfterburnerThrustN { get; set; }
+        /// <summary>Jets made in the engine builder: what they are made from; null for all others.</summary>
+        public Engines.JetDesign? Design { get; set; }
+        private Engines.JetDesign? _tableOf;
+        private Engines.JetEngine? _made;
+        /// <summary>The engine its design makes (worked out once); null for engines without one.</summary>
+        internal Engines.JetEngine? Made()
+        {
+            if (Design == null || Type == Physics.EngineCurves.Ramjet || Type == Physics.EngineCurves.Rocket || PowerKw > 0) return null;
+            if (!ReferenceEquals(_tableOf, Design)) { _made = Engines.JetEngine.For(Design); _tableOf = Design; }
+            return _made;
+        }
+        /// <summary>Propeller engines made in the engine builder: what they are made from; null for all others.</summary>
+        public Engines.PropDesign? PropDesign { get; set; }
+        /// <summary>The propeller engine its design makes; null for engines without one.</summary>
+        internal Engines.PropEngine? MadeProp()
+        {
+            if (PropDesign == null || !(PowerKw > 0) || !(Type ?? "").EndsWith("prop", System.StringComparison.Ordinal)) return null;
+            if (!ReferenceEquals(_propOf, PropDesign)) { _madeProp = Engines.PropEngine.For(PropDesign); _propOf = PropDesign; }
+            return _madeProp!.PowerKw > 0 ? _madeProp : null;
+        }
+        private Engines.PropDesign? _propOf;
+        private Engines.PropEngine? _madeProp;
+        /// <summary>Ramjets and rockets made in the engine builder: what they are made from; null for all others.</summary>
+        public Engines.RamDesign? RamDesign { get; set; }
+        public Engines.RocketDesign? RocketDesign { get; set; }
+        internal Engines.RamEngine? MadeRam()
+        {
+            if (RamDesign == null || Type != Physics.EngineCurves.Ramjet) return null;
+            if (!ReferenceEquals(_ramOf, RamDesign)) { _madeRam = new Engines.RamEngine(RamDesign); _ramOf = RamDesign; }
+            return _madeRam!.BestN > 0 ? _madeRam : null;
+        }
+        internal Engines.RocketEngine? MadeRocket()
+        {
+            if (RocketDesign == null || Type != Physics.EngineCurves.Rocket) return null;
+            if (!ReferenceEquals(_rocketOf, RocketDesign)) { _madeRocket = new Engines.RocketEngine(RocketDesign); _rocketOf = RocketDesign; }
+            return _madeRocket!.ThrustN(0) > 0 ? _madeRocket : null;
+        }
+        private Engines.RamDesign? _ramOf;
+        private Engines.RamEngine? _madeRam;
+        private Engines.RocketDesign? _rocketOf;
+        private Engines.RocketEngine? _madeRocket;
         public double? PowerKw { get; set; }
         public double? PropDiameterM { get; set; }
         /// <summary>Jets: how far the nozzle turns with the stick (degrees, 0 = fixed); null leaves the stock plane's.</summary>
@@ -272,7 +335,7 @@ namespace OpenPlane.Core.Design
     /// <summary>
     /// A rotor. Main rotors lift and steer a helicopter (the game's own blade-by-blade rotor physics flies them); a tail
     /// rotor, a ducted fan (fenestron) or a NOTAR outlet pushes sideways to cancel the main rotor's torque. Two main rotors
-    /// turning opposite ways (coaxial or tandem) cancel each other's torque instead.
+    /// turning opposite ways (coaxial, tandem or side by side), or more of them, cancel each other's torque instead.
     /// </summary>
     public sealed class RotorDef
     {
@@ -304,6 +367,34 @@ namespace OpenPlane.Core.Design
         public double CollectiveMaxDeg { get; set; } = 14;
         /// <summary>How far the cyclic tilts the blades (degrees).</summary>
         public double CyclicDeg { get; set; } = 10;
+        /// <summary>How its head and blades look; null: what fits the rotor.</summary>
+        public RotorLook? Look { get; set; }
+        public bool ShouldSerializeLook() => Look != null;
+    }
+
+    /// <summary>How a rotor's head and blades look (<see cref="Builder.RotorMesh"/>). It changes nothing about how the rotor flies.</summary>
+    public sealed class RotorLook
+    {
+        public const string Auto = "auto", Hinged = "hinged", Plates = "plates", Seesaw = "seesaw", Cap = "cap", None = "none";
+        public const string Square = "square", Swept = "swept", Rounded = "rounded", Wide = "wide";
+
+        /// <summary>auto, hinged (arms with hinges, dampers and links), plates (two star-shaped plates), seesaw (two blades on one bar) or cap (under a smooth cover).</summary>
+        public string Head { get; set; } = Auto;
+        /// <summary>auto: a tall mast gets a fairing in the plane's paint; none: it stands bare.</summary>
+        public string Fairing { get; set; } = Auto;
+        /// <summary>Where the blades begin (% of the radius).</summary>
+        public double RootCutPct { get; set; } = 18;
+        /// <summary>A blade's width at its tip (% of its chord).</summary>
+        public double TipChordPct { get; set; } = 100;
+        /// <summary>The blades' ends: square, swept, rounded or wide (a paddle).</summary>
+        public string Tip { get; set; } = Swept;
+        /// <summary>How far the resting blades hang (degrees from the hub to the tip).</summary>
+        public double DroopDeg { get; set; } = 3;
+        /// <summary>The blades turned by this many degrees at rest. Two rotors whose discs overlap are set half a blade's gap apart.</summary>
+        public double StartDeg { get; set; }
+        /// <summary>Colours (red, green, blue, 0 to 1); null: nearly black blades, no painted tips.</summary>
+        public double[]? BladeColor { get; set; }
+        public double[]? TipColor { get; set; }
     }
 
     public sealed class GearDef
@@ -314,6 +405,16 @@ namespace OpenPlane.Core.Design
         public double StrutLength { get; set; }
         public double Travel { get; set; }
         public double WheelRadius { get; set; }
+        /// <summary>How much nearer to the plane's middle the leg's top sits than its wheel (m); saved only when it leans.</summary>
+        public double LegInM { get; set; }
+        public bool ShouldSerializeLegInM() => LegInM != 0;
+        /// <summary>How many wheels the leg stands on (1, 2, 4 or 6); 0: not said. How it looks outside the game: in the game the legs are the stock plane's.</summary>
+        public int Wheels { get; set; }
+        public bool ShouldSerializeWheels() => Wheels > 0;
+        /// <summary>Where a leg's wheels stand about its foot: how far to the side and how far ahead (m), and how wide a tyre is. One pair for each axle.</summary>
+        public static (double Side, double[] Axles, double Width) WheelPlaces(int wheels, double radius)
+            => wheels >= 6 ? (radius * 0.52, new[] { radius * 2.16, 0, -radius * 2.16 }, radius * 0.62) : wheels >= 4 ? (radius * 0.52, new[] { radius * 1.1, -radius * 1.1 }, radius * 0.62)
+                : wheels >= 2 ? (radius * 0.42, new[] { 0.0 }, radius * 0.5) : (0, new[] { 0.0 }, radius * 0.62);
         public bool Steerable { get; set; }
         public bool Brakes { get; set; }
         public bool Retractable { get; set; } = true;
@@ -384,16 +485,39 @@ namespace OpenPlane.Core.Design
         /// <summary>The size of a fitted canopy (<see cref="OpenPlane.Core.Builder.CanopyFit"/>); null for the usual one.</summary>
         public CanopyDef? Canopy { get; set; }
 
+        /// <summary>A second seat behind the first, as in a trainer; null for one seat.</summary>
+        public RearSeatDef? RearSeat { get; set; }
+
+        /// <summary>The eye of whoever sits behind the pilot; null with one seat.</summary>
+        public double[]? RearEye()
+        {
+            if (RearSeat == null) return null;
+            var e = EyeOrDefault(); var r = RearSeat.Within();
+            return new[] { e[0], e[1] + r.UpM, e[2] - r.BehindM };
+        }
+
         /// <summary>A copy with only what counts (settings at their defaults are left out).</summary>
         public CockpitDef Clone() => new CockpitDef
         {
             Position = (double[])(Position ?? new double[3]).Clone(), Eye = Eye != null ? (double[])Eye.Clone() : null, OwnView = OwnView, Open = Open == true ? true : (bool?)null,
             Hud = Hud == HudNone ? HudNone : null, Hmd = Hmd == false ? false : (bool?)null, Stock = Stock?.Any() == true ? Stock.Clone() : null,
-            Canopy = Canopy?.Clone(),
+            Canopy = Canopy?.Clone(), RearSeat = RearSeat?.Within(),
         };
 
         /// <summary>The eye position to use.</summary>
         public double[] EyeOrDefault() => Eye != null && Eye.Length == 3 ? Eye : new[] { Position[0], Position[1] + 0.7, Position[2] };
+    }
+
+    /// <summary>The place of the second seat, measured from the pilot's eye to the eye behind it.</summary>
+    public sealed class RearSeatDef
+    {
+        /// <summary>How far behind: nearer than this the second panel would stand in the front seat.</summary>
+        public const double Nearest = 1.35, Furthest = 2.4;
+        public double BehindM { get; set; } = 1.4;
+        /// <summary>How much higher the one behind sits, to see over the one in front.</summary>
+        public double UpM { get; set; } = 0.2;
+        public RearSeatDef Within() => new RearSeatDef { BehindM = Clamp(BehindM, Nearest, Furthest, 1.4), UpM = Clamp(UpM, 0, 0.5, 0.2) };
+        private static double Clamp(double v, double lo, double hi, double usual) => double.IsNaN(v) ? usual : System.Math.Max(lo, System.Math.Min(hi, v));
     }
 
     /// <summary>How big a fitted canopy is, measured from the pilot's eye, and how many bows stand in it.</summary>
@@ -403,18 +527,24 @@ namespace OpenPlane.Core.Design
         public double BehindM { get; set; } = 1.40;
         public double WidthM { get; set; } = 0.76;
         public double AboveM { get; set; } = 0.24;
-        /// <summary>0: one piece of glass; 1: a bow behind the seat; 2: one ahead of the panel's sides too.</summary>
+        /// <summary>0: one piece of glass; 1: a bow behind the seat (with two seats: between them); 2: one ahead of the panel's sides too; 3: with two seats, one behind the second.</summary>
         public int Bows { get; set; } = 2;
         /// <summary>How wide the frame's rails and bows are, metres; null: slim tubes.</summary>
         public double? FrameM { get; set; }
         /// <summary>How wide the bows of a broad frame are, metres; null: a good half of the rails, so the pilot sees past them.</summary>
         public double? BowM { get; set; }
+        /// <summary>How wide the middle mirror on a broad frame is, metres, the two beside it in proportion; 0: no mirrors; null: 0.16.</summary>
+        public double? MirrorM { get; set; }
+        /// <summary>How long the solid fairing behind the glass is, metres: the glass ends at a frame, and the plane's own paint runs on from there. Null: glass to the very end.</summary>
+        public double? TailM { get; set; }
         public CanopyDef Clone() => (CanopyDef)MemberwiseClone();
         public CanopyDef Within() => new CanopyDef
         {
-            AheadM = Clamp(AheadM, 0.6, 3), BehindM = Clamp(BehindM, 0.6, 5), WidthM = Clamp(WidthM, 0.4, 2), AboveM = Clamp(AboveM, 0.12, 0.8), Bows = Bows < 0 ? 0 : Bows > 2 ? 2 : Bows,
+            AheadM = Clamp(AheadM, 0.6, 3), BehindM = Clamp(BehindM, 0.6, 5), WidthM = Clamp(WidthM, 0.4, 2), AboveM = Clamp(AboveM, 0.12, 0.8), Bows = Bows < 0 ? 0 : Bows > 3 ? 3 : Bows,
             FrameM = FrameM is double f && !double.IsNaN(f) ? Clamp(f, 0.02, 0.12) : (double?)null,
             BowM = BowM is double b && !double.IsNaN(b) ? Clamp(b, 0.015, 0.12) : (double?)null,
+            MirrorM = MirrorM is double w && !double.IsNaN(w) ? w < 0.05 ? 0 : Clamp(w, 0.06, 0.24) : (double?)null,
+            TailM = TailM is double t && t > 0.05 ? Clamp(t, 0.1, Clamp(BehindM, 0.6, 5) * 0.7) : (double?)null,
         };
         private static double Clamp(double v, double lo, double hi) => double.IsNaN(v) ? lo : v < lo ? lo : v > hi ? hi : v;
     }
@@ -472,6 +602,23 @@ namespace OpenPlane.Core.Design
         public bool Jammer { get; set; }
     }
 
+    /// <summary>How the weapon bays look: how their doors end at the front and back, and the colour inside. One for the whole plane.</summary>
+    public sealed class BayDoorsDef
+    {
+        public const string Straight = "straight", Pointed = "pointed", Saw = "saw";
+        public string Ends { get; set; } = Straight;
+        /// <summary>How deep the point or the teeth are (m), and how many teeth over the width of both doors.</summary>
+        public double DeepM { get; set; } = 0.15;
+        public int Teeth { get; set; } = 4;
+        /// <summary>Red, green, blue (0 to 1) of the bay's walls and the doors' inner faces; null: nearly white, as in the stock planes.</summary>
+        public double[]? Color { get; set; }
+        public bool ShouldSerializeDeepM() => TeethOf() > 0;
+        public bool ShouldSerializeTeeth() => Ends == Saw;
+        public bool Any() => TeethOf() > 0 || Color != null && Color.Length >= 3;
+        /// <summary>The points each end really has: 0 when it is straight.</summary>
+        public int TeethOf() => Ends == Pointed ? 1 : Ends == Saw ? System.Math.Max(2, System.Math.Min(8, Teeth)) : 0;
+    }
+
     /// <summary>Stealth fittings. The shape does most of it: see <see cref="Physics.Signature"/>.</summary>
     public sealed class StealthDef
     {
@@ -499,7 +646,32 @@ namespace OpenPlane.Core.Design
         public string? Armor { get; set; }
         /// <summary>Fuel tanks that close bullet holes: they leak a fifth as fast and catch fire half as easily.</summary>
         public bool? SelfSealing { get; set; }
-        public bool Any() => !string.IsNullOrEmpty(Armor) || SelfSealing == true;
+        /// <summary>Plate of their own for the cockpit, the engines and the wings; null for what <see cref="Armor"/> gives them.</summary>
+        public string? Cockpit { get; set; }
+        public string? Engines { get; set; }
+        public string? Wings { get; set; }
+        public bool ShouldSerializeCockpit() => !string.IsNullOrEmpty(Cockpit);
+        public bool ShouldSerializeEngines() => !string.IsNullOrEmpty(Engines);
+        public bool ShouldSerializeWings() => !string.IsNullOrEmpty(Wings);
+        public bool Any() => AnyPlate() || SelfSealing == true;
+        public bool AnyPlate() => !string.IsNullOrEmpty(Armor) || ShouldSerializeCockpit() || ShouldSerializeEngines() || ShouldSerializeWings();
+
+        /// <summary>The game's armour number for one area, or null where it stays the stock plane's. The wings get half of the plane's plate, or all of their own.</summary>
+        public double? At(string area)
+        {
+            string? own = area == nameof(Cockpit) ? Cockpit : area == nameof(Engines) ? Engines : area == nameof(Wings) ? Wings : null;
+            if (!string.IsNullOrEmpty(own)) return Pierce(own);
+            return string.IsNullOrEmpty(Armor) ? (double?)null : area == nameof(Wings) ? 12 + 0.5 * (Pierce(Armor) - 12) : Pierce(Armor);
+        }
+
+        /// <summary>What all the plate weighs: a cockpit tub is a sixth of plating the whole plane, the engines a quarter, the wings (at their half) a fifth.</summary>
+        public double PlateKg(double planeKg)
+        {
+            double whole = ArmorKg(Armor, planeKg);
+            if (!ShouldSerializeCockpit() && !ShouldSerializeEngines() && !ShouldSerializeWings()) return whole;
+            double Part(string? own, double share, double more = 1) => share * (string.IsNullOrEmpty(own) ? whole : more * ArmorKg(own, planeKg));
+            return Part(Cockpit, 1 / 6.0) + Part(Engines, 0.25) + Part(Wings, 0.2, 2) + (1 - 1 / 6.0 - 0.45) * whole;
+        }
 
         /// <summary>
         /// The game's piercing armour for the body parts (a round weaker than this does nothing). Its own planes: 15 on the
@@ -529,6 +701,16 @@ namespace OpenPlane.Core.Design
     {
         public double GLimit { get; set; }
         public double AoaLimitDeg { get; set; }
+        /// <summary>The fastest it rolls, stick all the way over (degrees a second); null for what suits a plane of its g limit.</summary>
+        public double? RollRateDps { get; set; }
+        /// <summary>How quickly the nose, the roll and the rudder answer: 1 as usual, 2 twice as quick (0.4 to 2.5).</summary>
+        public double? PitchAnswer { get; set; }
+        public double? RollAnswer { get; set; }
+        public double? YawAnswer { get; set; }
+        /// <summary>Spreads the stick's movements over this many seconds (0 to 1).</summary>
+        public double? StickSmoothingS { get; set; }
+        /// <summary>The flight computer's share in moving the nose: 1 (or null) it flies, 0 the stick moves the surfaces itself.</summary>
+        public double? Computer { get; set; }
         public double[]? FlyoutGain { get; set; }
         public double[]? FlyoutRateDamp { get; set; }
     }
@@ -589,12 +771,75 @@ namespace OpenPlane.Core.Design
         /// <summary>Where each vertex lies on the plane's paint sheet (two numbers each, 0..1, up from the bottom left; below 0 where nothing is painted); null for meshes without paint.</summary>
         public float[]? Uvs { get; set; }
         public bool ShouldSerializeUvs() => Uvs != null;
+        /// <summary>Where each vertex lies on its material's own pictures (two numbers each, up from the bottom left; past 0..1 the picture repeats); null for meshes without.</summary>
+        public float[]? PictureUvs { get; set; }
+        public bool ShouldSerializePictureUvs() => PictureUvs != null;
+        /// <summary>Farther than this from the picture's corner a place on it can't be right.</summary>
+        public const float MaxPictureUv = 10000;
+        /// <summary>Whether <see cref="PictureUvs"/> is there and whole.</summary>
+        public bool HasPictureUvs() => PictureUvs != null && PictureUvs.Length == Vertices.Length / 3 * 2;
         /// <summary>How it moves in flight; null for a piece that sits still.</summary>
         public MotionDef? Motion { get; set; }
         public bool ShouldSerializeMotion() => Motion != null;
         public const string Interior = "interior";
+        /// <summary>A model that is the look of a wing, a control surface or a landing gear leg (<see cref="Covers"/>).</summary>
+        public const string Cover = "cover";
+        /// <summary>Which part it is the look of; only with the role "cover".</summary>
+        public CoverDef? Covers { get; set; }
+        public bool ShouldSerializeCovers() => Covers != null;
+        /// <summary>Whether it is part of the body the air flows around: not the cockpit's inside, and not the look of a part that is counted itself.</summary>
+        public bool IsBody() => Role != Interior && Role != Cover;
         /// <summary>A jump jet's nozzle, which swings down (<see cref="HoverNozzleDef.MeshIndex"/>).</summary>
         public const string Hover = "hover";
+
+        /// <summary>
+        /// The same mesh, smaller in a file: corners in the same place (on the plane, on the paint sheet and on a picture) are one, and places are whole tenths of a
+        /// millimetre (hundredths for the cockpit's small parts). The triangles and their order stay. The game works out the shading from where corners are, so it looks the same.
+        /// </summary>
+        public MeshData Packed()
+        {
+            int n = Vertices.Length / 3; if (Triangles.Length == 0 || Uvs != null && Uvs.Length != n * 2 || PictureUvs != null && PictureUvs.Length != n * 2) return this;
+            double fine = Role == Interior ? 1e5 : 1e4;
+            float P(float v) => (float)(System.Math.Round(v * fine) / fine + 0.0); float S(float v) => (float)(System.Math.Round(v * 1e5) / 1e5 + 0.0);
+            var known = new Dictionary<(float, float, float, float, float, float, float), int>(); var tri = new int[Triangles.Length];
+            var v3 = new List<float>(); var uv = Uvs == null ? null : new List<float>(); var on = PictureUvs == null ? null : new List<float>();
+            for (int i = 0; i < tri.Length; i++)
+            {
+                int c = Triangles[i]; var k = (P(Vertices[c * 3]), P(Vertices[c * 3 + 1]), P(Vertices[c * 3 + 2]), Uvs == null ? 0 : S(Uvs[c * 2]), Uvs == null ? 0 : S(Uvs[c * 2 + 1]), PictureUvs == null ? 0 : S(PictureUvs[c * 2]), PictureUvs == null ? 0 : S(PictureUvs[c * 2 + 1]));
+                if (!known.TryGetValue(k, out int at))
+                {
+                    known[k] = at = known.Count; v3.Add(k.Item1); v3.Add(k.Item2); v3.Add(k.Item3);
+                    uv?.Add(k.Item4); uv?.Add(k.Item5); on?.Add(k.Item6); on?.Add(k.Item7);
+                }
+                tri[i] = at;
+            }
+            var m = (MeshData)MemberwiseClone(); m.Vertices = v3.ToArray(); m.Triangles = tri; m.Uvs = uv?.ToArray(); m.PictureUvs = on?.ToArray();
+            return m;
+        }
+    }
+
+    /// <summary>
+    /// The part a mesh is the look of, by its place in the design's list: a wing panel (all of it that doesn't move, or one of its
+    /// control surfaces) or a landing gear leg. The game draws the mesh there instead of the part's own skin.
+    /// </summary>
+    public sealed class CoverDef
+    {
+        public int? Wing { get; set; }
+        /// <summary>The panel's control surface; null for the panel itself and its fixed strips.</summary>
+        public int? Surface { get; set; }
+        public int? Gear { get; set; }
+
+        /// <summary>The wing pieces that are drawn by a model: (panel, control surface), -1 for the panel with its fixed strips.</summary>
+        public static HashSet<(int wing, int surface)> Worn(IEnumerable<MeshData> meshes)
+            => new HashSet<(int, int)>(meshes.Where(m => m.Role == MeshData.Cover && m.Covers?.Wing != null).Select(m => (m.Covers!.Wing!.Value, m.Covers.Surface ?? -1)));
+
+        /// <summary>Whether a wing's strip is drawn by a model: a moving one by its own piece, a fixed one with the panel.</summary>
+        public static bool Wears(HashSet<(int wing, int surface)> worn, WingPanel w, int wing, int surface)
+        {
+            var s = w.Surfaces[surface];
+            bool moves = !(w.Inputs != null && w.Inputs.Count > 0) && s.Role != "fixed" && s.Inputs != null && s.Inputs.Count > 0;
+            return worn.Contains((wing, moves ? surface : -1));
+        }
     }
 
     /// <summary>One of a jump jet's nozzles.</summary>

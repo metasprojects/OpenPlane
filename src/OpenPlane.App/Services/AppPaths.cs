@@ -31,6 +31,8 @@ public sealed class AppPaths
     public string CacheDir => Path.Combine(DataDir, "Cache");
     public string DraftDir => Path.Combine(DataDir, "Draft");
     public string PartsDir => Path.Combine(DataDir, "Parts");
+    public string EnginesDir => Path.Combine(DataDir, "Engines");
+    public string VersionsDir => Path.Combine(DataDir, "Earlier versions");
     public string DownloadCacheDir => Path.Combine(DataDir, "Downloads");
     public string ModBundleDir => _options.ModDir ?? Path.Combine(AppContext.BaseDirectory, "mod");
     public bool IsLinux => OperatingSystem.IsLinux();

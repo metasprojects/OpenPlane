@@ -541,5 +541,17 @@ namespace OpenPlane.Core.Tests
             Assert.Equal("electric-prop", el.Type);
             Assert.Equal(System.Math.Round(DesignGenerator.PropThrustN(500, 2.2)), el.MaxThrustN);
         }
+
+        /// <summary>A part with some faces in the plane's paint and some in a material of their own (louvres over a dark floor): the paint sheet lies on the first only.</summary>
+        [Fact]
+        public void ThePaintSheetLeavesFacesWithTheirOwnMaterial()
+        {
+            ShapeSpec Plates(params string?[] looks) => new ShapeSpec { Id = "p", Name = "Plates", Vertices = new[] { new double[] { 0, 0, 0 }, new double[] { 1, 0, 0 }, new double[] { 1, 0, 1 }, new double[] { 0, 0, 1 }, new double[] { 2, 0, 0 }, new double[] { 2, 0, 1 } }.ToList(),
+                Faces = new[] { new[] { 0, 3, 2, 1 }, new[] { 1, 2, 5, 4 } }.ToList(), MaterialIds = looks.ToList(), FaceMaterials = new List<int> { 0, 1 }, PaintArea = new PaintArea { Right = new[] { 0.1, 0.1, 0.9, 0.9 } } };
+            bool[] Painted(ShapeSpec s, System.Func<string, bool>? takes = null) { var m = ShapeMesh.ToMeshData(s, takes); return Enumerable.Range(0, m.Triangles.Length / 3).Select(t => m.Uvs![m.Triangles[t * 3] * 2] >= 0).ToArray(); }
+            Assert.Equal(new[] { false, false, true, true }, Painted(Plates("dark", null)));
+            Assert.Equal(new[] { true, true, true, true }, Painted(Plates("grey", "green")));                          // a part that came with its own colours can be painted all over,
+            Assert.Equal(new[] { true, true, false, false }, Painted(Plates("grey", "pane"), id => id != "pane"));     // but not its glass
+        }
     }
 }

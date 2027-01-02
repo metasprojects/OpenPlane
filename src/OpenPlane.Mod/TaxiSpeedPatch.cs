@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
+using OpenPlane.Core.Physics;
 using UnityEngine;
 
 namespace OpenPlane.Mod
@@ -61,6 +62,8 @@ namespace OpenPlane.Mod
             /// <summary>The sideways pull (m/s2) that tips it over; 0 until it has stood on all its wheels.</summary>
             public float TipPull;
             public float SafePull, CornerSpeed, TopSpeed;
+            /// <summary>From the steered wheel furthest from the balance point to the main wheels (m), and how far it turns.</summary>
+            public float WheelBase = 4f, LockDeg = 45f;
             public string Note = "";
         }
 
@@ -131,6 +134,9 @@ namespace OpenPlane.Mod
                 st.TipPull = 9.81f * inside / height;
                 st.Note = $"balance point {height:0.00} m up, {inside:0.00} m inside the tipping edge";
             }
+            if (centre.Count > 0 && left.Count + right.Count > 0)
+                st.WheelBase = Mathf.Max(1f, Mathf.Abs(centre.OrderByDescending(f => Mathf.Abs(f.p.z - com.z)).First().p.z - left.Concat(right).Average(f => f.p.z)));
+            st.LockDeg = st.Legs.Where(g => g.steering && g.steeringLock > 1f).Select(g => g.steeringLock).DefaultIfEmpty(45f).Max();
             st.SafePull = Mathf.Min(0.5f * st.TipPull, MaxPull);
             st.CornerSpeed = Mathf.Max(4f, st.SafePull / CornerYawRate);
             st.TopSpeed = Mathf.Clamp(2.5f * st.CornerSpeed, 8f, 18f);
@@ -169,6 +175,10 @@ namespace OpenPlane.Mod
                     inputs.throttle = Mathf.Min(inputs.throttle, Mathf.Clamp((target - speed) * 0.15f, 0f, 0.5f));
                     inputs.brake = Mathf.Max(inputs.brake, Mathf.Clamp01((speed - target) * 0.5f));
                 }
+
+                // It steers only as hard as its stance takes at this speed: hardly at all rolling out from a landing, as far as the wheel turns at walking pace.
+                float most = (float)GameEstimates.GroundSteer(speed, st.SafePull, st.WheelBase, st.LockDeg);
+                inputs.yaw = Mathf.Clamp(inputs.yaw, -most, most);
 
                 // Too much sideways pull now, or an inside wheel lifting: off the power and on the brakes.
                 float pull = speed * Mathf.Abs(aircraft.rb.angularVelocity.y);

@@ -56,10 +56,10 @@ namespace OpenPlane.Core.Design
             double[] T(double[] q) => Turn(q, s.Pivot, deg);
             return new WingPanel
             {
-                Name = p.Name, SourcePartId = p.SourcePartId,
+                Name = p.Name, SourcePartId = p.SourcePartId, ItemId = p.ItemId, Side = p.Side,
                 RootLeading = T(p.RootLeading), RootTrailing = T(p.RootTrailing), TipLeading = T(p.TipLeading), TipTrailing = T(p.TipTrailing),
                 Up = (double[])p.Up.Clone(), RootTwistDeg = p.RootTwistDeg, TipTwistDeg = p.TipTwistDeg, ThicknessRaw = p.ThicknessRaw,
-                ThicknessRatio = p.ThicknessRatio, Section = p.Section, FuelTank = p.FuelTank, Material = p.Material, Inputs = p.Inputs, MinDeg = p.MinDeg, MaxDeg = p.MaxDeg,
+                ThicknessRatio = p.ThicknessRatio, Section = p.Section, FuelTank = p.FuelTank, HoldsG = p.HoldsG, Material = p.Material, Inputs = p.Inputs, MinDeg = p.MinDeg, MaxDeg = p.MaxDeg,
                 ServoDegPerSec = p.ServoDegPerSec, Swing = s, Paint = p.Paint,
                 Surfaces = p.Surfaces.Select(x => new SurfaceDef
                 {

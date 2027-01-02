@@ -28,6 +28,8 @@ export const api = {
   post: (url, body = {}) => request('POST', url, body),
   put: (url, body = {}) => request('PUT', url, body),
   del: url => request('DELETE', url),
+  /** A form with files; the browser writes its Content-Type. */
+  form: (url, form) => request('POST', url, form, { raw: true }),
   upload: (url, blob) => request('POST', url, blob, { raw: true, headers: { 'Content-Type': 'application/octet-stream' } }),
 };
 

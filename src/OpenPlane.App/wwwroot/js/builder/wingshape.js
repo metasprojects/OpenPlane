@@ -33,12 +33,14 @@ export const END = 2;
 const place = (m, id, r, i, side) => { m.places.splice(id * 3, 3, r.t, r.us[i - (r.mid.length - r.us.length)] ?? 0, side); return id; };
 
 export class WingShape {
-  constructor(w, freeTip) {
+  constructor(w, freeTip, rootUp = null, tipUp = null) {
+    this.rootUp = rootUp; this.tipUp = tipUp;   // where the next panel leans another way: the direction both share at the joint, so their skins meet
     this.rl = w.root_leading; this.rt = w.root_trailing; this.tl = w.tip_leading; this.tt = w.tip_trailing;
     this.up = len2(w.up || [0, 1, 0]) > 1e-9 ? unit(w.up || [0, 1, 0]) : [0, 1, 0];
     this.tc = w.thickness_ratio > 0 ? Math.max(0.02, Math.min(0.3, w.thickness_ratio)) : 0.1;
     this.sec = wingSection(w.section);
     this.tcTip = this.sec?.tip_thickness ?? this.tc;
+    this.camber = this.sec?.camber ?? 0; this.camberTip = this.sec?.tip_camber ?? this.camber;
     this.freeTip = freeTip;
     this.rootMid = mid(this.rl, this.rt);
     const span = sub(mid(this.tl, this.tt), this.rootMid);
@@ -147,11 +149,12 @@ export class WingShape {
     const [xa, ca] = this.place(a), [xb, cb] = this.place(b);
     const chord = sub(b, a), l = len(chord);
     const c = l > 1e-9 ? mul(chord, 1 / l) : [0, 0, -1];
-    let up = sub(this.up, mul(c, dot(this.up, c)));
+    const along = clamp01(this.spanOf(mid(a, b))), way = this.rootUp || this.tipUp ? unit(lerp(this.rootUp || this.up, this.tipUp || this.up, along)) : this.up;
+    let up = sub(way, mul(c, dot(way, c)));
     up = len2(up) > 1e-9 ? unit(up) : this.up;
-    const tc = this.tcTip === this.tc ? this.tc : this.tc + (this.tcTip - this.tc) * clamp01(this.spanOf(mid(a, b))), sharp = !!this.sec?.sharp;
-    const rise = u => (this.sec ? mul(up, camberLine(this.sec, xa + (xb - xa) * u) * (ca + (cb - ca) * u)) : [0, 0, 0]);
-    const leanAt = u => (this.sec ? camberSlope(this.sec, xa + (xb - xa) * u) : 0);
+    const tc = this.tcTip === this.tc ? this.tc : this.tc + (this.tcTip - this.tc) * along, camber = this.camber + (this.camberTip - this.camber) * along, sharp = !!this.sec?.sharp;
+    const rise = u => (this.sec ? mul(up, camberLine(this.sec, xa + (xb - xa) * u, camber) * (ca + (cb - ca) * u)) : [0, 0, 0]);
+    const leanAt = u => (this.sec ? camberSlope(this.sec, xa + (xb - xa) * u, camber) : 0);
     const halfAt = u => {
       const x = xa + (xb - xa) * u, full = ca + (cb - ca) * u;
       return Math.max(x <= 0 ? 0 : Math.min(0.004, 0.0015 * full), halfThickness(x, sharp) * tc * full);
@@ -217,6 +220,16 @@ export function wingShapes(panels) {
   return panels.map((w, i) => {
     const near = Math.max(0.08, 0.3 * mids[i].chord);
     const joined = mids.some((o, j) => j !== i && (len(sub(o.root, mids[i].tip)) < near || len(sub(o.tip, mids[i].tip)) < near));
-    return new WingShape(w, !joined);
+    let rootUp = null, tipUp = null;
+    panels.forEach((o, j) => { if (j !== i) { rootUp ??= sharedUp(o, w); tipUp ??= sharedUp(w, o); } });
+    return new WingShape(w, !joined, rootUp, tipUp);
   });
+}
+
+/** The direction halfway between two panels that carry on from each other and lean differently; null for any others. */
+function sharedUp(inner, outer) {
+  const meet = (a, b) => Math.abs(a[0] - b[0]) < 0.002 && Math.abs(a[1] - b[1]) < 0.002 && Math.abs(a[2] - b[2]) < 0.002;
+  if (!meet(inner.tip_leading, outer.root_leading) || !meet(inner.tip_trailing, outer.root_trailing)) return null;
+  const a = inner.up || [0, 1, 0], b = outer.up || [0, 1, 0]; if (len2(a) < 1e-9 || len2(b) < 1e-9) return null;
+  const u = unit(a), v = unit(b), same = dot(u, v); return same > 0.999999 || same < -0.2 ? null : unit(add(u, v));
 }

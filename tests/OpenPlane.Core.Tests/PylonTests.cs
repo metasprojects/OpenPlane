@@ -39,6 +39,15 @@ namespace OpenPlane.Core.Tests
         }
 
         [Fact]
+        public void AStationAtTheWingIsNoticed()
+        {
+            var s = Templates.Fighter(); var (d, _, pylons) = Of(s); int i = pylons.FindIndex(p => p != null); var at = d.Hardpoints[i].Position; double wing = High(pylons[i]!);
+            Assert.All(d.Hardpoints, h => Assert.False(Pylon.TooClose(d, h.Position)));
+            Assert.True(Pylon.TooClose(d, new[] { at[0], wing - 0.03, at[2] }));       // (a pylon's top goes 2 cm into the wing)
+            Assert.False(Pylon.TooClose(d, new[] { at[0], wing - 0.30, at[2] })); Assert.False(Pylon.TooClose(d, new[] { 40.0, wing, at[2] }));
+        }
+
+        [Fact]
         public void BothSidesGetTheSamePylon()
         {
             var (d, _, pylons) = Of(Templates.Starter(0));

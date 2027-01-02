@@ -1,0 +1,36 @@
+/* Flying the plane inside the app: a full window over the builder. Over the picture everything stays light on dark in both looks of the app. */
+.dialog.fl-dialog { width: 100vw; max-width: none; height: 100vh; max-height: none; border: 0; border-radius: 0; padding: 0; overflow: hidden; }
+.dialog-backdrop:has(> .fl-dialog) { padding: 0; }
+.fl { position: relative; width: 100%; height: 100%; background: #8fa9c4; color: #EDEBE6; font-size: 14px; overflow: hidden; outline: none; user-select: none; }
+.fl [hidden] { display: none !important; }
+.fl canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; touch-action: none; }
+.fl .fl-hud { pointer-events: none; }
+.fl-tag { position: absolute; transform: translate(-50%, calc(-100% - 14px)); padding: 5px 10px; border-radius: 4px; background: rgba(14, 16, 18, .92); color: #EDEBE6; font-size: 14px; white-space: nowrap; pointer-events: none; }
+.fl-bar { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: 10px; padding: 9px 14px; background: linear-gradient(rgba(10, 12, 14, .62), rgba(10, 12, 14, 0)); }
+.fl-bar b { font-size: 17px; font-weight: 600; margin: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 24vw; text-shadow: 0 1px 2px rgba(0, 0, 0, .5); }
+.fl-sp { flex: 1; }
+.fl button { font: inherit; color: #EDEBE6; background: rgba(16, 18, 20, .74); border: 1px solid rgba(237, 235, 230, .3); border-radius: 4px; padding: 6px 12px; cursor: pointer; white-space: nowrap; }
+.fl button:hover { background: rgba(48, 52, 56, .9); }
+.fl button:focus-visible { outline: 2px solid #5B9BE6; outline-offset: 1px; }
+.fl button.primary { background: #ff4b3a; border-color: #ff4b3a; color: #140302; font-weight: 600; }
+.fl-seg { display: inline-flex; }
+.fl-seg button { border-radius: 0; border-right-width: 0; }
+.fl-seg button:first-child { border-radius: 4px 0 0 4px; } .fl-seg button:last-child { border-radius: 0 4px 4px 0; border-right-width: 1px; }
+.fl-seg button[aria-pressed="true"] { background: #EDEBE6; color: #131416; font-weight: 600; }
+.fl-card { position: absolute; background: rgba(14, 16, 18, .9); border: 1px solid rgba(237, 235, 230, .18); border-radius: 6px; padding: 16px 18px; }
+.fl-card h3 { margin: 0 0 8px; font-size: 18px; font-weight: 600; text-transform: none; letter-spacing: 0; color: #EDEBE6; }
+.fl-card p { margin: 0 0 12px; color: #c3c6ca; max-width: 420px; line-height: 1.45; }
+.fl-keys { left: 16px; bottom: 16px; width: 316px; }
+.fl-keys dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; align-items: center; }
+.fl-keys dt { font-family: var(--mono); font-size: 13px; color: #EDEBE6; } .fl-keys dd { margin: 0; color: #c3c6ca; font-size: 13px; }
+.fl-end { left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; min-width: 320px; }
+.fl-end p { margin-inline: auto; } .fl-end .fl-row { justify-content: center; }
+.fl-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.fl-check { right: 16px; top: 64px; width: 380px; max-height: calc(100vh - 170px); overflow-y: auto; }
+.fl-hurt { right: 16px; top: 64px; width: 340px; max-height: calc(100vh - 170px); overflow-y: auto; } .fl-hurt p { min-height: 4.35em; }
+.fl-parts { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; } .fl-parts button { text-align: left; } .fl-parts button[aria-pressed="true"] { background: #5a1a14; border-color: #ff4b3a; text-decoration: line-through; }
+.fl button[data-do="damage"][aria-pressed="true"], .fl button[data-do="mouse"][aria-pressed="true"] { background: #EDEBE6; color: #131416; } .fl button:disabled { opacity: .45; cursor: default; }
+.fl-check table { width: 100%; border-collapse: collapse; font-size: 14px; } .fl-check th { text-align: right; font-weight: 500; color: #9aa0a9; font-size: 13px; padding: 0 0 6px 10px; } .fl-check th:first-child { text-align: left; padding-left: 0; }
+.fl-check td { padding: 6px 0 6px 10px; text-align: right; font-family: var(--mono); border-top: 1px solid rgba(237, 235, 230, .12); white-space: nowrap; } .fl-check td:first-child { text-align: left; font-family: inherit; padding-left: 0; white-space: normal; }
+.fl-check .off { color: #ffb02e; } .fl-check .near { color: #7fd18a; }
+@media (max-width: 1000px) { .fl-bar { gap: 6px; padding: 8px; } .fl-bar b { display: none; } .fl button { padding: 6px 9px; } .fl-check { width: 320px; } }

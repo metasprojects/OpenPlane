@@ -12,7 +12,7 @@ export function engineLook(e, ready) {
   if (have && !have.then) return have;
   if (have) { if (ready) have.then(x => x && ready()); return null; }
   const wait = api.post('/api/engines/look', { engine })
-    .then(r => { const look = { parts: r.parts.map(solidGeometry), materials: r.materials }; looks.set(key, look); return look; }, () => { looks.delete(key); return null; });
+    .then(r => { const look = { parts: r.parts.map(solidGeometry), names: r.parts.map(p => p.name), blades: r.blades, materials: r.materials }; looks.set(key, look); return look; }, () => { looks.delete(key); return null; });
   looks.set(key, wait);
   if (looks.size > 40) for (const [k, x] of looks) { if (looks.size <= 24) break; if (!x.then && k !== key) looks.delete(k); }
   if (ready) wait.then(x => x && ready());

@@ -64,6 +64,7 @@ namespace OpenPlane.Core.Tests
                 _out.WriteLine($"{kit}: {see.Instruments.Count(i => i.Seen)}/{see.Instruments.Count} seen, over the nose {see.OverNoseDeg:0} deg, HUD clear {see.HudClear:0.00} {see.HudBehind}, headroom {see.HeadroomM:0.00} m");
                 wrong.AddRange(see.Instruments.Where(i => !i.Seen).Select(i => $"{kit}: {i.Name} {i.Why}"));
                 wrong.AddRange(LooksPastTheGlass(s).Select(n => $"{kit}: {n}"));
+                if (see.OverNoseDeg < 9) wrong.Add($"{kit}: only {see.OverNoseDeg:0} deg down over the nose");
             }
             Assert.True(wrong.Count == 0, string.Join("\n", wrong));
         }

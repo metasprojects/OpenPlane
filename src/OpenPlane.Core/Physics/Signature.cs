@@ -166,7 +166,7 @@ namespace OpenPlane.Core.Physics
             }
             foreach (var m in meshes)
             {
-                if (m.Role == MeshData.Interior) continue;
+                if (!m.IsBody()) continue;   // (a wing under a model counts as the wing)
                 Vec3 P(int i) => new Vec3(m.Vertices[i * 3], m.Vertices[i * 3 + 1], m.Vertices[i * 3 + 2]);
                 int tris = m.Triangles.Length / 3;
                 for (int t = 0; t < tris; t++)
@@ -230,6 +230,28 @@ namespace OpenPlane.Core.Physics
             return total > 0 ? parts.Where(x => x.Item2 > 0.01 * total).OrderByDescending(x => x.Item2).ThenBy(x => x.Item1, System.StringComparer.Ordinal).Select(x => (x.Item1, x.Item2 / total)).ToList() : new List<(string, double)>();
         }
 
+        /// <summary>The outside skin these sums go by: nine numbers a triangle, the part each belongs to, and the parts' names.</summary>
+        public static (float[] corners, int[] part, List<string> parts) Skin(AircraftDesign d, IList<MeshData> meshes)
+        {
+            var set = Collect(d, meshes); var v = new float[set.Length * 9]; var part = new int[set.Length]; var names = new List<string>(); var at = new Dictionary<string, int>();
+            for (int i = 0; i < set.Length; i++)
+            {
+                var f = set[i]; int k = i * 9;
+                foreach (var p in new[] { f.A, f.B, f.D }) { v[k++] = (float)p.X; v[k++] = (float)p.Y; v[k++] = (float)p.Z; }
+                if (!at.TryGetValue(f.Part ?? "", out int n)) { at[f.Part ?? ""] = n = names.Count; names.Add(f.Part ?? ""); }
+                part[i] = n;
+            }
+            return (v, part, names);
+        }
+
+        /// <summary>What each triangle of <see cref="Skin"/> sends back towards a radar in this direction (m²), in the same order.</summary>
+        public static float[] Flashes(AircraftDesign d, IList<MeshData> meshes, double azimuth, double elevation = 0)
+        {
+            var set = Collect(d, meshes); var (min, max) = Box(set); var each = new double[set.Length];
+            Facets(set, min, max, Direction(System.Math.Max(0, System.Math.Min(180, azimuth)), System.Math.Max(-90, System.Math.Min(90, elevation))), each);
+            return each.Select(x => (float)(x * Scale)).ToArray();
+        }
+
         /// <summary>The square metres seen from a direction given in the plane's own axes (x right, y up, z ahead; towards the radar).</summary>
         public static double At(double[][] byDirection, double x, double y, double z)
         {
@@ -244,10 +266,17 @@ namespace OpenPlane.Core.Physics
             return Fourth((V(e0, a0) * (1 - fa) + V(e0, a0 + 1) * fa) * (1 - fe) + (V(e0 + 1, a0) * (1 - fa) + V(e0 + 1, a0 + 1) * fa) * fe);
         }
 
+        /// <summary>How wide the plane is: its span, or its body's width without wings (a transport helicopter).</summary>
+        public static double WidthM(DesignStatsResult? s)
+        {
+            if (s == null) return 0;
+            return s.SpanM > 0 ? s.SpanM : s.BoundsMin?.Length == 3 && s.BoundsMax?.Length == 3 ? System.Math.Max(0, s.BoundsMax[0] - s.BoundsMin[0]) : 0;
+        }
+
         /// <summary>How far off the plane is seen by eye, from its size and how its paint stands out against the sky (fitted to the stock planes).</summary>
         public static double VisibleRange(AircraftDesign d)
         {
-            double span = d.Stats?.SpanM ?? 0, length = d.Stats?.LengthM ?? 0;
+            double span = WidthM(d.Stats), length = d.Stats?.LengthM ?? 0;
             if (!(span > 0) || !(length > 0)) return 0;
             var c = d.Paint?.BaseColor;
             double light = c != null && c.Length >= 3 ? 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2] : 0.55;

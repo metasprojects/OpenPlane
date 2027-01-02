@@ -74,15 +74,18 @@ namespace OpenPlane.Mod
         private static void Protect(GameObject prefab, ProtectionDef p, List<string> notes)
         {
             int body = 0, wings = 0, tanks = 0;
-            if (!string.IsNullOrEmpty(p.Armor))
+            if (p.AnyPlate())
             {
-                float pierce = (float)ProtectionDef.Pierce(p.Armor);
+                // Which part holds the pilot, and which ones an engine.
+                var seats = new HashSet<UnitPart?>(prefab.GetComponentsInChildren<Pilot>(true).Select(x => x.GetComponentInParent<UnitPart>(true)));
+                var engines = new HashSet<UnitPart?>(prefab.GetComponentsInChildren<Component>(true).Where(x => x is Turbojet || x is TurbineEngine || x is IEngine).Select(x => x.GetComponentInParent<UnitPart>(true)));
                 foreach (var part in prefab.GetComponentsInChildren<UnitPart>(true))
                 {
                     if (!(PlaneSystems.Get(part, "armorProperties") is ArmorProperties a)) continue;
                     bool wing = part is AeroPart ap && ap.wingArea > 0;
                     if (wing && part.GetComponentsInChildren<ControlSurface>(true).Any(c => c.transform == part.transform)) continue;
-                    float v = wing ? 12 + 0.5f * (pierce - 12) : pierce;
+                    if (!(p.At(wing ? nameof(p.Wings) : seats.Contains(part) ? nameof(p.Cockpit) : engines.Contains(part) ? nameof(p.Engines) : "") is double plate)) continue;
+                    float v = (float)plate;
                     a.pierceArmor = v;
                     a.blastArmor = Mathf.Max(a.blastArmor, 50 + 0.55f * v);
                     if (wing) wings++; else body++;
@@ -95,7 +98,7 @@ namespace OpenPlane.Mod
                     PlaneSystems.Scale(t, "ignitionPierceMin", 2f); PlaneSystems.Scale(t, "ignitionPierceMax", 2f);
                     tanks++;
                 }
-            notes.Add($"protection: armour {p.Armor ?? "stock"} on {body} body parts and {wings} wing parts, {tanks} self-sealing tanks");
+            notes.Add($"protection: armour {p.Armor ?? "stock"} (cockpit {p.Cockpit ?? "same"}, engines {p.Engines ?? "same"}, wings {p.Wings ?? "same"}) on {body} body parts and {wings} wing parts, {tanks} self-sealing tanks");
         }
 
         // ------------------------------------------------------------------ defences

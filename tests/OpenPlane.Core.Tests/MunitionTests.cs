@@ -15,6 +15,19 @@ namespace OpenPlane.Core.Tests
         public MunitionTests(ITestOutputHelper o) => _out = o;
 
         [Fact]
+        public void TheGamesOwnStoresHaveAPicture()
+        {
+            foreach (var kind in StoreMesh.Kinds)
+            {
+                var mesh = StoreMesh.Build(kind)!; var v = mesh.Vertices; double half = StoreMesh.Diameter(kind) / 2;
+                Assert.Equal(mesh.Triangles.Length / 3, mesh.TriangleMaterials.Length); Assert.All(mesh.TriangleMaterials, m => Assert.InRange(m, 0, StoreMesh.Materials(kind).Count - 1)); Assert.All(mesh.Triangles, i => Assert.InRange(i, 0, v.Length / 3 - 1));
+                // As thick as it says, its lugs reaching up to the pylon, and nothing but them standing out.
+                Assert.InRange(Enumerable.Range(0, v.Length / 3).Max(i => System.Math.Abs(v[i * 3])), half * 0.99, half * 1.35); Assert.InRange(Enumerable.Range(0, v.Length / 3).Max(i => v[i * 3 + 1]), half, half + 0.05);
+            }
+            Assert.Null(StoreMesh.Build(WeaponKinds.Bomb));
+        }
+
+        [Fact]
         public void EveryStartingPointIsASoundWeapon()
         {
             foreach (var kind in MunitionDef.Kinds)
@@ -45,6 +58,20 @@ namespace OpenPlane.Core.Tests
                 _out.WriteLine($"{s.Label} -> {r.MassKg:0} kg (game {s.MassKg}), fins {r.FinAreaM2:0.00} ({s.FinAreaM2}), drag {r.DragAreaM2:0.0000} ({s.DragAreaM2}), room {r.RoomKg:0} for {m.WarheadKg + m.FuelKg:0}, built on {r.BasedOn}");
                 Assert.InRange(r.MassKg / s.MassKg, 0.6, 1.6);
                 Assert.InRange(r.DragAreaM2 / s.DragAreaM2, 0.3, 3.2);
+            }
+        }
+
+        [Fact]
+        public void TheDrawnFlightEndsWhereItsReachDoes()
+        {
+            foreach (var kind in MunitionDef.Kinds)
+            {
+                var m = MunitionDef.Start(kind); var r = Munitions.Of(m);
+                if (m.Unpowered) { Assert.Empty(r.Path); Assert.Equal(0, r.ChaseKm); continue; }
+                _out.WriteLine($"{m.Name}: {r.Path.Count} points to {r.Path.Last()[0]:0.0} km in {r.Path.Last()[2]:0} s, catches a runner from {r.ChaseKm:0.0} km");
+                Assert.InRange(r.Path.Count, 10, 200); Assert.InRange(r.Path.Last()[0] / r.RangeKm, 0.98, 1.02);
+                Assert.All(r.Path.Zip(r.Path.Skip(1), (a, b) => b[0] - a[0]), step => Assert.True(step >= 0));
+                Assert.All(r.Path, p => Assert.InRange(p[3], 0, m.GLimit)); Assert.InRange(r.ChaseKm, kind == MunitionDef.Cruise ? -1 : 0.5, 0.8 * r.RangeKm);
             }
         }
 

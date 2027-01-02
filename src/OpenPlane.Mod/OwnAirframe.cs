@@ -102,6 +102,8 @@ namespace OpenPlane.Mod
             public readonly List<OwnPart> Parts = new List<OwnPart>();
             public double Mass;
             public Vector3 MassMoment;
+            /// <summary>The design's own tanks in its body (design space, kg when full): they go to the stock body parts round them.</summary>
+            public readonly List<(Vector3 At, double Kg)> BodyFuel = new List<(Vector3, double)>();
             /// <summary>Stock parts that stop mattering (DeadStockParts), decided before anything changes the copy.</summary>
             public HashSet<AeroPart> Dead = new HashSet<AeroPart>();
         }
@@ -136,6 +138,8 @@ namespace OpenPlane.Mod
                     + one.Surfaces.Sum(s => QuadAreaCentroid(new[] { V3(s.RootLeading), V3(s.RootTrailing), V3(s.TipTrailing), V3(s.TipLeading) }).area);
                 wholeChord[inner] = wholeChord[outer] = (float)(all / Mathf.Max(0.05f, Vector3.Distance((rl + rt) / 2, (tl + tt) / 2)));
             }
+            // The stretches between a wing's points bring theirs along.
+            for (int i = 0; i < design.Wings.Count; i++) if (design.Wings[i].WholeChordM is double chord) wholeChord[i] = (float)chord;
             for (int wi = 0; wi < design.Wings.Count; wi++)
             {
                 var w = design.Wings[wi];
@@ -304,6 +308,10 @@ namespace OpenPlane.Mod
 
             FindSwingRoots(plan, design);
             FindFoldRoots(plan, design);
+            // A heavy piece never hangs on a light one (the strip a step in the wing's edge leaves): see PieceLinks.
+            var links = PieceLinks.Steady(plan.Parts.Select(p => p.Parent == null ? -1 : plan.Parts.IndexOf(p.Parent)).ToList(), plan.Parts.Select(p => p.Area).ToList(),
+                plan.Parts.Select(p => p.Surface < 0 && !p.Moving).ToList(), plan.Parts.Select(p => p.SwingRoot || p.FoldRoot).ToList());
+            for (int i = 0; i < links.Length; i++) plan.Parts[i].Parent = links[i] < 0 ? null : plan.Parts[links[i]];
 
             // Weight: the app's estimate for the wings (kg per m2 of each kind), where each piece is.
             double hArea = plan.Parts.Where(p => !p.Vertical).Sum(p => p.Area), vArea = plan.Parts.Where(p => p.Vertical).Sum(p => p.Area);
@@ -316,6 +324,17 @@ namespace OpenPlane.Mod
             if (total > cap) foreach (var p in plan.Parts) p.Mass *= cap / total;
             foreach (var p in plan.Parts) { plan.Mass += p.Mass; plan.MassMoment += p.LiftPoint * (float)p.Mass; }
 
+            // Tanks the player placed: one in a wing fills the piece of that wing round it, one in the body waits for the body parts.
+            if (FuelTanks.Sum(design.Tanks) != null && flight.FuelMassKg > 0)
+            {
+                foreach (var t in design.Tanks.Where(t => t.Kg > 0))
+                {
+                    int wing = FuelTanks.WingOf(design, t); var at = V3(t.Position);
+                    var piece = wing < 0 ? null : plan.Parts.Where(p => !p.Moving && !p.Vertical && p.Wing == wing).OrderBy(p => (p.Centroid - at).sqrMagnitude).FirstOrDefault();
+                    if (piece != null) piece.FuelKg += t.Kg; else plan.BodyFuel.Add((at, t.Kg));
+                }
+                return plan;
+            }
             // Fuel in the design's own tanks: the panels marked as tanks, else the main wing, by area (as FlightModel places it).
             var tankWings = new HashSet<int>(Enumerable.Range(0, design.Wings.Count).Where(i => design.Wings[i].FuelTank));
             var fuelParts = plan.Parts.Where(p => !p.Moving && !p.Vertical && (tankWings.Count > 0 ? tankWings.Contains(p.Wing) : p.Main)).ToList();
@@ -339,7 +358,7 @@ namespace OpenPlane.Mod
             // The stock body parts carry the rest of the weight, balanced where they balance (bodyShift: from the stock plane's
             // centre of gravity to theirs; the stock wings and tail no longer weigh anything).
             // The fuel in the design's own tanks moves with the design too (full tanks, as the design's balance point has them).
-            var fuelMoment = plan.Parts.Aggregate(Vector3.zero, (acc, p) => acc + (p.LiftPoint - cg) * (float)p.FuelKg);
+            var fuelMoment = plan.Parts.Aggregate(Vector3.zero, (acc, p) => acc + (p.LiftPoint - cg) * (float)p.FuelKg) + plan.BodyFuel.Aggregate(Vector3.zero, (acc, f) => acc + (f.At - cg) * (float)f.Kg);
             var d = bodyShift + (plan.MassMoment - cg * (float)plan.Mass + fuelMoment) / (float)(m - plan.Mass);
             d.x = 0;
             if (!Finite(d)) return Vector3.zero;
@@ -650,6 +669,7 @@ namespace OpenPlane.Mod
                 double qmax = 0.5 * 1.225 * Math.Pow(Math.Max(120, Math.Min(340, vmax)), 2);
                 double Load(OwnPart p) => 3 * (Math.Max(p.Vertical ? 0 : n * weight * p.LiftArea / liftArea, qmax * p.LiftArea * (p.Moving ? 0.8 : 0.3)) + n * 9.81 * (p.Mass + p.FuelKg + p.StoresKg));
                 bool Under(OwnPart x, OwnPart top) { for (var q = x; q != null; q = q.Parent) if (q == top) return true; return false; }
+                var held = new HashSet<string>();
                 foreach (var op in built)
                 {
                     var origin = op.Part!.transform.position;
@@ -660,6 +680,17 @@ namespace OpenPlane.Mod
                         force += l;
                         torque += l * Math.Max(0.3, (W(q.LiftPoint) - origin).magnitude);
                     }
+                    // A wing with a number of its own breaks there: what its joints feel is the lift less the wing's own weight, with a tenth for the jolts.
+                    if (!op.Moving && WingStrength.Clean(design.Wings[op.Wing].HoldsG) is double holds)
+                    {
+                        force = 0; torque = 0;
+                        foreach (var q in built.Where(x => Under(x, op)))
+                        {
+                            double lift = holds * weight * q.LiftArea / liftArea, l = 1.1 * Math.Max(0.3 * lift, lift - holds * 9.81 * (q.Mass + q.FuelKg + q.StoresKg));
+                            force += l; torque += l * Math.Max(0.3, (W(q.LiftPoint) - origin).magnitude);
+                        }
+                        held.Add($"{design.Wings[op.Wing].Name} {holds:0.#} g");
+                    }
                     op.JointForce = force; op.JointTorque = torque;
                     if (op.SwingRoot || op.FoldRoot) continue;
                     var j = op.Part.joints[0];
@@ -667,6 +698,7 @@ namespace OpenPlane.Mod
                     j.breakForce = (float)(force / 10);
                     j.breakTorque = (float)(torque / 10);
                 }
+                if (held.Count > 0) notes.Add("wings that break: " + string.Join(", ", held));
             }
             catch
             {
@@ -770,16 +802,30 @@ namespace OpenPlane.Mod
             // tanks are emptied. The plane then balances where the design does, full or nearly empty.
             var stockTanks = prefab.GetComponentsInChildren<FuelTank>(true).Where(t => t != null).ToList();
             double stockFuel = stockTanks.Sum(t => (double)Mathf.Max(0, t.fuelCapacity));
-            double ownFuel = built.Sum(b => b.FuelKg);
+            var bodyFuel = new Dictionary<AeroPart, double>();
+            foreach (var (at, kg) in plan.BodyFuel)
+            {
+                // Between the two body parts in front of and behind it, so that it weighs where the design has it.
+                var here = W(at); float Along(AeroPart p) => root.InverseTransformPoint(PartCentreWorld(p)).z; float z = root.InverseTransformPoint(here).z;
+                var ahead = bodyParts.Where(p => Along(p) >= z).OrderBy(Along).FirstOrDefault(); var behind = bodyParts.Where(p => Along(p) < z).OrderByDescending(Along).FirstOrDefault();
+                void Give(AeroPart? p, double much) { if (p != null && much > 0.5) bodyFuel[p] = (bodyFuel.TryGetValue(p, out var had) ? had : 0) + much; }
+                if (ahead == null || behind == null) { Give(ahead ?? behind, kg); continue; }
+                double share = Mathf.Clamp01((z - Along(behind)) / Mathf.Max(0.01f, Along(ahead) - Along(behind)));
+                Give(ahead, kg * share); Give(behind, kg * (1 - share));
+            }
+            double ownFuel = built.Sum(b => b.FuelKg) + bodyFuel.Values.Sum();
             int tanks = 0;
             if (stockTanks.Count > 0 && stockFuel > 0 && ownFuel > 0)
             {
                 var template = stockTanks.OrderByDescending(t => t.fuelCapacity).First();
-                foreach (var b in built.Where(x => x.FuelKg > 0))
+                foreach (var t in stockTanks) t.fuelCapacity = 0;
+                foreach (var (part, kg) in built.Where(x => x.FuelKg > 0).Select(b => (b.Part!, b.FuelKg)).Concat(bodyFuel.Select(p => (p.Key, p.Value))))
                 {
-                    var t = b.Part!.gameObject.AddComponent<FuelTank>();
-                    t.fuelCapacity = (float)(stockFuel * b.FuelKg / ownFuel);
-                    t.part = b.Part;
+                    // One tank a part: the game tells its tanks apart by the part they are in.
+                    var t = part.GetComponent<FuelTank>(); if (t != null) { t.fuelCapacity = (float)(stockFuel * kg / ownFuel); tanks++; continue; }
+                    t = part.gameObject.AddComponent<FuelTank>();
+                    t.fuelCapacity = (float)(stockFuel * kg / ownFuel);
+                    t.part = part;
                     t.connectedTanks = new FuelTank[0];
                     t.leakThreshold = template.leakThreshold; t.leakPerHP = template.leakPerHP; t.maxLeakRate = template.maxLeakRate;
                     t.ruptureGMin = template.ruptureGMin; t.ruptureGMax = template.ruptureGMax;
@@ -789,7 +835,6 @@ namespace OpenPlane.Mod
                     t.fireIntensity = template.fireIntensity; t.leakEffect = template.leakEffect; t.fireEffect = template.fireEffect; t.fireball = template.fireball;
                     tanks++;
                 }
-                foreach (var t in stockTanks) t.fuelCapacity = 0;
             }
 
             // Each wing piece is drawn on its own part, so a piece that breaks off takes its looks with it.
@@ -798,7 +843,14 @@ namespace OpenPlane.Mod
             {
                 foreach (var b in built.Where(x => !x.Moving))
                 {
-                    var g = DesignVisuals.WingPieces(b.Wing, b.Quads.Zip(b.QuadKeys, (q, key) => (q, key)), $"{design.Name} {b.Name} (OpenPlane)");
+                    List<MeshData>? cover = null;
+                    if (DesignVisuals.WearsModel(b.Wing))
+                    {
+                        var row = built.Where(x => !x.Moving && x.Wing == b.Wing).ToList(); var w = design.Wings[b.Wing];
+                        cover = DesignVisuals.CoverPieces(b.Wing, row.IndexOf(b), row.Count, (V3(w.RootLeading) + V3(w.RootTrailing)) / 2, (V3(w.TipLeading) + V3(w.TipTrailing)) / 2);
+                    }
+                    var g = cover != null ? DesignVisuals.CoverGroup(cover, $"{design.Name} {b.Name} (OpenPlane)")
+                        : DesignVisuals.WingPieces(b.Wing, b.Quads.Zip(b.QuadKeys, (q, key) => (q, key)), $"{design.Name} {b.Name} (OpenPlane)");
                     if (g.Mesh == null) continue;
                     var go = new GameObject("OpenPlane drawn " + b.Name);
                     go.transform.SetParent(_drawn.Visual, false);
@@ -809,7 +861,7 @@ namespace OpenPlane.Mod
                     if (_drawn.Skin != null && mr.sharedMaterials.All(m => m == _drawn.Skin)) b.Part.damageMaterial.renderers.Add(mr);
                     if (_drawn.Paint != null)
                     {
-                        var painted = PaintOn(DesignVisuals.WingPiecePaint(design.Wings[b.Wing], b.Wing, b.Quads), Vector3.zero);
+                        var painted = cover != null ? PaintOn(cover, Vector3.zero) : PaintOn(DesignVisuals.WingPiecePaint(design.Wings[b.Wing], b.Wing, b.Quads), Vector3.zero);
                         foreach (var layer in PaintLayers(b.Name, painted, _drawn.Visual, _drawn.Paint, _drawn.PaintLines, true)) layer.transform.SetParent(b.Part.transform, true);
                     }
                     drawnPieces++;

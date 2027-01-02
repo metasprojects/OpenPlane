@@ -20,6 +20,16 @@ export function solid(...pieces) {
   return { vertices, faces };
 }
 
+/** Several groups of closed pieces in one shape, each [pieces, look]: the look of a group is one of LOOKS, or null for the plane's own paint. */
+function mixed(...groups) {
+  const out = { vertices: [], faces: [], looks: [] };
+  for (const [pieces, look] of groups) {
+    const s = solid(...pieces), at = out.vertices.length;
+    out.vertices.push(...s.vertices); out.faces.push(...s.faces.map(f => f.map(i => i + at))); out.looks.push(...s.faces.map(() => look));
+  }
+  return out;
+}
+
 /** A skin over rings with the same number of points, closed at both ends. A ring of one point makes a tip. */
 export function loft(rings) {
   const vertices = [], faces = [], at = rings.map(r => { const i = vertices.length; vertices.push(...r); return i; });
@@ -73,10 +83,26 @@ function vane(x, deg) {
   return { ...p, vertices: p.vertices.map(([px, y, z]) => [x + px * c + z * s, y, z * c - px * s]) };
 }
 
+/** One of a boarding step's two posts. */
+const post = x => { const p = blade([[SINK, 0.03, -0.03, 0.016], [0.13, 0.018, -0.024, 0.013]]); return { ...p, vertices: p.vertices.map(([a, y, z]) => [a + x, y, z]) }; };
+
 /** A hollow exhaust stub leaving the skin upwards and back. */
 function stub(z) {
   const at = (t, r) => { const y = SINK + t * 0.13, zz = z - t * t * 0.13, a = t * 0.9; return Array.from({ length: 10 }, (_, k) => { const q = k / 10 * 2 * Math.PI, u = Math.sin(q) * r * 1.35; return [Math.cos(q) * r * 0.8, y + u * Math.sin(a), zz + u * Math.cos(a)]; }); };
   return loft([at(0, 0.036), at(0.4, 0.036), at(0.75, 0.034), at(1, 0.033), at(1.005, 0.028), at(0.5, 0.027)]);
+}
+
+/** A turboprop's exhaust: a fat oval pipe out of the cowl that bends back, open at its end, with the collar it stands in. */
+function stack() {
+  const path = [[-0.05, 0.150], [0.015, 0.125], [0.066, 0.070], [0.098, -0.010], [0.114, -0.110], [0.121, -0.220], [0.124, -0.330]], n = 20;
+  const at = (i, rx, ru) => {
+    const [y, z] = path[i], a = path[Math.max(0, i - 1)], b = path[Math.min(path.length - 1, i + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]), ty = (b[0] - a[0]) / l, tz = (b[1] - a[1]) / l;
+    return Array.from({ length: n }, (_, k) => { const q = k / n * 2 * Math.PI, u = Math.sin(q) * ru; return [Math.cos(q) * rx, y - u * tz, z + u * ty]; });
+  };
+  const oval = (rx, rz, y) => Array.from({ length: n }, (_, k) => { const q = k / n * 2 * Math.PI; return [Math.cos(q) * rx, y, 0.075 - Math.sin(q) * rz]; });
+  const foot = Array.from({ length: n }, (_, k) => { const q = k / n * 2 * Math.PI; return [Math.cos(q) * 0.098, 4 * SINK, 0.135 + Math.sin(q) * 0.105]; });
+  return [loft([foot, at(1, 0.098, 0.104), at(2, 0.098, 0.098), at(3, 0.097, 0.092), at(4, 0.096, 0.088), at(5, 0.096, 0.086), at(6, 0.096, 0.085),
+    at(6, 0.088, 0.077), at(5, 0.088, 0.078), at(4, 0.087, 0.079), at(3, 0.085, 0.080)]), loft([oval(0.135, 0.165, SINK), oval(0.135, 0.165, 0.005), oval(0.116, 0.143, 0.014)])];
 }
 
 /** A jet nozzle's petal: a curved plate, 0.95 m long, that ends in a point (a ring of 15 fits a nozzle 1 m wide). */
@@ -127,16 +153,28 @@ export const DETAILS = [
   { id: 'blister', group: 'Aerials', label: 'Blister fairing', make: () => solid(blister(0.9, 0.26, 0.13)) },
   { id: 'wicks', group: 'Aerials', label: 'Static wicks (row of 4)', look: 'dark', make: () => solid(row(4, 0.18, x => tube([[x, 0.002, 0.03, 0.005], [x, 0.004, -0.03, 0.004], [x, 0.004, -0.17, 0.002]], 6))) },
   { id: 'scoop', group: 'Air', label: 'Air scoop', make: () => solid(scoop()) },
-  { id: 'louvres', group: 'Air', label: 'Cooling louvres', look: 'dark', make: () => solid(box([0, 0, 0], [0.3, 0.012, 0.36]), row(6, 0.05, z => plate([[z + 0.022, 0.004], [z - 0.02, 0.024], [z - 0.024, 0.022], [z + 0.014, 0.004]], 0.26))) },
+  // Painted slats, each raised at its back edge, in a frame over a dark floor: one sees into the gaps between them.
+  { id: 'louvres', group: 'Air', label: 'Cooling louvres', make: () => mixed(
+    [[box([0, 0.001, 0], [0.275, 0.014, 0.335])], 'dark'],
+    [[[-1, 1].map(s => plate([[0.18, SINK], [0.165, 0.022], [-0.165, 0.022], [-0.18, SINK]], 0.014, s * 0.143)), [-1, 1].map(s => box([0, 0.006, s * 0.166], [0.272, 0.030, 0.014])),
+      row(5, 0.062, z => plate([[z + 0.016, 0.010], [z + 0.010, 0.017], [z - 0.018, 0.034], [z - 0.022, 0.031], [z + 0.004, 0.012]], 0.272))], null]) },
   { id: 'exhausts', group: 'Air', label: 'Exhaust stubs (row of 6)', look: 'dark', make: () => solid(row(6, 0.15, z => stub(z))) },
+  { id: 'stack', group: 'Air', label: 'Turboprop exhaust', look: 'burnt', make: () => solid(...stack()) },
   { id: 'fence', group: 'Air', label: 'Wing fence', make: () => solid(plate([[0.55, SINK], [0.5, 0.05], [0.4, 0.09], [-0.42, 0.12], [-0.5, 0.1], [-0.55, SINK]], 0.008)) },
   { id: 'vortex', group: 'Air', label: 'Vortex generators (row of 8)', make: () => solid(row(8, 0.09, (x, i) => vane(x, i % 2 ? 15 : -15))) },
   { id: 'strake', group: 'Air', label: 'Strake', make: () => solid(plate([[0.8, SINK], [-0.35, 0.24], [-0.8, 0.27], [-0.7, SINK]], 0.016)) },
   { id: 'pitot', group: 'Probes and sensors', label: 'Pitot tube', look: 'dark', make: () => solid(blade([[SINK, 0.05, -0.05, 0.02], [0.1, 0.03, -0.03, 0.014]]), tube([[0, 0.1, -0.05, 0.008], [0, 0.1, 0.16, 0.011], [0, 0.1, 0.24, 0.007], [0, 0.1, 0.3, 0.0065]], 10)) },
+  // A drain mast lets water and oil out clear of the skin; a tail skid takes the knock when the nose is lifted too far.
+  { id: 'drain', group: 'Probes and sensors', label: 'Drain mast', make: () => mixed([[blade([[SINK, 0.055, -0.055, 0.026], [0.006, 0.052, -0.055, 0.022], [0.10, 0.004, -0.075, 0.016]])], null], [[tube([[0, 0.085, -0.055, 0.007], [0, 0.125, -0.078, 0.007]], 8)], 'dark']) },
+  { id: 'skid', group: 'Probes and sensors', label: 'Tail skid', make: () => mixed([[plate([[0.20, SINK], [0.06, 0.075], [-0.16, 0.095], [-0.19, 0.08], [-0.17, SINK]], 0.034)], null], [[plate([[0.075, 0.066], [0.05, 0.088], [-0.17, 0.112], [-0.205, 0.098], [-0.19, 0.078], [-0.16, 0.087], [0.05, 0.070]], 0.052)], 'dark']) },
   { id: 'aoa', group: 'Probes and sensors', label: 'Airflow vane', look: 'dark', make: () => solid(turned([[0.035, SINK], [0.035, 0.004], [0.012, 0.008], [0.01, 0.03]], 14), blade([[0.012, 0.012, -0.075, 0.008], [0.055, -0.01, -0.075, 0.004]])) },
   { id: 'ball', group: 'Probes and sensors', label: 'Camera ball', look: 'dark', make: () => solid(turned([[0.12, SINK], [0.12, 0.03], [0.1, 0.05]], 20), turned([[0, 0.02], [0.06, 0.032], [0.11, 0.075], [0.125, 0.135], [0.11, 0.195], [0.06, 0.238], [0, 0.25]], 20), box([0, 0.15, 0.115], [0.1, 0.075, 0.03])) },
   { id: 'probe', group: 'Probes and sensors', label: 'Refuelling probe', make: () => solid(tube([[0, SINK, -0.1, 0.05], [0, 0.1, 0.02, 0.045], [0, 0.17, 0.2, 0.04], [0, 0.19, 0.5, 0.036], [0, 0.19, 1.15, 0.032], [0, 0.19, 1.2, 0.024]], 14), tube([[0, 0.19, 1.19, 0.02], [0, 0.19, 1.25, 0.022], [0, 0.19, 1.3, 0.012]], 14)) },
   { id: 'flares', group: 'Probes and sensors', label: 'Flare dispenser', look: 'dark', make: () => solid(box([0, 0, 0], [0.24, 0.012, 0.3]), row(5, 0.055, z => row(4, 0.052, x => box([x, 0.008, z], [0.042, 0.01, 0.045])))) },
+  // What a crew climbs by, and the knives over and under a helicopter's nose that cut a cable it flies into.
+  { id: 'step', group: 'Helicopter', label: 'Boarding step', make: () => mixed([[-0.13, 0.13].map(post), null], [[box([0, 0.135, -0.003], [0.32, 0.016, 0.07])], 'dark']) },
+  { id: 'handle', group: 'Helicopter', label: 'Grab handle', look: 'dark', make: () => solid(box([0, 0.022, 0.13], [0.018, 0.064, 0.022]), box([0, 0.022, -0.13], [0.018, 0.064, 0.022]), tube([[0, 0.054, 0.15, 0.010], [0, 0.054, -0.15, 0.010]], 8)) },
+  { id: 'cutter', group: 'Helicopter', label: 'Cable cutter', make: () => mixed([[plate([[0.10, SINK], [-0.02, 0.30], [-0.10, 0.31], [-0.20, 0.10], [-0.30, SINK]], 0.02)], null], [[plate([[0.155, SINK], [0.115, SINK], [-0.005, 0.315], [0.02, 0.345], [0.045, 0.335]], 0.011)], 'dark']) },
   { id: 'facets', group: 'Fighter jet', label: 'Faceted sensor window', look: 'sensor', make: () => solid(facets(0.95, 0.52, 0.17)) },
   { id: 'eye', group: 'Fighter jet', label: 'Skin camera', look: 'sensor', make: () => solid(facets(0.24, 0.17, 0.022)) },
   { id: 'petal', group: 'Fighter jet', label: 'Nozzle petal', look: 'burnt', make: () => solid(petal()) },
@@ -153,12 +191,13 @@ export const DETAILS = [
 const LOOKS = {
   dark: { name: 'Dark metal', kind: 'paint', color: [0.09, 0.092, 0.1, 1], metallic: 0.6, smoothness: 0.35 },
   sensor: { name: 'Sensor glass', kind: 'paint', color: [0.075, 0.05, 0.028, 1], metallic: 0.85, smoothness: 0.92 },
-  burnt: { name: 'Burnt metal', kind: 'paint', color: [0.33, 0.29, 0.26, 1], metallic: 0.9, smoothness: 0.45 },
+  burnt: { name: 'Burnt metal', kind: 'paint', color: [0.22, 0.212, 0.208, 1], metallic: 0.9, smoothness: 0.45 },
   glow: { name: 'Formation light', kind: 'light', color: [0.70, 0.74, 0.55, 1], metallic: 0, smoothness: 0.5 },
   glass: { name: 'Clear glass', kind: 'glass', color: [0.55, 0.65, 0.72, 0.25], metallic: 0.2, smoothness: 0.95 },
 };
 const sameLook = (a, b) => a && a.kind === b.kind && (a.finish || null) === (b.finish || null) && (a.skin || null) === (b.skin || null) && Math.abs((a.metallic || 0) - (b.metallic || 0)) < 0.005
-  && Math.abs((a.smoothness || 0) - (b.smoothness || 0)) < 0.005 && (a.color || []).every((v, i) => Math.abs(v - (b.color || [])[i]) < 0.002);
+  && Math.abs((a.smoothness || 0) - (b.smoothness || 0)) < 0.005 && (a.color || []).every((v, i) => Math.abs(v - (b.color || [])[i]) < 0.002)
+  && ['picture', 'normal_picture', 'metal_picture', 'glow_picture'].every(k => (a[k] || null) === (b[k] || null));
 
 /** The palette's own entry that looks like m, or m added to it. Returns its id. */
 export function materialLike(spec, m) {
@@ -217,9 +256,11 @@ export function isDetail(shape) {
 
 /** One detail as a shape for this plane. */
 export function detailShape(spec, d, position) {
+  const { looks, ...made } = d.make(), kinds = looks && [...new Set(looks)];
   return {
     id: newId('shape'), name: d.label.replace(/ \(.*\)$/, ''), position, rotation_deg: [0, 0, 0], scale: [1, 1, 1], mirror: false, material: 'skin',
-    ...(d.look ? { material_id: materialLike(spec, LOOKS[d.look]) } : {}), subdivision: 0, ...d.make(), source: 'mesh',
+    ...(d.look ? { material_id: materialLike(spec, LOOKS[d.look]) } : {}), subdivision: 0, ...made, source: 'mesh',
+    ...(looks ? { material_ids: kinds.map(k => (k ? materialLike(spec, LOOKS[k]) : null)), face_materials: looks.map(k => kinds.indexOf(k)) } : {}),
     // A door opens outwards about its edge, with the landing gear.
     ...(d.hinge ? { motion: { driver: 'gear', pivot: d.hinge.map((v, i) => v + position[i]), axis: [0, 0, 1], amount: 90, seconds: 1.5 } } : {}),
   };

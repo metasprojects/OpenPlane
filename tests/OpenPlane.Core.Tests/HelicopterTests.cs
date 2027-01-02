@@ -44,8 +44,8 @@ namespace OpenPlane.Core.Tests
                 Assert.InRange(h.HoverCeilingM, 1000, 9000);
                 Assert.DoesNotContain(f.Checks, c => c.Level == CheckLevel.Problem);
                 Assert.Contains(f.MassBreakdown, m => m.Name == "Transmission");
-                // It hangs under its mast, not metres behind it.
-                Assert.InRange(f.CenterOfMass[2] - g.Design.Rotors.First(r => r.Role == RotorDef.Main).Position[2], -0.35, 0.35);
+                // It hangs under its mast, or midway between two, not metres behind.
+                Assert.InRange(f.CenterOfMass[2] - g.Design.Rotors.Where(r => r.Role == RotorDef.Main).Average(r => r.Position[2]), -0.35, 0.35);
             }
         }
 
@@ -57,6 +57,7 @@ namespace OpenPlane.Core.Tests
             Assert.Equal("AttackHelo1", Build(Templates.UtilityHelicopter()).g.Design.Donor);
             Assert.Equal("AttackHelo1", Build(Templates.AttackHelicopter()).g.Design.Donor);
             Assert.Equal("UtilityHelo1", DonorPicker.PickHelicopter(new AircraftDesign { Rotors = { new RotorDef(), new RotorDef() } }));
+            Assert.Equal("UtilityHelo1", DonorPicker.PickHelicopter(new AircraftDesign { Rotors = { new RotorDef(), new RotorDef(), new RotorDef { Role = RotorDef.Tail } } }));
             var (g, _) = Build(Templates.LightHelicopter());
             var json = OplanePackage.ToJson(g.Design);
             Assert.Contains("\"rotors\"", json);
@@ -91,7 +92,7 @@ namespace OpenPlane.Core.Tests
             Assert.Equal("coaxial", coax.Hover!.Layout);
             Assert.Equal("rotors", coax.Hover.AntiTorque);
             Assert.DoesNotContain(coax.Checks, c => c.Level == CheckLevel.Problem);
-            Assert.Contains(coax.Checks, c => c.Level == CheckLevel.Note && c.Message.Contains("where you placed them"));
+            Assert.Contains(coax.Checks, c => c.Level == CheckLevel.Note && c.Message.Contains("each lifts"));
             s.Rotors.Last().Direction = "ccw";
             Assert.Contains(Build(s).f.Checks, c => c.Level == CheckLevel.Problem && c.Message.Contains("same way"));
 

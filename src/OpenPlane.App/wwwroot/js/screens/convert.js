@@ -237,7 +237,7 @@ export function flightGauges(flight, stats) {
     ${g('Length', fmt(stats?.length_m, 1), 'm')}
     ${g('Wing area', fmt(flight.wing_area_m2, 1), 'm²')}
     ${g('Thrust/weight', fmt(flight.thrust_to_weight, 2), '')}
-    ${g('Stall speed', fmt(flight.stall_speed_knots, 0), 'kt')}
+    ${g('Slowest it flies', fmt(flight.slowest_ms * 1.94384, 0), 'kt')}
   </div>`;
 }
 

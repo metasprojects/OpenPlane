@@ -32,6 +32,32 @@ namespace OpenPlane.Core.Skin
             return list;
         }
 
+        /// <summary>
+        /// Whether a station lies in a wing or so close under it that no pylon fits between them (<see cref="LeastM"/>). A rail at the wing's tip isn't
+        /// meant to have one.
+        /// </summary>
+        public static bool TooClose(AircraftDesign d, double[] at)
+        {
+            double? low = null;
+            foreach (var w in WingShape.Of(d))
+            {
+                var p = w.Panel(); var v = p.Positions; var t = p.Triangles; float tip = 0;
+                for (int i = 0; i < v.Count; i += 3) tip = System.Math.Max(tip, System.Math.Abs(v[i]));
+                if (System.Math.Abs(at[0]) > tip - 0.2) continue;
+                for (int i = 0; i + 2 < t.Count; i += 3)
+                {
+                    int a = t[i] * 3, b = t[i + 1] * 3, c = t[i + 2] * 3;
+                    double q = (v[b + 2] - v[c + 2]) * (v[a] - v[c]) + (v[c] - v[b]) * (v[a + 2] - v[c + 2]);
+                    if (System.Math.Abs(q) < 1e-9) continue;
+                    double wa = ((v[b + 2] - v[c + 2]) * (at[0] - v[c]) + (v[c] - v[b]) * (at[2] - v[c + 2])) / q, wb = ((v[c + 2] - v[a + 2]) * (at[0] - v[c]) + (v[a] - v[c]) * (at[2] - v[c + 2])) / q;
+                    if (wa < 0 || wb < 0 || wa + wb > 1) continue;
+                    double h = wa * v[a + 1] + wb * v[b + 1] + (1 - wa - wb) * v[c + 1];
+                    if (low == null || h < low) low = h;
+                }
+            }
+            return low is double skin && skin < at[1] + LeastM && skin > at[1] - 0.15;
+        }
+
         private static MeshData? Under(List<(float[] v, int[] t)> skin, double[] at)
         {
             double x = at[0], y = at[1], z = at[2];

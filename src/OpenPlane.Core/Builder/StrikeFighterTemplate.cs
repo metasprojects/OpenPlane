@@ -113,7 +113,7 @@ namespace OpenPlane.Core.Builder
                 Handling = new HandlingDef { GLimit = 9, AoaLimitDeg = 30 },
                 // Balance set by the designer: radar, avionics, gun ammunition and the forward fuselage tanks put the loaded centre of
                 // gravity at about 34 % of the mean chord (a relaxed-stability fighter), which the simple area estimate cannot see.
-                Mass = new MassDef { EmptyKg = 15800, FuelKg = 8200, CenterOfMass = new[] { 0.0, 0.05, -1.72 } },
+                Mass = new MassDef { EmptyKg = 15800, FuelKg = 8200, CenterOfMass = new[] { 0.0, 0.05, -1.42 } },
             };
             s.Materials.Add(new MaterialDef { Id = "radome", Name = "Radome grey", Color = new[] { 0.32, 0.34, 0.36, 1.0 }, Metallic = 0.0, Smoothness = 0.3 });
             s.Materials.Add(new MaterialDef { Id = "glass", Name = "Canopy glass (gold tint)", Kind = MaterialDef.Glass, Color = new[] { 0.72, 0.64, 0.42, 0.26 }, Metallic = 0.55, Smoothness = 0.95 });

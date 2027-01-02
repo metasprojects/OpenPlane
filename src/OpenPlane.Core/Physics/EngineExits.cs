@@ -26,7 +26,7 @@ namespace OpenPlane.Core.Physics
             return new[] { In(radius / halfWidth, 0.15, 6), In(radius / halfHeight, 0.15, 6), In(radius / System.Math.Sqrt(halfWidth * halfHeight), 0.3, 3) };
         }
 
-        public static bool IsJet(EngineDef e) => e != null && (e.Type == "turbofan" || e.Type == "turbojet" || e.Type == EngineCurves.Ramjet);
+        public static bool IsJet(EngineDef e) => e != null && (e.Type == "turbofan" || e.Type == "turbojet" || e.Type == EngineCurves.Ramjet || e.Type == EngineCurves.Rocket);
 
         /// <summary>
         /// One exit per jet engine: the back end of its casing, or of the body around it when that reaches further back. Only skin

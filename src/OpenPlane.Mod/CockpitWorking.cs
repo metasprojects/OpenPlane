@@ -141,7 +141,13 @@ namespace OpenPlane.Mod
 
         private void Update()
         {
-            if (Pages.Length < 2 || Plugin.ScreenPageKey == null || !Plugin.ScreenPageKey.Value.IsDown()) return;
+            if (Plugin.ScreenPageKey != null && Plugin.ScreenPageKey.Value.IsDown()) Next();
+        }
+
+        /// <summary>Shows the next page.</summary>
+        internal void Next()
+        {
+            if (Pages.Length < 2) return;
             if (Pages[_i] != null) Pages[_i].SetActive(false);
             _i = (_i + 1) % Pages.Length;
             if (Pages[_i] != null) Pages[_i].SetActive(true);

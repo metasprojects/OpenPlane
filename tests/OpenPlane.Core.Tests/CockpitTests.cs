@@ -44,6 +44,32 @@ namespace OpenPlane.Core.Tests
             Assert.Equal(kind == CockpitKits.Helicopter ? CockpitDef.HudNone : null, g.Design.Cockpit!.Hud);
         }
 
+        /// <summary>The screens show what the plane has: no radar page without a radar, and it comes back with one. A plane with the stock plane's sensors keeps them all.</summary>
+        [Theory]
+        [InlineData(CockpitKits.AnalogJet)]
+        [InlineData(CockpitKits.Glass)]
+        [InlineData(CockpitKits.StrikeFighter)]
+        [InlineData(CockpitKits.Helicopter)]
+        public void TheScreensShowWhatThePlaneHas(string kind)
+        {
+            var s = Templates.Fighter(); s.Sensors = new SensorSet();
+            s.Cockpit!.RearSeat = new RearSeatDef { BehindM = 1.4, UpM = 0.2 };
+            List<InstrumentDef> Screens() => s.Instruments.Where(i => i.Kind == "screen").ToList();
+            Assert.True(CockpitKits.Apply(s, kind)); var stock = Screens().Select(i => (i.Id, i.Name, Pages: string.Join(" ", i.AllPages()))).ToList();
+            Assert.Contains(stock, i => i.Pages.Contains("tactical"));
+
+            s.Sensors = new SensorSet { Own = true }; Assert.True(CockpitKits.Pages(s));
+            Assert.Equal(stock.Count, Screens().Count);
+            Assert.All(Screens(), i => { Assert.NotEmpty(i.AllPages()); Assert.Equal(i.Reads, i.AllPages().First()); Assert.DoesNotContain(i.AllPages(), p => p == "tactical" || p == "camera" || p == "threat"); Assert.True(InstrumentDef.ReadsFits(i.Kind, i.Reads), i.Reads); Assert.DoesNotContain("adar", i.Name); });
+            foreach (var seat in Screens().GroupBy(i => i.Id!.StartsWith("ck-2-"))) Assert.Equal(seat.Count(), seat.Select(i => i.Reads).Distinct().Count());      // no page twice side by side
+            Assert.Contains(Screens(), i => i.AllPages().Contains("nav")); Assert.DoesNotContain(s.Instruments, i => i.Kind == "lever" && i.Reads == "radar");
+            string now = string.Join("|", s.Instruments.Select(i => i.Id + i.Reads + string.Join(" ", i.AllPages()))); Assert.True(CockpitKits.Apply(s, kind));
+            Assert.Equal(now, string.Join("|", s.Instruments.Select(i => i.Id + i.Reads + string.Join(" ", i.AllPages()))));      // a kit put in now has the same
+
+            s.Hardpoints.Clear(); s.Guns.Clear(); CockpitKits.Pages(s); Assert.DoesNotContain(Screens(), i => i.AllPages().Contains("weapons")); Assert.All(Screens(), i => Assert.NotNull(i.Reads));
+            s = Templates.Fighter(); s.Sensors = new SensorSet { Own = true, Radar = true }; CockpitKits.Apply(s, kind); Assert.Contains(Screens(), i => i.AllPages().Contains("tactical")); Assert.DoesNotContain(Screens(), i => i.AllPages().Contains("threat"));
+        }
+
         /// <summary>Every fitting is a set of closed solids facing outwards, near the pilot, and light enough to edit.</summary>
         [Theory]
         [InlineData(CockpitKits.AnalogJet)]
@@ -80,7 +106,7 @@ namespace OpenPlane.Core.Tests
             }
             Assert.InRange(triangles, 4000, kind == CockpitKits.StrikeFighter ? 45000 : 16000);
             // Sticks and throttles stand up (an instrument's face looks along its rotation's up axis).
-            foreach (var l in spec.Instruments.Where(i => i.Kind == "lever" && i.Reads != "gear"))
+            foreach (var l in spec.Instruments.Where(i => i.Kind == "lever" && i.Reads != "gear" && !InstrumentDef.Switches.Contains(i.Reads)))
             {
                 var up = new Quat(l.Rotation[0], l.Rotation[1], l.Rotation[2], l.Rotation[3]) * Vec3.Up;
                 Assert.True(up.Y > 0.5 && up.Z >= -0.01, $"{l.Name} points {up}");
@@ -100,7 +126,7 @@ namespace OpenPlane.Core.Tests
             var spec = Templates.Find(template)!.Create();
             spec.Cockpit!.Open = true;
             var g = DesignGenerator.Generate(spec);
-            var o = OpenPlane.Core.Skin.CockpitOpening.Plan(g.Design, g.Meshes)!;
+            var o = OpenPlane.Core.Skin.CockpitOpening.Plan(g.Design, g.Meshes)!; var rear = g.Design.Cockpit!.RearEye();
             foreach (double z in new[] { o.Z0, o.Z1 })
             {
                 var edges = new Dictionary<(int, int, int, int), int>();
@@ -117,8 +143,10 @@ namespace OpenPlane.Core.Tests
                         if (a != b) edges[(a.Item1, a.Item2, b.Item1, b.Item2)] = edges.GetValueOrDefault((a.Item1, a.Item2, b.Item1, b.Item2)) + 1;
                     }
                 }
-                // Only the outline is open: 12 pieces along the sill, 12 along the floor and up to three down each side.
-                Assert.InRange(edges.Values.Count(n => n == 1), 26, 30);
+                // Only the outline is open: 12 pieces along the sill, 12 along the floor and up to three down each side. A cockpit for two
+                // is longer and has 24, and the raised floor under its rear seat ends on the back wall with four edges of its own.
+                int pieces = rear == null ? 12 : 24, floor = rear != null && z == o.Z0 ? 4 : 0;
+                Assert.InRange(edges.Values.Count(n => n == 1), 2 * pieces + 2 + floor, 2 * pieces + 6 + floor);
                 Assert.All(edges.Values, n => Assert.InRange(n, 1, 2));
             }
         }
@@ -237,6 +265,28 @@ namespace OpenPlane.Core.Tests
             Assert.DoesNotContain(Templates.LightHelicopter().Instruments, x => x.Id == CockpitKits.IdPrefix + "mfd-2");
             Assert.Contains(Templates.LightHelicopter().Instruments, x => x.Id == CockpitKits.IdPrefix + "cyclic-2");
             Assert.DoesNotContain(Templates.AttackHelicopter().Instruments, x => x.Id.EndsWith("-2"));
+        }
+
+        /// <summary>The glass cockpit in a wide cabin is a flight deck: two seats, two sets of screens, one panel across. With the pilot in the middle it stays as it was.</summary>
+        [Fact]
+        public void AGlassCockpitWithThePilotToOneSideIsAFlightDeck()
+        {
+            var two = Templates.UtilityHelicopter(); double x = two.Cockpit!.EyeOrDefault()[0];
+            Assert.True(CockpitKits.Apply(two, CockpitKits.Glass));
+            string Id(string id) => CockpitKits.IdPrefix + id;
+            foreach (string id in new[] { "mfd-l2", "mfd-c2", "mfd-r2", "stick-2" }) Assert.Equal(-System.Math.Sign(x), System.Math.Sign(two.Instruments.Single(i => i.Id == Id(id)).Position[0]));
+            Assert.Equal(-x, two.Instruments.Single(i => i.Id == Id("mfd-c2")).Position[0], 3); Assert.Equal(x, two.Instruments.Single(i => i.Id == Id("mfd-c")).Position[0], 3);
+            Assert.Equal(two.Instruments.Count, two.Instruments.Select(i => i.Id).Distinct().Count());
+            // Changed for another kit and back, nothing of it is left over.
+            int shapes = two.Shapes.Count, dials = two.Instruments.Count;
+            CockpitKits.Apply(two, CockpitKits.Helicopter); Assert.DoesNotContain(two.Instruments, i => i.Id == Id("stick-2"));
+            CockpitKits.Apply(two, CockpitKits.Glass); Assert.Equal((shapes, dials), (two.Shapes.Count, two.Instruments.Count));
+            // Without a radar the pilot gets the map in its place, also when the copilot has one: each seat's screens are fitted by themselves.
+            two.Sensors = new SensorSet { Own = true }; Assert.True(CockpitKits.Pages(two));
+            string First(string id) => two.Instruments.Single(i => i.Id == Id(id)).Reads!;
+            Assert.Equal(new[] { "nav", "nav" }, new[] { First("mfd-l"), First("mfd-l2") });
+            Assert.DoesNotContain(two.Instruments.Where(i => i.Kind == "screen").SelectMany(i => i.AllPages()), p => p == "tactical");
+            var one = Templates.Find("fighter")!.Create(); CockpitKits.Apply(one, CockpitKits.Glass); Assert.DoesNotContain(one.Instruments, i => i.Id.EndsWith("2"));
         }
     }
 }

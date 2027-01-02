@@ -51,13 +51,13 @@ namespace OpenPlane.Core.Skin
             }).ToList();
         }
 
-        /// <summary>Where a wheel's leg meets the body: on the belly over it, or on the nearest belly further in. Null: nothing to reach.</summary>
+        /// <summary>Where a wheel's leg meets the body: on the belly over it (over its top end, when it leans), or on the nearest belly further in. Null: nothing to reach.</summary>
         public static double[]? LegTop(GearDef g, IList<MeshData> meshes)
         {
             if (g?.Position == null || g.Position.Length != 3) return null;
             var body = Body(meshes);
             double x = g.Position[0], z = g.Position[2], foot = g.Position[1] - g.StrutLength, side = System.Math.Sign(x);
-            for (double w = System.Math.Abs(x); w >= 0; w -= 0.04)
+            for (double w = System.Math.Max(0, System.Math.Abs(x) - g.LegInM); w >= 0; w -= 0.04)
             {
                 var over = Heights(body, side * w, z).Where(h => h > foot && h < foot + g.StrutLength + LegReachM).ToList();
                 if (over.Count > 0) return new[] { side * w, over.Min() + 0.05, z };

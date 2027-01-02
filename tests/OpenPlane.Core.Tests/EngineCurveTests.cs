@@ -23,6 +23,21 @@ namespace OpenPlane.Core.Tests
             return (read, FlightModel.Analyze(read, g.Meshes), SpecFromDesign.Create(read, g.Meshes));
         }
 
+        /// <summary>
+        /// Two real fighters with a published range on their own fuel (F/A-18C: 2,010 km, Su-27: 3,530 km). The two figures are flown to different
+        /// rules, so one formula can't hit both; before the fighter engines' own burn it gave the Hornet more than twice as much.
+        /// </summary>
+        [Theory]
+        [InlineData("F/A-18C", 10433, 4926, 37.16, 4.0, 190, 48900, 78700, 2010)]
+        [InlineData("Su-27", 16380, 9400, 62, 3.5, 300, 75200, 122600, 3530)]
+        public void RangeIsNearRealFighters(string name, double empty, double fuel, double wing, double aspect, double wetted, double dry, double wet, double published)
+        {
+            var d = new AircraftDesign(); for (int i = 0; i < 2; i++) d.Engines.Add(new EngineDef { Type = "turbofan", MaxThrustN = dry, AfterburnerThrustN = wet });
+            var p = Performance.Estimate(d, new FlightReport { EmptyMassKg = empty + 200, FuelMassKg = fuel, WingAreaM2 = wing, MainAspectRatio = aspect, AspectRatio = aspect }, wetted);
+            _out.WriteLine($"{name}: {p.RangeKm} km, published {published}");
+            Assert.InRange(p.RangeKm / published, 0.8, 1.75);
+        }
+
         [Fact]
         public void ARamjetNeedsSpeed()
         {

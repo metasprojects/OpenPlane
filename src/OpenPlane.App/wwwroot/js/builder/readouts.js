@@ -82,11 +82,14 @@ export const LAYOUTS = {
  * Where a pilot looking straight ahead sees the nose's direction on the glass: [x, y] from -1 to 1 (beyond that it is off the
  * glass), or null when the glass faces away. A head-up display is 0.8 as high as it is wide.
  */
-export function sightOnGlass(item, eye) {
+export const sightOnGlass = (item, eye) => onGlass(item, eye, [0, 0, 1]);
+
+/** The same for any direction (right, up, forward). */
+export function onGlass(item, eye, ahead) {
   const p = (item.position || [0, 0, 0]).map(Number), q = item.rotation?.length >= 4 ? item.rotation.map(Number) : [0, 0, 0, 1], size = +item.size || 0.14;
   if (!eye) return null;
   // Its own frame: the face looks along +y, 12 o'clock is +z, the pilot's right is +x.
-  const back = quatConj(q), from = quatRotate(back, eye.map((v, i) => v - p[i])), way = quatRotate(back, [0, 0, 1]);
+  const back = quatConj(q), from = quatRotate(back, eye.map((v, i) => v - p[i])), way = quatRotate(back, ahead);
   if (from[1] < 0.02 || way[1] > -0.05) return null;
   const t = -from[1] / way[1];
   return [(from[0] + way[0] * t) / (size / 2), (from[2] + way[2] * t) / (size * 0.4)];
@@ -102,29 +105,40 @@ export function linedUp(item, sight) {
 export const FONT = '"Bahnschrift", "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif';
 export const GREEN = '#73ff8c', DIM = '#1d5a2b';
 
-/** Draws the readouts on a canvas w by h, with sample values. `sight`: where straight ahead lies on the glass. */
-export function drawReadouts(g, w, h, readouts, sight) {
+/**
+ * Draws the readouts on a canvas w by h, with sample values. `sight`: where straight ahead lies on the glass. In flight `live` holds the
+ * readings (cockpit.js) and `seen` where the nose, the path and the horizon's four points lie on the glass.
+ */
+export function drawReadouts(g, w, h, readouts, sight, live = null, seen = null) {
   g.textAlign = 'center'; g.textBaseline = 'middle';
   const [sx, sy] = sight || [0, 0.4];
   const line = (x0, y0, x1, y1, lw) => { g.lineWidth = lw; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); };
+  const mark = (path, cx, cy, px, lw) => {
+    const k = px * (path ? 0.32 : 0.7);
+    g.lineWidth = lw; g.beginPath(); g.arc(cx, cy, k, 0, Math.PI * 2); g.stroke();
+    if (path) { line(cx - k * 3, cy, cx - k, cy, lw); line(cx + k, cy, cx + k * 3, cy, lw); line(cx, cy - k, cx, cy - k * 2.2, lw); }
+    else { g.beginPath(); g.arc(cx, cy, lw * 0.8, 0, Math.PI * 2); g.fill(); }
+  };
   for (const r of readouts) {
     const px = r.size * h, x = w / 2 + r.x * w / 2, y = h / 2 - r.y * h / 2;
     g.fillStyle = g.strokeStyle = GREEN;
     g.font = `600 ${px}px ${FONT}`;
+    if (live && isSymbol(r.reads)) {
+      const at = p => [w / 2 + p[0] * w / 2, h / 2 - p[1] * h / 2], lw = Math.max(1, px * 0.12), p = seen?.[r.reads];
+      if (r.reads === 'horizon') { if (p?.every(Boolean)) for (const [a, b] of [[p[0], p[1]], [p[2], p[3]]]) line(...at(a), ...at(b), lw); continue; }
+      if (!p || Math.abs(p[0]) > 1 || Math.abs(p[1]) > 1) continue; mark(r.reads === 'path', ...at(p), px, lw); continue;
+    }
     if (isSymbol(r.reads)) {
       // A little below the nose in level flight: the flight path. The horizon goes through it.
       const cx = w / 2 + sx * w / 2, cy = h / 2 - (sy - (r.reads === 'sight' ? 0 : 0.35)) * h / 2, lw = Math.max(1, px * 0.12);
       if (cx < 0 || cx > w || cy < 0 || cy > h) continue;
       if (r.reads === 'horizon') { line(cx - w * 0.24, cy, cx - w * 0.07, cy, lw); line(cx + w * 0.07, cy, cx + w * 0.24, cy, lw); continue; }
-      const path = r.reads === 'path', k = px * (path ? 0.32 : 0.7);
-      g.lineWidth = lw; g.beginPath(); g.arc(cx, cy, k, 0, Math.PI * 2); g.stroke();
-      if (path) { line(cx - k * 3, cy, cx - k, cy, lw); line(cx + k, cy, cx + k * 3, cy, lw); line(cx, cy - k, cx, cy - k * 2.2, lw); }
-      else { g.beginPath(); g.arc(cx, cy, lw * 0.8, 0, Math.PI * 2); g.fill(); }
+      mark(r.reads === 'path', cx, cy, px, lw);
     } else if (r.bar) {
       const n = NUMBERS[r.reads], label = r.bare ? 0 : n[1].length * px * 0.62 + px * 0.4, long = px * 5, left = x - (label + long) / 2;
       if (label) g.fillText(n[1], left + (label - px * 0.4) / 2, y);
       g.fillStyle = DIM; g.fillRect(left + label, y - px * 0.4, long, px * 0.8);
-      g.fillStyle = GREEN; g.fillRect(left + label, y - px * 0.3, long * Math.min(1, n[5] / FULL[r.reads]), px * 0.6);
-    } else g.fillText(sample(r), x, y);
+      g.fillStyle = GREEN; g.fillRect(left + label, y - px * 0.3, long * Math.max(0, Math.min(1, (live ? live[r.reads] ?? 0 : n[5]) / FULL[r.reads])), px * 0.6);
+    } else g.fillText(live ? (NUMBERS[r.reads] ? readoutText(r.reads, live[r.reads], r.bare) : live.words[r.reads] || '') : sample(r), x, y);
   }
 }

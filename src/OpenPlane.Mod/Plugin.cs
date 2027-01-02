@@ -34,7 +34,7 @@ namespace OpenPlane.Mod
         internal static ConfigEntry<string> DumpPrefabs = null!;
         internal static ConfigEntry<bool> SelfTest = null!;
         internal static ConfigEntry<bool> Helicopters = null!;
-        internal static ConfigEntry<BepInEx.Configuration.KeyboardShortcut>? ScreenPageKey;
+        internal static ConfigEntry<BepInEx.Configuration.KeyboardShortcut>? ScreenPageKey, ControlKey;
         internal static ConfigEntry<bool> SelfTestQuit = null!;
         internal static ConfigEntry<bool> SelfTestVideo = null!;
         internal static ConfigEntry<string> SelfTestVideoFolder = null!;
@@ -78,8 +78,10 @@ namespace OpenPlane.Mod
                 "After a test flight starts, save a screenshot to BepInEx/OpenPlane-testfly.png and log who flies the plane.");
             ScreenPageKey = Config.Bind("Cockpit", "ScreenPageKey", new BepInEx.Configuration.KeyboardShortcut(KeyCode.RightBracket),
                 "Shows the next page on OpenPlane cockpit screens that have several pages.");
-            Helicopters = Config.Bind("Experimental", "Helicopters", false,
-                "OpenPlane helicopter update, testing only: build helicopter designs on the stock helicopters (their rotors moved and resized). Off: helicopters are left out.");
+            ControlKey = Config.Bind("Cockpit", "ControlKey", new BepInEx.Configuration.KeyboardShortcut(KeyCode.LeftBracket),
+                "Works the OpenPlane switch, gear lever or screen you look at in the cockpit (or have the pointer on). Hold it to read its name, let go to work it.");
+            Helicopters = Config.Bind("Planes", "Helicopters", true,
+                "Fly helicopters made with OpenPlane. Off: they are left out. Everyone in a game needs the same setting.");
             OwnAirframe = Config.Bind("Experimental", "OwnAirframe", "",
                 "OpenPlane 0.2 preview: planes (parts of their names, comma-separated, or all) that fly on their own wings, tail and control surfaces instead of the stock plane's. Empty: off.");
             HostRules.Bind(Config);

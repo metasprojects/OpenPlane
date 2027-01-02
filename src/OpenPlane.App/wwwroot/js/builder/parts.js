@@ -4,18 +4,19 @@
 import {
   vec, planform, panelsPivot, meshCenter, fuselageTransform, orderedRings, eulerToQuat, quatToEuler, quatMul, quatRotate,
 } from './geometry.js';
+import { sizeStations } from './wingstations.js';
 
 export const LISTS = {
   fuselage: 'fuselages', shape: 'shapes', wing: 'wings', engine: 'engines', rotor: 'rotors', gear: 'gear', hardpoint: 'hardpoints', gun: 'guns',
-  instrument: 'instruments', light: 'lights', reference: 'references', decal: 'decals', opening: 'openings',
+  instrument: 'instruments', light: 'lights', reference: 'references', decal: 'decals', opening: 'openings', tank: 'tanks',
 };
 export const KIND_LABEL = {
   plane: 'Plane', fuselage: 'Fuselage', shape: 'Shape', wing: 'Wing', engine: 'Engine', rotor: 'Rotor', gear: 'Landing gear', hardpoint: 'Hardpoint',
-  gun: 'Gun', cockpit: 'Cockpit', instrument: 'Instrument', light: 'Light', reference: 'Reference image', decal: 'Decal', opening: 'Window or hole',
+  gun: 'Gun', cockpit: 'Cockpit', instrument: 'Instrument', light: 'Light', reference: 'Reference image', decal: 'Decal', opening: 'Window or hole', tank: 'Fuel tank',
 };
 export const KIND_ICON = {
   fuselage: 'body', shape: 'cube', wing: 'wing', engine: 'engine', rotor: 'prop', gear: 'gear', hardpoint: 'weapon', gun: 'weapon', cockpit: 'cockpit',
-  instrument: 'prop', light: 'magic', reference: 'image', decal: 'image', opening: 'window', plane: 'plane',
+  instrument: 'prop', light: 'magic', reference: 'image', decal: 'image', opening: 'window', tank: 'drop', plane: 'plane',
 };
 
 export const keyOf = (kind, id) => `${kind}:${id}`;
@@ -79,6 +80,7 @@ export function allKeys(spec) {
   for (const kind of ['instrument', 'light'])
     for (const it of spec[LISTS[kind]] || []) out.push(keyOf(kind, it.id));
   for (const o of spec.openings || []) out.push(keyOf('opening', o.id));
+  for (const t of spec.tanks || []) out.push(keyOf('tank', t.id));
   for (const r of spec.references || []) out.push(keyOf('reference', r.id));
   return out;
 }
@@ -161,6 +163,11 @@ export function applyToPart(spec, key, orig, op, ctx) {
       if (op.type === 'scale') { const f = Math.abs(evenFactor(op.s)); it.width_m = R3(Math.max(0.02, (+orig.width_m || 1) * f)); it.height_m = R3(Math.max(0.02, (+orig.height_m || 1) * f)); }
       if (op.type === 'rotate' && !ctx?.multi) return 'Turn a decal with "Turned" in its Properties; Rotate only moves it.';
       return null;
+    }
+    case 'tank': {
+      it.position = r4(xfPoint(orig.position || [0, 0, 0], op));
+      if (op.type === 'scale') it.kg = Math.max(1, Math.round((+orig.kg || 0) * Math.abs(evenFactor(op.s)) ** 3));   // a bigger tank holds more
+      return op.type === 'rotate' && !ctx?.multi ? 'A tank only moves and grows; pick another form in its Properties.' : null;
     }
     case 'opening': {
       it.position = r4(xfPoint(orig.position || [0, 0, 0], op));
@@ -258,6 +265,8 @@ export function applyToPart(spec, key, orig, op, ctx) {
       if (op.type === 'translate') { it.root = r4(vec.add(orig.root || [0, 0, 0], op.d)); return null; }
       const pf = planform(orig);
       fitWing(it, xfPoint(pf.rl, op), xfPoint(pf.rt, op), xfPoint(pf.tl, op), xfPoint(pf.tt, op));
+      if (orig.stations) it.stations = deepCopy(orig.stations);   // (from the wing as it was: this runs again with every move of the mouse)
+      if (it.stations) sizeStations(it, it.span / Math.max(0.05, +orig.span || 0), it.root_chord / Math.max(0.05, +orig.root_chord || 0));
       return null;
     }
     case 'reference': {
@@ -320,6 +329,7 @@ export function duplicatePart(spec, key) {
   if (!it) return null;
   const copy = deepCopy(it);
   copy.id = newId(kind);
+  delete copy.covers;      // (the look of a wing is one model, not two)
   copy.name = `${it.name || KIND_LABEL[kind]} copy`;
   return { kind, item: copy, key: keyOf(kind, copy.id) };
 }

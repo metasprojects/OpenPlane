@@ -50,6 +50,13 @@ namespace OpenPlane.Core.Builder
                 red.Round(0.020, -0.020, h - 0.012, 0.0045, 0.006, 'y', sides: 10);
                 light.Round(0.0385, 0, h - 0.016, 0.005, 0.007, 'x', sides: 10);
             }
+            else if (System.Array.IndexOf(Design.InstrumentDef.Switches, reads) >= 0)
+            {
+                // A toggle: a round nut with a short bat, its tip red on the engine's and white on the others.
+                double k = System.Math.Min(1.6, h / 0.03);
+                dark.Round(0, 0, 0.0015 * k, 0.0085 * k, 0.003 * k, 'z', sides: 16); metal.Round(0, 0, 0.0045 * k, 0.0055 * k, 0.004 * k, 'z', 0.0045 * k, 6);
+                metal.Round(0, 0, h * 0.5, 0.0018 * k, h * 0.7, 'z', 0.0028 * k, 10); (reads == "engine" ? red : light).Round(0, 0, h * 0.9, 0.0030 * k, h * 0.2, 'z', 0.0034 * k, 12);
+            }
             else if (reads == "gear")
             {
                 // A flat arm with a wheel-shaped handle.

@@ -57,7 +57,8 @@ namespace OpenPlane.Mod
             if (forward.sqrMagnitude < 0.5f) forward = Vector3.forward;
             var pos = at.transform.position + Vector3.up * 2500f - forward * 6000f;
             // Fast enough to sweep the wings and light a ramjet, never past what the plane is good for.
-            float speed = Mathf.Clamp(ps != null ? ps.maxSpeed * 0.8f : 200f, 60f, 420f);
+            float speed = StartSpeed(def, Mathf.Clamp(ps != null ? ps.maxSpeed * 0.8f : 200f, 60f, 420f));
+            if (PlaneBuilder.IsHelicopterDonor(def)) pos = at.transform.position + Vector3.up * 600f - forward * 1500f;
             var load = Sorties(def).Select(s => s.Loadout).FirstOrDefault() ?? new Loadout();
             Aircraft? a = null;
             try
@@ -128,6 +129,7 @@ namespace OpenPlane.Mod
         /// <summary>
         /// Jump jets and tilting propellers: 80 m over the runway, standing still, with the game's own auto-hover holding it for 16 s; then
         /// the AI pilot takes over and flies away. Its height, attitude, tilt and thrust go down every two seconds.
+        /// A helicopter's stick is tried in between: a quarter each way, pitch, roll and yaw, and how fast it turns for each.
         /// </summary>
         private IEnumerator SystemsHover(AircraftDefinition def, string name, FactionHQ? hq, Airbase at)
         {
@@ -153,11 +155,14 @@ namespace OpenPlane.Mod
             foreach (var x in pilots) x.currentState = null;
             var tilt = LivePlane.All<TiltWingController>(a).FirstOrDefault();
             var trim = LivePlane.All<HoverTrim>(a).FirstOrDefault();
-            float t0 = Time.time, worst = 0f; var trace = new List<string>(); bool on = false, shot = false, flown = false;
+            float t0 = Time.time, worst = 0f, turning = 0f; var trace = new List<string>(); bool on = false, shot = false, flown = false;
             string Now() => $"{Time.time - t0:0}s {a!.radarAlt:0} m, {a.rb.linearVelocity.y:+0.0;-0.0} m/s up, {a.speed:0} m/s, leans {Vector3.Angle(a.transform.up, Vector3.up):0} deg (nose {Mathf.Asin(Mathf.Clamp(a.transform.forward.y, -1f, 1f)) * Mathf.Rad2Deg:+0;-0} up, {Mathf.Asin(Mathf.Clamp(-a.transform.right.y, -1f, 1f)) * Mathf.Rad2Deg:+0;-0} to the right), stick {a.GetInputs().pitch:0.0}/{a.GetInputs().roll:0.0}/{a.GetInputs().yaw:0.0}, throttle {a.GetInputs().throttle:0.00}" +
                             (tilt != null ? ", wings " + string.Join("/", tilt.rotatingJoints.Select(r => $"{r.GetAngle():0}")) : "") +
                             (trim != null ? $", front nozzles {trim.FrontShare:P0}" : "") + ", thrust " + Try(() => $"{LivePlane.All<Component>(a!).OfType<IThrustSource>().Sum(t => t.GetThrust()) / 1000:0} kN for {a!.rb.mass * 9.81f / 1000:0} kN on the root");
-            while (Time.time - t0 < 46f && a != null && !a.disabled)
+            // (Stick, for a helicopter: 3 s an axis, a quarter one way, as long the other way, then nothing.)
+            float tries = def.unitPrefab.GetComponentInChildren<RotorShaft>(true) != null ? 9f : 0f, hold = 0.5f;
+            var turned = new Vector3[3];
+            while (Time.time - t0 < 46f + tries && a != null && !a.disabled)
             {
                 float t = Time.time - t0;
                 var c = a.GetInputs();
@@ -167,18 +172,31 @@ namespace OpenPlane.Mod
                     c.pitch = c.roll = c.yaw = 0f; c.throttle = 0.5f; c.customAxis1 = 0.18f;
                     try { a.FilterInputs(); } catch (Exception e) { Line("    hover: " + e.Message); break; }
                     if (t > 4f) worst = Mathf.Max(worst, Vector3.Angle(a.transform.up, Vector3.up));
+                    if (t > 4f) { float way = a.rb.transform.InverseTransformDirection(a.rb.angularVelocity).y * Mathf.Rad2Deg; if (Mathf.Abs(way) > Mathf.Abs(turning)) turning = way; }
+                    if (t > 4f) hold = Mathf.Lerp(hold, c.throttle, 0.05f);
+                }
+                else if (t < 16f + tries)
+                {
+                    int axis = Mathf.Min(2, (int)((t - 16f) / 3f)); float into = t - 16f - 3f * axis, way = into < 1.2f ? 0.25f : into < 2.4f ? -0.25f : 0f;
+                    try { a.GetControlsFilter().SetAutoHover(false); } catch { }
+                    c.pitch = axis == 0 ? way : 0f; c.roll = axis == 1 ? way : 0f; c.yaw = axis == 2 ? way : 0f; c.throttle = hold; c.customAxis1 = 0.18f;
+                    try { a.FilterInputs(); } catch (Exception e) { Line("    stick: " + e.Message); break; }
+                    // (As the stick counts: nose down, right roll, nose right.)
+                    var spin = a.rb.transform.InverseTransformDirection(a.rb.angularVelocity) * Mathf.Rad2Deg; spin = new Vector3(spin.x, -spin.z, spin.y);
+                    if (into > 0.3f && into < 1.2f && Mathf.Abs(spin[axis]) > Mathf.Abs(turned[axis][axis])) turned[axis] = spin;
                 }
                 else if (!flown)
                 {
                     flown = true;
-                    Line($"    hover: held for 16 s, leaned {worst:0} degrees at most, {trace.Count} looks: {string.Join("; ", trace)}");
+                    Line($"    hover: held for 16 s, leaned {worst:0} degrees at most, turned by itself at {turning:0.0} degrees a second at most, {trace.Count} looks: {string.Join("; ", trace)}");
+                    if (tries > 0) Line("    stick, a quarter, degrees a second (nose down / right / nose right): " + string.Join(", ", new[] { "pitch", "roll", "yaw" }.Select((n, k) => $"{n} {turned[k].x:0}/{turned[k].y:0}/{turned[k].z:0}")) + $"; collective {hold:0.00}");
                     trace.Clear();
                     try { a.GetControlsFilter().SetAutoHover(false); } catch { }
                     for (int k = 0; k < pilots.Count; k++) if (pilots[k] != null) pilots[k].currentState = minds[k];
                 }
                 yield return new WaitForFixedUpdate();
                 if (a == null) break;
-                if (Time.time - t0 > (trace.Count + (flown ? 8 : 0)) * 2f + 1f) trace.Add(Now());
+                if (Time.time - t0 > (trace.Count + (flown ? 8f + tries / 2f : 0f)) * 2f + 1f) trace.Add(Now());
                 if (!shot && t > 9f) { shot = true; yield return StartCoroutine(Shot(a, name, "16 hovering", View.Side)); }
             }
             if (!flown) Line($"    hover: LOST after {Time.time - t0:0} s: {string.Join("; ", trace)}");

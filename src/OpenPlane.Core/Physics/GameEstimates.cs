@@ -11,6 +11,20 @@ namespace OpenPlane.Core.Physics
     public static class GameEstimates
     {
         /// <summary>
+        /// The most steering (0 to 1) the game's pilot may use on the ground at this speed (m/s), so that the sideways pull stays under what the plane's stance
+        /// takes (<paramref name="safePull"/>, m/s2). A wheel turned by a leads the plane round at speed * tan(a) / wheelbase: at 30 m/s a short plane takes a
+        /// hundredth of its lock, at walking pace all of it. (An early Kite with its main wheels 1.2 m apart tipped at 2.5 m/s2: turning off at 31 m/s it fell on its wing, and at
+        /// 11 m/s, where the limit used to end, it leaned onto its wing tip.)
+        /// </summary>
+        /// <param name="wheelBase">From the steered wheel to the main wheels (m).</param>
+        /// <param name="lockDeg">How far the steered wheel turns.</param>
+        public static double GroundSteer(double speed, double safePull, double wheelBase, double lockDeg)
+        {
+            if (speed < 0.5 || safePull <= 0 || wheelBase <= 0 || lockDeg <= 0) return 1;
+            return System.Math.Min(1, System.Math.Atan(safePull * wheelBase / (speed * speed)) * 180 / System.Math.PI / lockDeg);
+        }
+
+        /// <summary>
         /// The least "pitch reach" a plane gets in the game: how hard its pitch controls can turn it compared with how hard it
         /// resists, as Nuclear Option's flight model sees it. Every plane in the in-game tests that ended at 1.5 or more flew and
         /// took off; the two that ended near 0.6 dived and couldn't lift their nose.
@@ -72,6 +86,21 @@ namespace OpenPlane.Core.Physics
             return ThrustShare * q * System.Math.Max(0, controlM3) * lift / thrustN;
         }
 
+        /// <summary>The fastest a propeller's twist may roll a plane that has just left the ground (degrees a second).</summary>
+        public const double TwistRollDegS = 8;
+
+        /// <summary>
+        /// How fast the propellers' twist rolls the plane at 1.15 times its stall speed with the stick held still (degrees a second): the twist against
+        /// the damping of its wings. The game's own pilots leave the ailerons alone until they are 3 m up, so a light plane with a strong engine tips over.
+        /// </summary>
+        /// <param name="twistNm">The shafts' twist added up, those turning the other way taken off (N m).</param>
+        public static double TwistRoll(double twistNm, double wingAreaM2, double spanM, double stallSpeedMs)
+        {
+            if (!(System.Math.Abs(twistNm) > 0) || !(wingAreaM2 > 0) || !(spanM > 0) || !(stallSpeedMs > 0) || double.IsInfinity(stallSpeedMs)) return 0;
+            const double damping = 0.45;
+            return System.Math.Abs(twistNm) / (FlightModel.SeaLevelDensity * 1.15 * stallSpeedMs * wingAreaM2 * spanM * spanM * damping / 4) * 180 / System.Math.PI;
+        }
+
         /// <summary>The takeoff runways of Nuclear Option's Heartland map (longest at each airbase, metres), as the mod measured them.</summary>
         public static readonly (string Name, double LengthM)[] HeartlandRunways =
         {
@@ -119,7 +148,39 @@ namespace OpenPlane.Core.Physics
         public static double LongestRunwayM => HeartlandRunways.Max(r => r.LengthM);
 
         /// <summary>A design's own takeoff run (m); none when it lifts off straight up, full.</summary>
-        public static double OwnRunM(FlightReport r) => r.HoverLiftKg > 0 && r.HoverLiftKg >= r.GrossMassKg ? 0 : RunwayNeededM(r.StallSpeedMs, r.ThrustToWeight);
+        public static double OwnRunM(FlightReport r)
+            => r.HoverLiftKg > 0 && r.HoverLiftKg >= r.GrossMassKg ? 0
+             : r.OnPropellers ? System.Math.Max(RunwayNeededM(r.StallSpeedMs, r.ThrustToWeight), PropRunM(r.GrossMassKg, r.WingAreaM2, r.ThrustToWeight))
+             : RunwayNeededM(r.StallSpeedMs, r.ThrustToWeight);
+
+        /// <summary>
+        /// The speed (m/s) at which a propeller plane's nose should come up: there it flies with its nose about 9 degrees high. Measured in
+        /// the game: with the nose up sooner, a light plane hangs on its propeller a metre above the runway, gets no faster and tips over.
+        /// </summary>
+        public static double PropRotateMs(double massKg, double wingAreaM2)
+            => massKg > 0 && wingAreaM2 > 0 ? System.Math.Sqrt(2 * massKg * FlightModel.Gravity / (FlightModel.SeaLevelDensity * wingAreaM2 * 0.70)) : 0;
+
+        /// <summary>
+        /// What lowered wheels add to a plane's drag (m2 of full flow), by the rule of Mair and Birdsall (Aircraft Performance) with half again
+        /// for a light plane's bare legs: it grows a little slower than the weight.
+        /// </summary>
+        public static double WheelDragM2(double grossMassKg) => grossMassKg > 0 ? 1.5 * 5.81e-5 * FlightModel.Gravity * System.Math.Pow(grossMassKg, 0.785) : 0;
+
+        /// <summary>
+        /// The most drag lowered wheels may add to a jet in the game (the game's own figure, whatever its unit): 1.3 times what the stock plane's add for its weight.
+        /// Real wheels add far less, but the game's pilot brakes with them on the way down: with true ones the jets came in 5 to 19 m/s too fast.
+        /// </summary>
+        public static double MostJetWheelDrag(double stockAdds, double stockEmptyKg, double emptyKg)
+            => stockAdds > 0 && stockEmptyKg > 0 && emptyKg > 0 ? 1.3 * stockAdds * emptyKg / stockEmptyKg : 0;
+
+        /// <summary>A propeller plane's run (m) to that speed, with half again for climbing over the end. Its push fades as it gets faster:
+        /// over the whole run about 55 % of what it pulls standing still was left, measured in the game.</summary>
+        public static double PropRunM(double massKg, double wingAreaM2, double thrustToWeight)
+        {
+            double v = PropRotateMs(massKg, wingAreaM2);
+            if (!(v > 0) || !(thrustToWeight > 0)) return 0;
+            return 1.5 * v * v / (2 * 0.55 * FlightModel.Gravity * System.Math.Max(0.02, thrustToWeight - 0.03));
+        }
 
         /// <summary>The runway the game will want for a design: its own takeoff run, but never less than its stock plane's setting.</summary>
         public static double RunwayInGameM(string? donor, double stallSpeedMs, double thrustToWeight)

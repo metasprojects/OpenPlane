@@ -15,7 +15,7 @@ namespace OpenPlane.Core.Physics
         /// <summary>Thrust over weight a plane needs to climb away from a hover with some control left.</summary>
         public const double LiftMargin = 1.08;
 
-        public static bool Hovers(EngineDef e) => e != null && e.Hover == true && EngineExits.IsJet(e) && e.Type != EngineCurves.Ramjet && e.MaxThrustN > 0;
+        public static bool Hovers(EngineDef e) => e != null && e.Hover == true && EngineExits.IsJet(e) && e.Type != EngineCurves.Ramjet && e.Type != EngineCurves.Rocket && e.MaxThrustN > 0;
         public static bool Any(AircraftDesign d) => d.Engines.Any(Hovers);
 
         /// <summary>The nozzles (none when no engine hovers). <paramref name="com"/> is the balance point.</summary>
@@ -57,7 +57,7 @@ namespace OpenPlane.Core.Physics
             double best = -1;
             foreach (var m in meshes)
             {
-                if (m.Role == MeshData.Interior || m.Vertices == null) continue;
+                if (!m.IsBody() || m.Vertices == null) continue;
                 var v = m.Vertices; var t = m.Triangles;
                 for (int i = 0; i + 2 < t.Length; i += 3)
                 {

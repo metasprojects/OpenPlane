@@ -6,6 +6,8 @@ import { go, chooseFilesToImport, refreshHeader, launchGame } from '../app.js';
 import { shareDialog } from './share.js';
 import { installModFlow } from './settings.js';
 import { renderDrafts } from '../drafts.js';
+import { guideButton, buildFirstPlane } from '../builder/guidestart.js';
+import { showVersions } from '../versions.js';
 
 export async function render(main) {
   const page = html(`<div class="page">
@@ -15,6 +17,7 @@ export async function render(main) {
         <p>Planes saved here show up in Nuclear Option once the OpenPlane mod is installed.</p>
       </div>
     </div>
+    ${guideButton}
     <div class="hero-actions">
       <button type="button" class="hero-action" data-go="#/convert">
         <span class="badge">${icon('convert')}</span>
@@ -40,6 +43,7 @@ export async function render(main) {
   main.append(page);
   page.querySelectorAll('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
   page.querySelector('[data-act=import]').onclick = chooseFilesToImport;
+  page.querySelector('.gd-start').onclick = buildFirstPlane;
 
   const onImported = () => { loadPlanes(page); renderChecklist(page); };
   renderDrafts(page.querySelector('#drafts'), go, () => loadPlanes(page));
@@ -67,7 +71,7 @@ async function renderStatus(page) {
       ${gameOk ? '' : `<button type="button" class="btn small" data-fix="game">Find it</button>`}
     </div>`);
   let modText = m.summary, modDot = 'good', fix = '';
-  if (m.state === 'ready') modText = `Installed (version ${m.mod_version || '?'}). Blueprinter ${m.blueprinter_installed ? 'and BepInEx are ready.' : ''}`;
+  if (m.state === 'ready') modText = `Installed (version ${m.mod_version || '?'}). ${m.blueprinter_installed ? 'Blueprinter and BepInEx are ready.' : ''}`;
   if (m.state === 'needs-install') { modDot = 'warn'; fix = `<button type="button" class="btn small primary" data-fix="install">Install</button>`; }
   if (m.state === 'needs-update') { modDot = 'warn'; fix = `<button type="button" class="btn small primary" data-fix="install">Update</button>`; }
   if (m.state === 'no-game') { modDot = 'warn'; modText = 'Install it once the game is found.'; }
@@ -91,8 +95,9 @@ async function renderStatus(page) {
 export async function addStarters() {
   try {
     const r = await api.post('/api/planes/starters');
-    const added = r.results.filter(x => x.outcome === 'added').map(x => x.plane.name);
-    toast(added.length ? `Added ${added.join(', ')}. Press Test fly on one to fly it.` : 'You already have the four starter planes.', { kind: added.length ? 'good' : 'info', timeout: 9000 });
+    const added = r.results.filter(x => x.outcome === 'added').map(x => x.plane.name), kept = r.results.filter(x => x.outcome === 'same' && x.plane?.warning).map(x => x.plane.warning);
+    toast(added.length ? `Added ${added.join(', ')}. Press Test fly on one to fly it.` : 'You already have the starter planes.', { kind: added.length ? 'good' : 'info', timeout: 9000 });
+    if (kept.length) toast(kept.join(' '), { kind: 'info', timeout: 15000 });
     window.dispatchEvent(new CustomEvent('openplane-imported', { detail: r.results }));
   } catch (e) { showError(e); }
 }
@@ -213,6 +218,7 @@ function planeCard(p, page, hasDraft = false) {
         ${p.error ? '' : `<button type="button" class="icon-btn" data-a="share" title="Share" aria-label="Share ${esc(p.name)}">${icon('share')}</button>
         <button type="button" class="icon-btn" data-a="dup" title="Duplicate" aria-label="Duplicate ${esc(p.name)}">${icon('copy')}</button>
         <button type="button" class="icon-btn" data-a="variant" title="Make a variant (same family, its own engines, loadout or paint)" aria-label="Make a variant of ${esc(p.name)}">${icon('plus')}</button>`}
+        <button type="button" class="icon-btn" data-a="versions" title="Earlier versions" aria-label="Earlier versions of ${esc(p.name)}">${icon('clock')}</button>
         <button type="button" class="icon-btn" data-a="reveal" title="Show in folder" aria-label="Show ${esc(p.name)} in its folder">${icon('folder')}</button>
         <button type="button" class="icon-btn danger" data-a="delete" title="Delete" aria-label="Delete ${esc(p.name)}">${icon('trash')}</button>
       </div>
@@ -234,6 +240,7 @@ function planeCard(p, page, hasDraft = false) {
       go(`#/build/${r.plane.id}`);
     } catch (e) { showError(e); }
   });
+  on('versions', () => showVersions({ id: p.id, name: p.name, done: () => loadPlanes(page), copied: () => loadPlanes(page) }));
   on('reveal', () => api.post(`/api/planes/${p.id}/reveal`).catch(showError));
   on('delete', () => {
     if (card.querySelector('.confirm')) return;

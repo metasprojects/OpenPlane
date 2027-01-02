@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>OpenPlane.Planes</AssemblyName>
+    <Description>The planes that come with OpenPlane, as finished plane files with their pictures. Only files, no code.</Description>
+  </PropertyGroup>
+
+  <!-- One file for each finished plane, named after its template: fighter.oplane is the plane of Templates.Find("fighter").
+       The app and the command-line tool bring this along; the mod doesn't (package.ps1 puts the made starter planes next to it). -->
+  <ItemGroup>
+    <EmbeddedResource Include="*.oplane" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

@@ -10,6 +10,44 @@ namespace OpenPlane.Core.Tests
     public class FlightModelTests
     {
         [Fact]
+        public void TheRunwayNoteTellsThePlanesOwnRunFromTheGamesRule()
+        {
+            var g = OpenPlane.Core.Builder.DesignGenerator.Generate(OpenPlane.Core.Builder.Templates.StrikeFighter());
+            (FlightReport f, string note) Of(string donor)
+            {
+                g.Design.Donor = donor; var f = FlightModel.Analyze(g.Design, g.Meshes);
+                return (f, Assert.Single(f.Checks, c => c.Message.Contains("m of runway to take off")).Message);
+            }
+            // Its stock plane is only offered at 1,200 m, whatever this one needs: both numbers are said, and whose each is.
+            var big = Of("Fighter1"); double own = GameEstimates.OwnRunM(big.f);
+            Assert.InRange(own, 200, 1100); Assert.Equal(1200, big.f.RunwayNeededM);
+            Assert.Contains($"about {own:0} m of runway to take off itself", big.note); Assert.Contains("only where there are 1200 m", big.note);
+            // A stock plane that asks for less than this one needs: its own run is what counts, and the only number.
+            var small = Of("SmallFighter1");
+            Assert.Equal(own, small.f.RunwayNeededM, 0); Assert.DoesNotContain("itself", small.note); Assert.DoesNotContain("1200", small.note);
+        }
+
+        [Fact]
+        public void APropellerPlaneLiftsItsNoseLaterAndNeedsMoreRunwayThanAJet()
+        {
+            // Measured in the game: 2,297 kg on 19 m2 left the ground after 455 and 484 m, at 190 km/h, with its nose up from 176.
+            Assert.InRange(GameEstimates.PropRotateMs(2297, 18.97) * 3.6, 185, 195);
+            Assert.InRange(GameEstimates.PropRunM(2332, 18.97, 0.76), 484, 700);
+            // 2,588 kg on 18.3 m2 hung in the air at 190 km/h and came down again: its nose has to stay down longer.
+            Assert.InRange(GameEstimates.PropRotateMs(2588, 18.27) * 3.6, 200, 212);
+            Assert.Equal(0, GameEstimates.PropRotateMs(0, 18)); Assert.Equal(0, GameEstimates.PropRunM(2000, 18, 0));
+            // Lowered wheels: less than half a square metre on a light trainer, and less for each kilogram the heavier the plane.
+            Assert.InRange(GameEstimates.WheelDragM2(2750), 0.35, 0.5); Assert.True(GameEstimates.WheelDragM2(20000) < GameEstimates.WheelDragM2(2000) * 10); Assert.Equal(0, GameEstimates.WheelDragM2(0));
+
+            var trainer = OpenPlane.Core.Builder.DesignGenerator.Generate(OpenPlane.Core.Builder.Templates.Trainer());
+            var t = FlightModel.Analyze(trainer.Design, trainer.Meshes);
+            Assert.True(t.OnPropellers); Assert.True(GameEstimates.OwnRunM(t) > GameEstimates.RunwayNeededM(t.StallSpeedMs, t.ThrustToWeight));
+            var fighter = OpenPlane.Core.Builder.DesignGenerator.Generate(OpenPlane.Core.Builder.Templates.StrikeFighter());
+            var f = FlightModel.Analyze(fighter.Design, fighter.Meshes);
+            Assert.False(f.OnPropellers); Assert.Equal(GameEstimates.RunwayNeededM(f.StallSpeedMs, f.ThrustToWeight), GameEstimates.OwnRunM(f));
+        }
+
+        [Fact]
         public void RunwayEstimateIsPhysicalAndNeverBelowTheStockSetting()
         {
             // A Me 262-like jet: stall about 62 m/s, thrust 0.34 of its weight: around a kilometre and a half.
@@ -71,7 +109,23 @@ namespace OpenPlane.Core.Tests
             Assert.Equal(f.StaticMarginPercent, typed.StaticMarginPercent, 1);
         }
 
-        /// <summary>The game drives a plane with its stock plane's own engines: a jet on a propeller plane would never push.</summary>
+        /// <summary>Propellers and jets on one plane: both push on a stock plane with propellers, which is what automatic picks.</summary>
+        [Theory]
+        [InlineData("COIN", false)]
+        [InlineData("CAS1", false)]
+        [InlineData("auto", false)]
+        [InlineData("Fighter1", true)]
+        public void PropellersAndJetsTogether(string donor, bool warned)
+        {
+            var g = OpenPlane.Core.Builder.DesignGenerator.Generate(OpenPlane.Core.Builder.Templates.Find("fighter")!.Create());
+            var jet = g.Design.Engines[0]; jet.Type = "turbojet";
+            g.Design.Engines.Add(new OpenPlane.Core.Design.EngineDef { Title = "Propeller", Type = "turboprop", PowerKw = 1200, MaxThrustN = 15000, DiameterM = 0.8, Position = new[] { 0.0, 0.0, 4.0 } });
+            g.Design.Donor = donor;
+            Assert.Equal(warned, FlightModel.Analyze(g.Design, g.Meshes).Checks.Any(c => c.Level == CheckLevel.Warning && c.Message.Contains("won't push in the game")));
+            Assert.Equal("COIN", OpenPlane.Core.Builder.DonorPicker.Pick(g.Design, g.Meshes));
+        }
+
+        /// <summary>The game drives a plane with its stock plane's own engines: only jets on a propeller plane, or propellers on a jet, would never push.</summary>
         [Theory]
         [InlineData("COIN", "turbojet", true)]
         [InlineData("COIN", "turboprop", false)]

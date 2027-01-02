@@ -18,12 +18,53 @@ namespace OpenPlane.Core.Preview
         public const double Aspect = 2.2;
         private const int Fine = 2;   // drawn this many times larger and averaged down, for smooth edges
 
-        private struct Corner { public Vec3 P, N; public float U, V; }   // u, v: its place on the painted sheet, -1 without paint
+        private struct Corner { public Vec3 P, N; public float U, V, X, Y; }   // u, v: its place on the painted sheet, -1 without paint; x, y: on its material's own picture
 
         private sealed class Paint
         {
             public double R, G, B, Metal, Smooth, Alpha = 1;
             public bool Glows;
+            public Picture? Colours, Metals;
+
+            /// <summary>The paint as its own pictures have it at a place (they repeat past their edges).</summary>
+            public Paint At(double u, double v)
+            {
+                var p = new Paint { R = R, G = G, B = B, Metal = Metal, Smooth = Smooth, Alpha = Alpha, Glows = Glows };
+                if (Colours != null) { int i = Colours.Of(u, v); p.R *= In(Colours.Px[i] / 255.0); p.G *= In(Colours.Px[i + 1] / 255.0); p.B *= In(Colours.Px[i + 2] / 255.0); }
+                if (Metals != null) { int i = Metals.Of(u, v); p.Metal *= Metals.Px[i + 2] / 255.0; p.Smooth = 1 - (1 - p.Smooth) * (Metals.Px[i + 1] / 255.0); }
+                return p;
+            }
+        }
+
+        private sealed class Picture
+        {
+            public byte[] Px = new byte[0]; public int W, H;
+            public int Of(double u, double v)
+            {
+                u -= System.Math.Floor(u); v -= System.Math.Floor(v);
+                return (System.Math.Min(H - 1, (int)((1 - v) * H)) * W + System.Math.Min(W - 1, (int)(u * W))) * 4;
+            }
+
+            /// <summary>A material's picture, no bigger than the little drawing needs; null when it can't be read.</summary>
+            public static Picture? Read(string? name, IDictionary<string, byte[]>? images)
+            {
+                if (name == null || images == null || !images.TryGetValue(name, out var bytes)) return null;
+                var p = new Picture();
+                if (Decals.Kind(bytes) == "jpg") { var small = JpegSmall.Decode(bytes, out p.W, out p.H); if (small == null) return null; p.Px = small; return p; }
+                try { if (!(Png.Decode(bytes, 4096, out p.W, out p.H) is byte[] all)) return null; p.Px = all; } catch (System.IO.InvalidDataException) { return null; }
+                int by = System.Math.Max(1, System.Math.Max(p.W, p.H) / 512);
+                if (by == 1) return p;
+                int w = p.W / by, h = p.H / by; var px = new byte[w * h * 4];
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                        for (int c = 0; c < 4; c++)
+                        {
+                            int sum = 0;
+                            for (int j = 0; j < by; j++) for (int k = 0; k < by; k++) sum += p.Px[((y * by + j) * p.W + x * by + k) * 4 + c];
+                            px[(y * w + x) * 4 + c] = (byte)(sum / (by * by));
+                        }
+                return new Picture { Px = px, W = w, H = h };
+            }
         }
 
         private sealed class Scene
@@ -34,11 +75,24 @@ namespace OpenPlane.Core.Preview
             public int Piece;
             public byte[]? Sheet; public int SheetW, SheetH;             // what was painted on it by hand (rows from the top)
 
-            public void Add(Vec3 a, Vec3 b, Vec3 c, Vec3 na, Vec3 nb, Vec3 nc, Paint p, Func<int, (double u, double v)?>? sheet = null)
+            public void Add(Vec3 a, Vec3 b, Vec3 c, Vec3 na, Vec3 nb, Vec3 nc, Paint p, Func<int, (double u, double v)?>? sheet = null, Func<int, (double u, double v)>? own = null)
             {
-                Corner C(Vec3 at, Vec3 n, int k) { var uv = sheet?.Invoke(k); return new Corner { P = at, N = n, U = (float)(uv?.u ?? -1), V = (float)(uv?.v ?? -1) }; }
+                bool pictured = p.Colours != null || p.Metals != null;
+                var turn = pictured && own == null ? Vec3.Cross(b - a, c - a) : Vec3.Zero;
+                Corner C(Vec3 at, Vec3 n, int k)
+                {
+                    var uv = sheet?.Invoke(k); var on = !pictured ? (0, 0) : own != null ? own(k) : Metres(at, turn);
+                    return new Corner { P = at, N = n, U = (float)(uv?.u ?? -1), V = (float)(uv?.v ?? -1), X = (float)on.Item1, Y = (float)on.Item2 };
+                }
                 Corners.Add(C(a, na, 0)); Corners.Add(C(b, nb, 1)); Corners.Add(C(c, nc, 2));
                 Paints.Add(p); Pieces.Add(Piece);
+            }
+
+            /// <summary>Along the plane and across the face, looking at it from the axis it faces most (as the builder and the game lay skin detail).</summary>
+            private static (double u, double v) Metres(Vec3 p, Vec3 n)
+            {
+                double x = System.Math.Abs(n.X), y = System.Math.Abs(n.Y), z = System.Math.Abs(n.Z), k = 1 / MaterialDef.PictureM;
+                return z > 2 * System.Math.Max(x, y) ? (p.Y * k, p.X * k) : (p.Z * k, (x > y ? p.Y : p.X) * k);
             }
 
             /// <summary>The paint with what the sheet has at a place laid over it.</summary>
@@ -55,7 +109,7 @@ namespace OpenPlane.Core.Preview
         /// <param name="images">The plane's pictures by name; its hand-painted sheet is one of them.</param>
         public static byte[] RenderPng(AircraftDesign design, IList<MeshData> meshes, IDictionary<string, byte[]>? images = null, int height = 290)
         {
-            var scene = Collect(design, meshes);
+            var scene = Collect(design, meshes, images);
             if (design.PaintSheet != null && images != null && images.TryGetValue(design.PaintSheet, out var sheet))
                 try { scene.Sheet = Png.Decode(sheet, 4096, out scene.SheetW, out scene.SheetH); } catch (System.IO.InvalidDataException) { /* a damaged sheet: the plane in its plain colours */ }
             int w = (int)System.Math.Round(height * Aspect), W = w * Fine, H = height * Fine;
@@ -109,12 +163,15 @@ namespace OpenPlane.Core.Preview
                             if (z <= depth[i] || clear && z <= glassDepth[i]) continue;
                             var normal = (scene.Corners[a].N * wa + scene.Corners[b].N * wb + scene.Corners[c].N * wc).Normalized;
                             var own = paint;
+                            if (paint.Colours != null || paint.Metals != null)
+                                own = paint.At((wa * scene.Corners[a].X * sz[a] + wb * scene.Corners[b].X * sz[b] + wc * scene.Corners[c].X * sz[c]) / z,
+                                               (wa * scene.Corners[a].Y * sz[a] + wb * scene.Corners[b].Y * sz[b] + wc * scene.Corners[c].Y * sz[c]) / z);
                             if (scene.Sheet != null && !clear && scene.Corners[a].U >= 0 && scene.Corners[b].U >= 0 && scene.Corners[c].U >= 0)
                             {
                                 // (Far corners count less, as in any picture with depth.)
                                 double u = (wa * scene.Corners[a].U * sz[a] + wb * scene.Corners[b].U * sz[b] + wc * scene.Corners[c].U * sz[c]) / z;
                                 double v = (wa * scene.Corners[a].V * sz[a] + wb * scene.Corners[b].V * sz[b] + wc * scene.Corners[c].V * sz[c]) / z;
-                                own = scene.Painted(paint, u, v);
+                                own = scene.Painted(own, u, v);
                             }
                             var (r, g, bl) = Light(own, normal, to, key);
                             if (clear)
@@ -171,9 +228,11 @@ namespace OpenPlane.Core.Preview
             return (One(p.R, 0.92), One(p.G, 0.97), One(p.B, 1.06));
         }
 
-        private static Scene Collect(AircraftDesign d, IList<MeshData> meshes)
+        private static Scene Collect(AircraftDesign d, IList<MeshData> meshes, IDictionary<string, byte[]>? images)
         {
             var s = new Scene();
+            var read = new Dictionary<string, Picture?>();
+            Picture? Read(string? name) { if (name == null) return null; if (!read.TryGetValue(name, out var had)) read[name] = had = Picture.Read(name, images); return had; }
             var known = new Dictionary<MaterialDef, Paint>();
             Paint Of(MaterialDef m)
             {
@@ -183,17 +242,18 @@ namespace OpenPlane.Core.Preview
                 {
                     R = In(m.Color[0]), G = In(m.Color[1]), B = In(m.Color[2]), Metal = glass ? 0 : m.Metallic, Smooth = glass ? 0.95 : m.Smoothness,
                     Alpha = glass ? System.Math.Max(0.25, System.Math.Min(0.75, m.Color.Length > 3 ? m.Color[3] : 0.4)) : 1, Glows = m.Kind == MaterialDef.Light,
+                    Colours = glass ? null : Read(m.Picture), Metals = glass ? null : Read(m.MetalPicture),
                 };
             }
             foreach (var m in meshes)
                 if (m.Role != MeshData.Hover)
                     Solid(s, m, p => p, slot => Of(DesignMaterials.ForSlot(d, m, slot)));
 
-            var shapes = WingShape.Of(d);
+            var shapes = WingShape.Of(d); var worn = CoverDef.Worn(meshes);
             for (int i = 0; i < d.Wings.Count; i++)
             {
-                Smooth(s, shapes[i].Panel(), Of(DesignMaterials.At(d, d.Wings[i].Material)), d.Wings[i].Paint);
-                foreach (var f in d.Wings[i].Surfaces) Smooth(s, shapes[i].Surface(f, false), Of(DesignMaterials.At(d, f.Material ?? d.Wings[i].Material)), f.Paint);
+                if (!worn.Contains((i, -1))) Smooth(s, shapes[i].Panel(), Of(DesignMaterials.At(d, d.Wings[i].Material)), d.Wings[i].Paint);
+                foreach (var f in d.Wings[i].Surfaces.Where((_, si) => !CoverDef.Wears(worn, d.Wings[i], i, si))) Smooth(s, shapes[i].Surface(f, false), Of(DesignMaterials.At(d, f.Material ?? d.Wings[i].Material)), f.Paint);
             }
 
             // Converted planes bring their own engines along as shapes.
@@ -210,7 +270,11 @@ namespace OpenPlane.Core.Preview
                         if (part != null) Solid(s, part, p => at + x * p.X + y * p.Y + z * p.Z, slot => made[slot]);
                 }
             }
-            foreach (var r in d.Rotors ?? new List<RotorDef>()) Rotor(s, r, Of(DesignMaterials.PaintOf(d)), Of(new MaterialDef { Color = new[] { 0.2, 0.2, 0.21, 1 }, Metallic = 0.4, Smoothness = 0.4 }));
+            foreach (var (r, still, head, blades) in RotorMesh.Of(d, meshes))
+            {
+                var made = RotorMesh.Materials(r, DesignMaterials.PaintOf(d)).Select(Of).ToArray(); var at = Vec3.FromArray(r.Position); var (x, y, z) = RotorMesh.Frame(r);
+                foreach (var part in new[] { still, head, blades }) if (part != null) Solid(s, part, p => at + x * p.X + y * p.Y + z * p.Z, slot => made[slot]);
+            }
             return s;
         }
 
@@ -218,7 +282,7 @@ namespace OpenPlane.Core.Preview
         private static void Solid(Scene s, MeshData m, Func<Vec3, Vec3> place, Func<int, Paint> paint)
         {
             s.Piece++;
-            int n = m.Vertices.Length / 3; var uvs = m.Uvs != null && m.Uvs.Length == n * 2 ? m.Uvs : null;
+            int n = m.Vertices.Length / 3; var uvs = m.Uvs != null && m.Uvs.Length == n * 2 ? m.Uvs : null; var pictures = m.HasPictureUvs() ? m.PictureUvs : null;
             var p = new Vec3[n]; var same = new int[n]; var first = new Dictionary<(long, long, long), int>(n);
             for (int i = 0; i < n; i++)
             {
@@ -241,7 +305,8 @@ namespace OpenPlane.Core.Preview
                 var own = face[t].Normalized; if (own.LengthSquared < 0.5) continue;
                 Vec3 N(int k) { var all = sum[same[k]].Normalized; return Vec3.Dot(all, own) > 0.77 ? all : own; }
                 s.Add(p[a], p[b], p[c], N(a), N(b), N(c), paint(m.TriangleMaterials != null && t < m.TriangleMaterials.Length ? m.TriangleMaterials[t] : 0),
-                      uvs == null ? null : (Func<int, (double, double)?>)(k => { int at = (k == 0 ? a : k == 1 ? b : c) * 2; return (uvs[at], uvs[at + 1]); }));
+                      uvs == null ? null : (Func<int, (double, double)?>)(k => { int at = (k == 0 ? a : k == 1 ? b : c) * 2; return (uvs[at], uvs[at + 1]); }),
+                      pictures == null ? null : (Func<int, (double, double)>)(k => { int at = (k == 0 ? a : k == 1 ? b : c) * 2; return (pictures[at], pictures[at + 1]); }));
             }
         }
 
@@ -255,30 +320,6 @@ namespace OpenPlane.Core.Preview
                 float side = m.Places[a * 3 + 2]; bool top = side == SkinMesh.End ? patch?.Top != null : side > 0;
                 s.Add(m.P(a), m.P(b), m.P(c), m.N(a), m.N(b), m.N(c), paint, patch == null || side == 0 ? null
                       : (Func<int, (double, double)?>)(k => { int at = (k == 0 ? a : k == 1 ? b : c) * 3; return patch.At(m.Places[at], m.Places[at + 1], top); }));
-            }
-        }
-
-        /// <summary>A helicopter's rotor standing still: a hub and flat blades about its axis.</summary>
-        private static void Rotor(Scene s, RotorDef r, Paint paint, Paint hub)
-        {
-            if (r.Role == RotorDef.Notar || r.Position == null || r.Position.Length < 3) return;
-            s.Piece++;
-            var at = Vec3.FromArray(r.Position); var up = r.Axis != null && r.Axis.Length >= 3 ? Vec3.FromArray(r.Axis).Normalized : Vec3.Up;
-            if (up.LengthSquared < 0.5) up = Vec3.Up;
-            var u = Vec3.Cross(System.Math.Abs(up.Z) > 0.9 ? Vec3.Up : Vec3.Forward, up).Normalized; var v = Vec3.Cross(up, u);
-            int blades = System.Math.Max(2, System.Math.Min(13, r.Blades)); double R = System.Math.Max(0.1, r.RadiusM), half = System.Math.Max(0.03, r.ChordM) / 2, thick = 0.12 * half;
-            for (int i = 0; i < blades; i++)
-            {
-                double a = 2 * System.Math.PI * (i + 0.18) / blades;
-                var along = u * System.Math.Cos(a) + v * System.Math.Sin(a); var side = Vec3.Cross(up, along);
-                Vec3 P(double x, double y, double z) => at + along * x + side * y + up * z;
-                foreach (int face in new[] { 1, -1 })
-                {
-                    Vec3 A = P(0.12 * R, half, thick * face), B = P(R, half, thick * face), C = P(R, -half, thick * face), D = P(0.12 * R, -half, thick * face), q = up * face;
-                    s.Add(A, B, C, q, q, q, paint); s.Add(A, C, D, q, q, q, paint);
-                }
-                Vec3 h0 = P(0, 0.4 * half, 0), h1 = P(0.14 * R, 0.4 * half, 0), h2 = P(0.14 * R, -0.4 * half, 0), h3 = P(0, -0.4 * half, 0);
-                s.Add(h0, h1, h2, up, up, up, hub); s.Add(h0, h2, h3, up, up, up, hub);
             }
         }
     }

@@ -3,6 +3,7 @@ import { api, getStatus } from '../api.js';
 import { html, esc, fmt, modal, showError, pickFolder, originText, timeAgo } from '../ui.js';
 import { icon } from '../icons.js';
 import { chooseFilesToImport, go } from '../app.js';
+import { useElsewhere } from './modelout.js';
 
 export async function render(main) {
   const page = html(`<div class="page">
@@ -192,12 +193,11 @@ async function packDialog(list, { all }) {
   }, { label: 'Share as a plane pack' });
 }
 
-/** The share flow for one plane: permission check for converted planes, then save to Downloads or a folder. */
-export async function shareDialog(plane) {
-  const converted = plane.origin?.source === 'flyout';
-  if (converted) {
-    const ok = await modal(close => {
-      const el = html(`<div style="display:contents">
+/** A converted Flyout craft may be someone else's work: ask before a copy leaves the app. */
+export async function mayShare(plane) {
+  if (plane.origin?.source !== 'flyout') return true;
+  return !!await modal(close => {
+    const el = html(`<div style="display:contents">
           <h2>Did you build this plane?</h2>
           <p class="muted">"${esc(plane.name)}" was converted from a Flyout craft${plane.origin.builder ? ` built by <strong>${esc(plane.origin.builder)}</strong>` : ''}.
              Share it only if you built it yourself, or the builder said it's fine. Their credit stays inside the file.</p>
@@ -206,12 +206,15 @@ export async function shareDialog(plane) {
             <button type="button" class="btn primary" data-a="yes">I built it, or I have the builder's permission</button>
           </div>
         </div>`);
-      el.querySelector('[data-a=no]').onclick = () => close(false);
-      el.querySelector('[data-a=yes]').onclick = () => close(true);
-      return el;
-    }, { label: 'Did you build this plane?' });
-    if (!ok) return;
-  }
+    el.querySelector('[data-a=no]').onclick = () => close(false);
+    el.querySelector('[data-a=yes]').onclick = () => close(true);
+    return el;
+  }, { label: 'Did you build this plane?' });
+}
+
+/** The share flow for one plane: permission check for converted planes, then save to Downloads or a folder. */
+export async function shareDialog(plane) {
+  if (!await mayShare(plane)) return;
   const st = await getStatus().catch(() => null);
   await modal(close => {
     const el = html(`<div style="display:contents">
@@ -219,6 +222,7 @@ export async function shareDialog(plane) {
         <p class="muted">OpenPlane saves a copy of <code>${esc(plane.file_name)}</code>. Send that file to anyone with OpenPlane;
            they import it (or drop it on OpenPlane) and the plane appears in their game.${plane.origin?.builder ? ` It keeps the credit to ${esc(plane.origin.builder)}.` : ''}</p>
         <label class="check" id="refs-row" hidden><input type="checkbox" id="inc-refs"><span>Include reference images <span class="faint small">(blueprints you traced; leave them out if they aren't yours to share)</span></span></label>
+        <div><button type="button" class="btn small" data-a="elsewhere">${icon('cube', 'sm')}For Blender or a game engine instead…</button></div>
         <div id="result"></div>
         <div class="btn-row">
           <button type="button" class="btn" data-a="close">Close</button>
@@ -227,6 +231,7 @@ export async function shareDialog(plane) {
         </div>
       </div>`);
     const result = el.querySelector('#result');
+    el.querySelector('[data-a=elsewhere]').onclick = () => { close(); useElsewhere(plane); };
     const incRefs = () => el.querySelector('#inc-refs').checked;
     api.get(`/api/planes/${plane.id}`).then(p => { if ((p.spec?.references || []).length) el.querySelector('#refs-row').hidden = false; }).catch(() => {});
     const done = r => {

@@ -116,6 +116,27 @@ namespace OpenPlane.Core.Tests
         [InlineData(820, 15.4)] [InlineData(1500, 24)] [InlineData(120, 3)]
         public void TheTrainersPropellerGivesTheDesignsThrust(double kw, double kn) => Matches(Coin, 1500, kw, kn);
 
+        /// <summary>In flight the game's propeller fades faster than the design's: at 102 m/s it gave 5.9 kN in the game where the test stand says 7.1.</summary>
+        [Fact]
+        public void InFlightTheGamesPropellerIsHelpedToTheDesignsPull()
+        {
+            var b = Coin.For(1500e3, 15045, 819.8e3);
+            _out.WriteLine(string.Join(", ", Enumerable.Range(0, 13).Select(i => $"{20 * i}: {b.Full(819.8e3, 20 * i).thrustN / 1000:0.0}")));
+            Assert.InRange(b.Full(819.8e3, 102).thrustN, 5600, 6400);
+            foreach (var t in Templates.All.Where(t => t.Id != "blank"))
+            {
+                var d = DesignGenerator.Generate(t.Create()).Design;
+                var props = d.Engines.Where(e => (e.PowerKw ?? 0) > 0 && (e.Type ?? "").EndsWith("prop")).ToList();
+                if (props.Count == 0 || TiltRotors.Any(d)) continue;
+                double kw = props.Sum(e => e.PowerKw!.Value) * 1000, n = props.Sum(e => e.MaxThrustN);
+                var fit = Coin.For(1500e3, n, kw); var shares = PropBlades.Shares(new[] { fit }, kw, props, 0);
+                _out.WriteLine($"{t.Id}: {kw / 1000:0} kW, {n / 1000:0.0} kN; " + string.Join(", ", shares.Select((x, i) => $"{20 * i}: {x:0.00}")));
+                Assert.Equal(1, shares[0]);
+                Assert.All(shares, x => Assert.InRange(x, 0.6, 1.8));
+                for (int i = 1; i < shares.Length; i++) Assert.True(System.Math.Abs(shares[i] - shares[i - 1]) < 0.35, $"{t.Id}: jumps at {20 * i} m/s");
+            }
+        }
+
         private void Matches(PropBlades stock, double stockKw, double kw, double kn)
         {
             var was = stock.Full(stockKw * 1000);

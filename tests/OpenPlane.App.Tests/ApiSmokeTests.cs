@@ -254,8 +254,8 @@ public class ApiSmokeTests : IAsyncLifetime
     public async Task TemplatesBuildSaveAutoGearAndDraft()
     {
         var templates = await Get("/api/templates");
-        Assert.Equal(new[] { "trainer", "fighter", "bomber", "flyingwing", "strike", "tiltrotor", "blank" }, templates.Where(t => (string)t["group"]! == "plane").Select(t => (string)t["id"]!));
-        Assert.Equal(new[] { "heli-scout", "heli-utility", "heli-attack" }, templates.Where(t => (string)t["group"]! == "helicopter").Select(t => (string)t["id"]!));
+        Assert.Equal(new[] { "trainer", "fighter", "bomber", "strike", "stealth", "tiltrotor", "blank" }, templates.Where(t => (string)t["group"]! == "plane").Select(t => (string)t["id"]!));
+        Assert.Equal(new[] { "heli-scout", "heli-utility", "heli-attack", "heli-transport" }, templates.Where(t => (string)t["group"]! == "helicopter").Select(t => (string)t["id"]!));
         Assert.Equal(HttpStatusCode.OK, (await _http.GetAsync("/api/templates/fighter/thumb")).StatusCode);
         // A helicopter template opens as a spec with its rotors, and its analysis carries the hover estimate.
         var heli = (await Get("/api/templates/heli-attack"))["spec"]!;
@@ -264,16 +264,18 @@ public class ApiSmokeTests : IAsyncLifetime
         var spec = (await Get("/api/templates/fighter"))["spec"]!;
         var a = await Send(HttpMethod.Post, "/api/analyze", new JObject { ["spec"] = spec, ["mesh_set"] = "", ["include_design"] = true });
         Assert.False((bool)a["flight"]!["has_problems"]!);
-        Assert.Equal(5, a["design"]!["wings"]!.Count());   // wing and tailplane pairs, one fin
+        Assert.Equal(DesignGenerator.Generate(Templates.Find("fighter")!.Create()).Design.Wings.Count, a["design"]!["wings"]!.Count());
         Assert.NotNull(a["ground_y"]);
 
         var gear = await Send(HttpMethod.Post, "/api/autogear", new JObject { ["spec"] = spec, ["mesh_set"] = "" });
         Assert.Equal(2, gear["gear"]!.Count());
 
         Assert.Matches("^[0-9a-f]{16}$", (string)spec["id"]!);   // a new plane gets its own id
+        spec["editor"]!["guide"] = new JObject { ["step"] = "wing", ["wing"] = "delta" };   // the guide "Your first plane", closed halfway
         await Send(HttpMethod.Put, "/api/drafts/new-test1", new JObject { ["spec"] = spec, ["mesh_set"] = "", ["plane_id"] = null });
         var d = await Get("/api/drafts/new-test1");
         Assert.Equal("Fighter", (string)d["draft"]!["spec"]!["name"]!);
+        Assert.Equal("delta", (string)d["draft"]!["spec"]!["editor"]!["guide"]!["wing"]!);
 
         var saved = await Send(HttpMethod.Post, "/api/planes", new JObject { ["spec"] = spec, ["mesh_set"] = "" });
         var path = (string)saved["plane"]!["path"]!;
@@ -469,8 +471,8 @@ public class ApiSmokeTests : IAsyncLifetime
         Assert.Equal("stl", (string)post["shape"]!["source"]!);
         var ys = post["shape"]!["vertices"]!.Select(v => (double)v[1]!).ToList();
         Assert.Equal(2.0, ys.Max() - ys.Min(), 3);
-        var fbx = await PostRaw("/api/shapes/import?name=x.fbx", Encoding.UTF8.GetBytes("Kaydara FBX Binary"), HttpStatusCode.BadRequest);
-        Assert.Contains(".glb", (string)fbx["error"]!);
+        var blend = await PostRaw("/api/shapes/import?name=x.blend", Encoding.UTF8.GetBytes("BLENDER-v502"), HttpStatusCode.BadRequest);
+        Assert.Contains(".glb", (string)blend["error"]!);
 
         // A fixed body made editable.
         var loftMesh = FuselageLoft.Build(Templates.Fighter().Fuselages[0]);
@@ -500,7 +502,8 @@ public class ApiSmokeTests : IAsyncLifetime
         ((JArray)spec["references"]!).Add(new JObject { ["id"] = "ref1", ["name"] = "Side", ["image"] = image, ["view"] = "side", ["center"] = new JArray(0, 0), ["width_m"] = 14 });
         ((JArray)spec["references"]!).Add(new JObject { ["id"] = "ref2", ["name"] = "Missing", ["image"] = new string('a', 40) + ".png", ["view"] = "top" });
         var a = await Send(HttpMethod.Post, "/api/analyze", new JObject { ["spec"] = spec, ["mesh_set"] = "", ["include_design"] = true });
-        Assert.Equal(2 + kitShapes, a["design"]!["fuselages"]!.Count());   // the loft, the template's kit and the crate
+        int bodies = DesignGenerator.Generate(Templates.Find("fighter")!.Create()).Design.Fuselages.Count;   // the template's own, both sides
+        Assert.Equal(bodies + 1, a["design"]!["fuselages"]!.Count());   // and the crate
         var saved = await Send(HttpMethod.Post, "/api/planes", new JObject { ["spec"] = spec, ["mesh_set"] = "" });
         var path = (string)saved["plane"]!["path"]!;
         using (var zip = ZipFile.OpenRead(path))
@@ -939,6 +942,26 @@ public class ApiSmokeTests : IAsyncLifetime
             Assert.Equal(OplanePackage.Read(tmp, OplanePackage.ReadOptions.DesignOnly).ContentHash, OplanePackage.Read(file, OplanePackage.ReadOptions.DesignOnly).ContentHash);
             Assert.Equal("Meta", OplanePackage.Read(file).Design.Author);
         }
+        Assert.All(again, r => Assert.True(string.IsNullOrEmpty((string?)r["plane"]!["warning"])));
+
+        // A player who has the starter fighter of an older version keeps it, and hears how to get the new one.
+        var old = Templates.Fighter(); (old.Id, old.Name, old.Author) = ("57a47e4000000002", "OP-2 Kite", "Meta");
+        var kite = Path.Combine(Planes, "OP-2 Kite.oplane"); File.Delete(kite);
+        BuilderPackage.Write(kite, old, DesignGenerator.Generate(old), null, null);
+        var before = File.ReadAllBytes(kite);
+        var third = (await Send(HttpMethod.Post, "/api/planes/starters"))["results"]!.ToArray();
+        Assert.All(third, r => Assert.Equal("same", (string)r["outcome"]!)); Assert.Equal(before, File.ReadAllBytes(kite));
+        Assert.Contains("older or changed", (string)third[1]["plane"]!["warning"]!); Assert.Single(third, r => !string.IsNullOrEmpty((string?)r["plane"]!["warning"]));
+        Assert.Equal(Templates.Starters.Count, Directory.GetFiles(Planes).Length);
+    }
+
+    /// <summary>A plane started from a finished one brings its painted pictures into the app.</summary>
+    [Fact]
+    public async Task ATemplateBringsItsPictures()
+    {
+        var spec = (await Get("/api/templates/fighter"))["spec"]!;
+        Assert.NotEqual("57a47e4000000002", (string)spec["id"]!); Assert.Equal("Fighter", (string)spec["name"]!);
+        foreach (var name in new[] { (string)spec["paint_sheet"]!, (string)spec["paint_relief"]! }) Assert.Equal(Templates.Find("fighter")!.Images[name], await _http.GetByteArrayAsync("/api/references/" + name));
     }
 
     [Fact]
@@ -988,6 +1011,7 @@ public class ApiSmokeTests : IAsyncLifetime
             Assert.True((double)look["numbers"]!["mass_kg"]! > 5 && (double)look["numbers"]!["range_km"]! > 0.5, kind);
         }
         await Send(HttpMethod.Post, "/api/munitions/look", new JObject(), HttpStatusCode.BadRequest);
+        foreach (var kind in OpenPlane.Core.Builder.StoreMesh.Kinds) Assert.True(((JArray)(await Get("/api/munitions/store/" + kind))["triangles"]!).Count > 500, kind);
         foreach (var engine in new object[] { new { type = "jet", diameter_m = 1.0, thrust_kn = 70 }, new { type = "prop", power_kw = 900, prop_diameter_m = 3.1 } })
         {
             var parts = (JArray)(await Send(HttpMethod.Post, "/api/engines/look", new { engine }))["parts"]!;
@@ -995,6 +1019,14 @@ public class ApiSmokeTests : IAsyncLifetime
             Assert.All(parts, p => Assert.True(((JArray)p["triangles"]!).Count > 30));
         }
         await Send(HttpMethod.Post, "/api/engines/look", new JObject(), HttpStatusCode.BadRequest);
+        // A rotor comes in three pieces (what stands still, its head, its blades) with the axes they are placed along; a NOTAR tail has none.
+        foreach (string role in new[] { "main", "tail", "fan" })
+        {
+            var rotor = await Send(HttpMethod.Post, "/api/rotors/look", new { rotor = new { role, radius_m = 6, blades = 5, chord_m = 0.45, look = new { head = "plates", tip_color = new[] { 0.8, 0.5, 0.1 } } }, mast_m = 1.1, fairing_m = 0.8 });
+            Assert.Equal(new[] { "still", "head", "blades" }, rotor["parts"]!.Select(p => (string)p["name"]!)); Assert.Equal(3, rotor["z"]!.Count()); Assert.True(rotor["materials"]!.Count() > 4);
+        }
+        Assert.Empty((await Send(HttpMethod.Post, "/api/rotors/look", new { rotor = new { role = "notar", radius_m = 0.4 } }))["parts"]!);
+        await Send(HttpMethod.Post, "/api/rotors/look", new JObject(), HttpStatusCode.BadRequest);
     }
 
     [Fact]

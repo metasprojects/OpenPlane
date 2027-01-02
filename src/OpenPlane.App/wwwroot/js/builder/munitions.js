@@ -61,3 +61,15 @@ export function munitionLook(m, ready) {
   return null;
 }
 export const startMunition = kind => api.get(`/api/munitions/start/${kind}`).then(r => r.munition);
+
+/** The game's own stores a station can show in the view while none of the plane's own weapons hangs there (a station's `original_payload`). */
+export const STORES = [['empty', 'A plain marker'], ['rockets', 'Rocket pod'], ['tank', 'Drop tank']];
+const stores = new Map();
+/** Its picture if it is here already; otherwise null, and `ready` is called when it comes. */
+export function storeLook(kind, ready) {
+  if (!STORES.some(([k]) => k === kind && k !== 'empty')) return null;
+  const have = stores.get(kind); if (have && !have.then) return have;
+  const wait = have || api.get(`/api/munitions/store/${kind}`).then(r => { const look = { geometry: solidGeometry(r), materials: r.materials, diameter_m: r.diameter_m }; stores.set(kind, look); return look; }, () => { stores.delete(kind); return null; });
+  if (!have) stores.set(kind, wait); if (ready) wait.then(x => x && ready());
+  return null;
+}

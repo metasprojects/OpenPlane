@@ -122,9 +122,13 @@ function ownPicture(item, sight) {
   return t;
 }
 
-/** A screen's page with sample readings, laid out as in the game (CockpitDisplays.AddScreenPage). */
-function pagePicture(page, high = 0.75) {
-  return picture(`page|${page || ''}|${high}`, 384, Math.round(384 * high), (g, w, h) => {
+/** A screen's page with sample readings. */
+const pagePicture = (page, high = 0.75) => picture(`page|${page || ''}|${high}`, 384, Math.round(384 * high), (g, w, h) => drawPage(g, w, h, page));
+
+const SAMPLE = { airspeed: 763, altitude: 5624, heading: 42, g: 1, aoa: 3, rpm: 92, throttle: 0.8, fuel: 0.64, 'radar-altitude': 673.6, 'vertical-speed': 0, pitch: 0, bank: 0 };
+/** A screen's page, laid out as in the game (CockpitDisplays.AddScreenPage). `live`: the flight's readings (cockpit.js), else sample ones. */
+export function drawPage(g, w, h, page, live = null) {
+    const v = live || SAMPLE, whole = x => String(Math.round(x) + 0), way = String(Math.round(v.heading) % 360).padStart(3, '0');
     const u = Math.min(h, w * 0.75);
     const green = '#73ff8c', dim = '#1d5a2b';
     g.fillStyle = page ? '#050708' : '#0c3315'; g.fillRect(0, 0, w, h);
@@ -136,19 +140,20 @@ function pagePicture(page, high = 0.75) {
       case 'flight': {
         const r = u * 0.32;
         g.save(); g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.clip();
-        g.fillStyle = '#1f52ad'; g.fillRect(cx - r, cy - r, 2 * r, r); g.fillStyle = '#663d1a'; g.fillRect(cx - r, cy, 2 * r, r);
+        g.translate(cx, cy); g.rotate(-v.bank); g.translate(-cx, -cy + Math.max(-1, Math.min(1, v.pitch * 1.273)) * r * 0.9);
+        g.fillStyle = '#1f52ad'; g.fillRect(cx - 2 * r, cy - 3 * r, 4 * r, 3 * r); g.fillStyle = '#663d1a'; g.fillRect(cx - 2 * r, cy, 4 * r, 3 * r);
         for (const k of [-2, -1, 1, 2]) line(cx - r * 0.22, cy + k * r * 0.28, cx + r * 0.22, cy + k * r * 0.28, '#ffffffaa', 1.5);
         g.restore();
         line(cx - r * 0.45, cy, cx + r * 0.45, cy, green, 5);
-        say('KT', w * 0.12, cy - h * 0.14, 22); say('412', w * 0.12, cy, 32); say('FT', w * 0.88, cy - h * 0.14, 22); say('18450', w * 0.88, cy, 32);
-        say('042', cx, h * 0.09, 32); say('G 1.0   AOA 3', cx, h * 0.92, 26);
+        say('KT', w * 0.12, cy - h * 0.14, 22); say(whole(v.airspeed * 0.539957), w * 0.12, cy, 32); say('FT', w * 0.88, cy - h * 0.14, 22); say(whole(v.altitude * 3.28084), w * 0.88, cy, 32);
+        say(way, cx, h * 0.09, 32); say(`G ${v.g.toFixed(1)}   AOA ${whole(v.aoa)}`, cx, h * 0.92, 26);
         break;
       }
       case 'engine': {
-        [['RPM', 0.92, '92%'], ['THR', 0.8, '80%'], ['FUEL', 0.64, '64%']].forEach(([t, v, s], i) => {
+        [['RPM', v.rpm / 100], ['THR', v.throttle], ['FUEL', v.fuel]].forEach(([t, share, s = `${whole(share * 100)}%`], i) => {
           const x = cx + (i - 1) * w * 0.3, bw = w * 0.12, top = h * 0.24, bh = h * 0.56;
           g.fillStyle = dim; g.fillRect(x - bw / 2, top, bw, bh);
-          g.fillStyle = green; g.fillRect(x - bw * 0.4, top + bh * (1 - v), bw * 0.8, bh * v);
+          g.fillStyle = green; const full = Math.max(0, Math.min(1, share)); g.fillRect(x - bw * 0.4, top + bh * (1 - full), bw * 0.8, bh * full);
           say(t, x, h * 0.9, 24); say(s, x, h * 0.14, 26);
         });
         break;
@@ -157,9 +162,9 @@ function pagePicture(page, high = 0.75) {
         const r = u * 0.3, y = h * 0.45;
         ring(cx, y, r);
         for (let d = 0; d < 360; d += 30) line(cx + Math.sin(d * Math.PI / 180) * r, y - Math.cos(d * Math.PI / 180) * r, cx + Math.sin(d * Math.PI / 180) * r * 0.88, y - Math.cos(d * Math.PI / 180) * r * 0.88, dim);
-        line(cx, y, cx - r * 0.55, y - r * 0.68, '#ff5940', 6);
-        say('N', cx, y - r * 1.16, 24); say('HDG', w * 0.13, h * 0.13, 22); say('042', w * 0.13, h * 0.24, 28); say('RALT', w * 0.87, h * 0.13, 22); say('2210', w * 0.87, h * 0.24, 28);
-        say('VS 0 FT/MIN', cx, h * 0.91, 26);
+        line(cx, y, cx - Math.sin(v.heading * Math.PI / 180) * r * 0.86, y - Math.cos(v.heading * Math.PI / 180) * r * 0.86, '#ff5940', 6);
+        say('N', cx, y - r * 1.16, 24); say('HDG', w * 0.13, h * 0.13, 22); say(way, w * 0.13, h * 0.24, 28); say('RALT', w * 0.87, h * 0.13, 22); say(whole(v['radar-altitude'] * 3.28084), w * 0.87, h * 0.24, 28);
+        say(`VS ${whole(v['vertical-speed'] * 196.85)} FT/MIN`, cx, h * 0.91, 26);
         break;
       }
       case 'tactical': {
@@ -167,7 +172,7 @@ function pagePicture(page, high = 0.75) {
         for (const k of [0.3, 0.6, 0.9]) ring(cx, y, h * k, dim, Math.PI * 1.17, Math.PI * 1.83);
         line(cx, y, cx - h * 0.78, y - h * 0.45, dim); line(cx, y, cx + h * 0.78, y - h * 0.45, dim);
         line(cx, y, cx + h * 0.18, y - h * 0.86, '#73ff8c66', 5);
-        for (const [x, yy, c] of [[-0.24, 0.6, '#ff5940'], [0.1, 0.72, '#ff5940'], [0.33, 0.38, green]]) { g.fillStyle = c; g.beginPath(); g.moveTo(cx + x * h, y - yy * h - 8); g.lineTo(cx + x * h + 7, y - yy * h + 6); g.lineTo(cx + x * h - 7, y - yy * h + 6); g.fill(); }
+        if (!live) for (const [x, yy, c] of [[-0.24, 0.6, '#ff5940'], [0.1, 0.72, '#ff5940'], [0.33, 0.38, green]]) { g.fillStyle = c; g.beginPath(); g.moveTo(cx + x * h, y - yy * h - 8); g.lineTo(cx + x * h + 7, y - yy * h + 6); g.lineTo(cx + x * h - 7, y - yy * h + 6); g.fill(); }
         say('RADAR', w * 0.12, h * 0.08, 22); say('40 KM', w * 0.88, h * 0.08, 22);
         break;
       }
@@ -181,11 +186,10 @@ function pagePicture(page, high = 0.75) {
         line(cx - 7, cy, cx + 7, cy, '#e8ffe8'); line(cx, cy - 7, cx, cy + 7, '#e8ffe8');
         break;
       }
-      case 'fuel': say('FUEL', cx, h * 0.14, 32); say('64%', cx, h * 0.45, 70); break;
-      case 'weapons': say('WEAPONS', cx, h * 0.14, 26); say('AAM-36', cx, h * 0.42, 38); say('4', cx, h * 0.64, 44); say('4 FULL', cx, h * 0.88, 26); break;
+      case 'fuel': say('FUEL', cx, h * 0.14, 32); say(`${whole(v.fuel * 100)}%`, cx, h * 0.45, 70); break;
+      case 'weapons': say('WEAPONS', cx, h * 0.14, 26); if (live) { const { weapon, ammo } = v.words || {}; say(weapon || 'NONE', cx, h * 0.42, Math.min(38, w * 1.7 / Math.max(4, (weapon || '').length))); if (weapon) say(ammo, cx, h * 0.66, 48); break; } say('AAM-36', cx, h * 0.42, 38); say('4', cx, h * 0.64, 44); say('4 FULL', cx, h * 0.88, 26); break;
       case 'threat': say('THREATS', cx, h * 0.14, 26); say('CLEAR', cx, h * 0.45, 62); break;
     }
-  });
 }
 
 // ---------------------------------------------------------------- building
@@ -202,7 +206,7 @@ function sheet(geometry) {
  * see-through views and the selection highlight). `eye`: the pilot's, for the symbols on a head-up display.
  */
 export function buildInstrument(item, std, shade, eye = null) {
-  const root = new THREE.Group();
+  const root = new THREE.Group(), live = root.userData.live = { item, eye };      // what moves while flying in the app (cockpit.js)
   const size = Math.max(0.01, num(item.size, 0.08)), r = size / 2;
   const dark = () => std({ color: 0x0d0d0f, roughness: 0.6, metalness: 0.1 });
   const glow = (color, k = 0.6) => { const m = std({ color, roughness: 0.5 }); m.emissive.set(color).multiplyScalar(k); return shade(m); };
@@ -219,9 +223,10 @@ export function buildInstrument(item, std, shade, eye = null) {
     case 'attitude': {
       ring();
       const half = (start, color) => put(new THREE.CircleGeometry(r, 32, start, Math.PI), glow(color, 0.3), -0.0005);
-      half(0, 0x2f6fd0); half(Math.PI, 0x7a4b22);
+      live.over = [half(0, 0x2f6fd0), half(Math.PI, 0x7a4b22)];
       const white = () => glow(0xf2f2d9, 0.7);
-      for (const k of [-0.5, -0.25, 0.25, 0.5]) box(r * (Math.abs(k) > 0.3 ? 0.5 : 0.3), r * 0.02, 0.0004, white(), 0).position.y = k * r;
+      for (const k of [-0.5, -0.25, 0.25, 0.5]) { const b = box(r * (Math.abs(k) > 0.3 ? 0.5 : 0.3), r * 0.02, 0.0004, white(), 0); b.position.y = k * r; live.over.push(b); }
+      live.sheet = put(sheet(new THREE.PlaneGeometry(2 * r, 2 * r)), lit(null, 0.45), 0.0002); live.sheet.material.transparent = true; live.sheet.visible = false;
       box(r * 0.9, r * 0.06, 0.001, white(), 0.002);
       box(r * 0.08, r * 0.08, 0.001, white(), 0.002);
       break;
@@ -231,7 +236,7 @@ export function buildInstrument(item, std, shade, eye = null) {
       box(size * 1.1, size * (high + 0.1), 0.01, dark(), -0.006);
       box(size, size * high, 0.002, dark());
       const page = (item.pages || []).find(Boolean) || item.reads;
-      put(sheet(new THREE.PlaneGeometry(size * 0.98, size * high * 0.98)), lit(page === 'own' ? ownPicture(item) : pagePicture(page, high), 0.75), 0.0014);
+      live.sheet = put(sheet(new THREE.PlaneGeometry(size * 0.98, size * high * 0.98)), lit(page === 'own' ? ownPicture(item) : pagePicture(page, high), 0.75), 0.0014);
       break;
     }
     case 'hud': {
@@ -242,7 +247,7 @@ export function buildInstrument(item, std, shade, eye = null) {
       if (readoutsOf(item).length) {
         const print = lit(ownPicture(item, sightOnGlass(item, eye)), 0.9);
         print.transparent = true; print.depthWrite = false;
-        put(sheet(new THREE.PlaneGeometry(size, size * 0.8)), print, 0.0014);
+        live.sheet = put(sheet(new THREE.PlaneGeometry(size, size * 0.8)), print, 0.0014);
       }
       break;
     }
@@ -250,13 +255,13 @@ export function buildInstrument(item, std, shade, eye = null) {
       box(size, size * 0.4, 0.006, std({ color: 0xd9e0e6, roughness: 0.08, metalness: 1 }));
       break;
     case 'lever':
-      root.add(leverParts(item.reads, size, std));
+      root.add(live.lever = leverParts(item.reads, size, std));
       break;
     case 'warning': {
       // A lamp in a dark housing, in its colour (lit in the view so it can be found).
       const col = item.reads === 'gear' ? 0x33ff4d : item.reads === 'master' || item.reads === 'fuel-low' ? 0xffb31a : 0xff2a1a;
-      const disc = (radius, z, mat) => { const d = put(new THREE.CylinderGeometry(radius, radius, 0.004, 24), mat, z); d.rotation.x = Math.PI / 2; };
-      disc(r * 1.2, -0.002, dark()); disc(r, 0.0005, glow(col, 0.7));
+      const disc = (radius, z, mat) => { const d = put(new THREE.CylinderGeometry(radius, radius, 0.004, 24), mat, z); d.rotation.x = Math.PI / 2; return d; };
+      disc(r * 1.2, -0.002, dark()); live.lamp = disc(r, 0.0005, glow(col, 0.7));
       break;
     }
     default: {
@@ -269,12 +274,15 @@ export function buildInstrument(item, std, shade, eye = null) {
       pivot.position.z = 0.0012;
       pivot.rotation.z = (item.kind === 'compass' ? 0 : num(item.min_deg, 30)) * Math.PI / 180;
       pivot.add(new THREE.Mesh(new THREE.ShapeGeometry([shape, tail]), item.kind === 'compass' ? glow(0xff4033, 0.8) : glow(0xf4f4ea, 0.8)));
-      root.add(pivot);
+      root.add(live.needle = pivot);
       put(new THREE.CircleGeometry(r * 0.11, 18), dark(), 0.0022);
     }
   }
   return root;
 }
+
+/** Levers that are switches: what they turn on and off (InstrumentDef.Switches). */
+export const SWITCHES = ['engine', 'radar', 'lights', 'assist', 'guns'];
 
 /** A lever by what it reads and how long it is (the same pieces as LeverMesh.cs). */
 function leverParts(reads, size, std) {
@@ -309,6 +317,11 @@ function leverParts(reads, size, std) {
     box('dark', 0, 0.002, h - 0.018, 0.072, 0.040, 0.040, 10); box('dark', 0, 0.020, h - 0.028, 0.066, 0.018, 0.028, 18);
     box('light', -0.018, -0.0195, h - 0.012, 0.010, 0.005, 0.010); box('light', 0, -0.0195, h - 0.012, 0.010, 0.005, 0.010);
     round('red', 0.020, -0.020, h - 0.012, 0.0045, 0.006, 'y'); round('light', 0.0385, 0, h - 0.016, 0.005, 0.007, 'x');
+  } else if (SWITCHES.includes(reads)) {
+    // A toggle: a round nut with a short bat, its tip red on the engine's and white on the others.
+    const k = Math.min(1.6, h / 0.03);
+    round('dark', 0, 0, 0.0015 * k, 0.0085 * k, 0.003 * k); round('metal', 0, 0, 0.0045 * k, 0.0055 * k, 0.004 * k, 'z', 0.0045 * k, 0, 6);
+    round('metal', 0, 0, h * 0.5, 0.0018 * k, h * 0.7, 'z', 0.0028 * k); round(reads === 'engine' ? 'red' : 'light', 0, 0, h * 0.9, 0.0030 * k, h * 0.2, 'z', 0.0034 * k);
   } else if (reads === 'gear') {
     box('metal', 0, 0, h * 0.42, 0.005, 0.009, h * 0.84);
     round('light', 0, 0, h - 0.010, 0.0115, 0.010, 'x'); round('red', 0, 0, h - 0.010, 0.0055, 0.0115, 'x');

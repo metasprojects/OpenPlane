@@ -71,7 +71,7 @@ namespace OpenPlane.Core.Tests
         [Fact]
         public void PriceAndRankCanBeSet()
         {
-            var spec = Templates.Find("strike")!.Create();
+            var spec = Templates.StrikeFighter();
             var g = DesignGenerator.Generate(spec, new List<MeshData>());
             Assert.DoesNotContain("\"game\"", OplanePackage.ToJson(g.Design));
             Assert.DoesNotContain("vectoring", OplanePackage.ToJson(g.Design));
@@ -89,7 +89,7 @@ namespace OpenPlane.Core.Tests
         [Fact]
         public void VectoringIsKept()
         {
-            var spec = Templates.Find("strike")!.Create();
+            var spec = Templates.StrikeFighter();
             foreach (var e in spec.Engines) { e.VectoringDeg = 12; e.VectoringYaw = true; }
             var g = DesignGenerator.Generate(spec, new List<MeshData>());
             Assert.All(g.Design.Engines, e => { Assert.Equal(12, e.VectoringDeg); Assert.True(e.VectoringYaw); });

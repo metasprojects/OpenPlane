@@ -10,11 +10,26 @@ namespace OpenPlane.Core.Builder
         public PlaneTemplate(string id, string name, string description, System.Func<PlaneSpec> create)
         { Id = id; Name = name; Description = description; Create = create; }
 
+        /// <summary>Whether the app offers it for a new plane. One that isn't can still be asked for by its id.</summary>
+        public bool Listed { get; set; } = true;
+
+        /// <summary>A template with a finished plane in <see cref="PlaneFiles"/>. Where those files aren't along (the mod), `sample` stands in.</summary>
+        internal static PlaneTemplate Finished(string id, string name, string description, System.Func<PlaneSpec> sample) => new PlaneTemplate(id, name, description, () =>
+        {
+            var spec = PlaneFiles.Create(id);
+            if (spec == null) return sample();
+            // A new plane starts from it, so it isn't that plane, nor by who made that one.
+            spec.Id = null; spec.Name = name; spec.Author = ""; spec.Description = null;
+            return spec;
+        });
+
         public string Id { get; }
         public string Name { get; }
         public string Description { get; }
         /// <summary>Makes a fresh copy every time.</summary>
         public System.Func<PlaneSpec> Create { get; }
+        /// <summary>The pictures its planes wear, by the names the spec gives them (empty for a template that has none).</summary>
+        public IReadOnlyDictionary<string, byte[]> Images => PlaneFiles.Images(Id);
     }
 
     /// <summary>
@@ -25,11 +40,12 @@ namespace OpenPlane.Core.Builder
     {
         public static readonly IReadOnlyList<PlaneTemplate> All = new List<PlaneTemplate>
         {
-            new PlaneTemplate("trainer", "Trainer", "A forgiving propeller plane with a straight wing. Slow, stable and easy to land.", Trainer),
-            new PlaneTemplate("fighter", "Fighter", "A single-jet fighter with a swept wing and an afterburner. Fast and agile.", Fighter),
-            new PlaneTemplate("bomber", "Bomber", "A large twin-jet bomber with a long, slightly swept wing and lots of hardpoints.", Bomber),
-            new PlaneTemplate("flyingwing", "Flying wing", "Experimental: a tailless flying wing with split rudders at its wingtips, two buried jets and internal bays. Flies on the stock plane's tail; lands poorly.", FlyingWing),
-            new PlaneTemplate("strike", "Strike fighter", "A twin-jet multirole strike fighter with an all-moving V-tail, internal bays, wing pylons and a full cockpit. Built on the KR-67 Ifrit.", StrikeFighter),
+            PlaneTemplate.Finished("trainer", "Trainer", "A forgiving propeller plane with a straight wing. Slow, stable and easy to land.", Trainer),
+            PlaneTemplate.Finished("fighter", "Fighter", "A single-jet fighter with a swept wing and an afterburner. Fast and agile.", Fighter),
+            PlaneTemplate.Finished("bomber", "Bomber", "A large twin-jet bomber with a long, slightly swept wing and lots of hardpoints.", Bomber),
+            new PlaneTemplate("flyingwing", "Flying wing", "Experimental: a tailless flying wing with split rudders at its wingtips, two buried jets and internal bays. Flies on the stock plane's tail; lands poorly.", FlyingWing) { Listed = false },
+            PlaneTemplate.Finished("strike", "Strike fighter", "A heavy two-seat strike jet: two engines behind tall intakes, a swept shoulder wing, eight stations and a cannon. Built on the KR-67 Ifrit.", StrikeFighter),
+            PlaneTemplate.Finished("stealth", "Stealth fighter", "A single-seat stealth jet: two leaning fins, side intakes, flat nozzles, and its missiles inside a bay with doors.", Fighter),
             new PlaneTemplate("tiltrotor", "Tilt-rotor", "Takes off straight up like a helicopter, then tilts its propellers forward and flies like a plane. Built on the game's tilt-wing, the VL-49 Tarantula.", TiltRotor),
             new PlaneTemplate("blank", "Blank", "An empty plane. Add a fuselage, wings, an engine and a cockpit yourself.", Blank),
         };
@@ -46,7 +62,7 @@ namespace OpenPlane.Core.Builder
             ("57a47e4000000001", "OP-1 Wren", "trainer", "OpenPlane's starter trainer: a forgiving propeller plane with a straight wing. Slow, stable and easy to land."),
             ("57a47e4000000002", "OP-2 Kite", "fighter", "OpenPlane's starter fighter: a single-jet fighter with a swept wing and an afterburner."),
             ("57a47e4000000003", "OP-3 Heron", "bomber", "OpenPlane's starter bomber: a large twin-jet bomber with a long, slightly swept wing and lots of hardpoints."),
-            ("57a47e4000000004", "OP-4 Lanner", "strike", "OpenPlane's starter strike fighter: a twin-jet multirole fighter with an all-moving V-tail, internal bays, four pylons, a 30 mm cannon and a full cockpit."),
+            ("57a47e4000000004", "OP-4 Lanner", "strike", "OpenPlane's starter strike fighter: a heavy two-seat twin-jet with tall intakes, a swept shoulder wing, eight stations and a 27 mm cannon."),
         };
 
         /// <summary>The builder spec of starter plane <paramref name="index"/> (see <see cref="Starters"/>).</summary>
@@ -59,6 +75,19 @@ namespace OpenPlane.Core.Builder
             spec.Author = "Meta";
             spec.Description = description;
             return spec;
+        }
+
+        /// <summary>
+        /// Makes starter plane <paramref name="index"/> as a plane file at <paramref name="path"/>, pictures included. The app, the command-line tool
+        /// and so the pack and the mod's own copies all come from here: everyone's are the same.
+        /// </summary>
+        public static GeneratedPlane SaveStarter(int index, string path)
+        {
+            var spec = Starter(index);
+            var images = Find(Starters[index].Template)!.Images.ToDictionary(p => p.Key, p => p.Value);
+            var plane = DesignGenerator.Generate(spec);
+            BuilderPackage.Write(path, spec, plane, null, Preview.PlanePicture.RenderPng(plane.Design, plane.Meshes, images), images, images);
+            return plane;
         }
 
         public static PlaneSpec Blank() => new PlaneSpec { Name = "New plane" };
@@ -215,7 +244,7 @@ namespace OpenPlane.Core.Builder
             });
             s.Wings.Add(new WingSpec
             {
-                Id = "wing2", Name = "Tailplane", Root = new[] { 0.75, -0.1, -4.2 }, Span = 1.9, RootChord = 2.1, TipChord = 0.75,
+                Id = "wing2", Name = "Tailplane", Root = new[] { 0.75, -0.1, -4.2 }, Span = 2.2, RootChord = 2.3, TipChord = 0.9,
                 SweepDeg = 40, DihedralDeg = -6, Mirror = true, ThicknessRatio = 0.05,
                 Surfaces = new List<SurfaceSpec> { new SurfaceSpec { Type = "elevator", FromPct = 0, ToPct = 100, ChordPct = 40 } },
             });

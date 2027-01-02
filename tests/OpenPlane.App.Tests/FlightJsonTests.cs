@@ -12,7 +12,7 @@ namespace OpenPlane.App.Tests;
 public class FlightJsonTests
 {
     // Worked out for the game or for other numbers; the page shows none of these itself.
-    private static readonly string[] NotShown = { "GameMarginPercent", "HoverLiftKg", "BoosterN", "MostLift", "MainAspectRatio", "WingAero", "Munitions", "LoadedPitchReach", "WeaponsMoveBalanceM" };   // (own weapons go beside the flight numbers; the last two become a tip)
+    private static readonly string[] NotShown = { "GameMarginPercent", "HoverLiftKg", "BoosterN", "MostLift", "ReachLift", "MainAspectRatio", "WingAero", "Munitions", "LoadedPitchReach", "WeaponsMoveBalanceM" };   // (own weapons go beside the flight numbers; the last two become a tip)
 
     [Fact]
     public void ThePageGetsEveryFlightNumber()
@@ -24,7 +24,7 @@ public class FlightJsonTests
         Assert.Empty(missing);
         Assert.Equal(2, ((JArray)json["tilt_pivots"]!).Count);
         // The builder's panel for the plane's own weapons reads these.
-        var spec = Templates.Find("strike")!.Create();
+        var spec = Templates.StrikeFighter();
         var own = MunitionDef.Start(MunitionDef.Radar);
         own.Id = "mun1";
         spec.Munitions.Add(own);
@@ -34,9 +34,31 @@ public class FlightJsonTests
     }
 
     [Fact]
+    public void TheFlightComputersAngleLimitSetsTheSlowestSpeed()
+    {
+        static FlightReport Of(double limit) { var spec = Templates.Find("fighter")!.Create(); (spec.Handling ??= new OpenPlane.Core.Design.HandlingDef()).AoaLimitDeg = limit; var made = DesignGenerator.Generate(spec); return FlightModel.Analyze(made.Design, made.Meshes); }
+        var free = Of(0); var held = Of(14);
+        Assert.Equal(free.StallSpeedMs, free.SlowestMs, 3);
+        Assert.InRange(held.SlowestMs / held.StallSpeedMs, 1.08, 1.4);
+        Assert.InRange(held.ReachLift, 0.7, 1.15);
+    }
+
+    [Theory]
+    [InlineData("flyingwing")]
+    [InlineData("strike")]
+    [InlineData("trainer")]
+    public void TheAppsFlightUsesTheWholeWing(string id)
+    {
+        // A wing panel's four corners leave out its flaps and ailerons; the area it flies with has them.
+        var made = DesignGenerator.Generate(Templates.Find(id)!.Create()); var r = FlightModel.Analyze(made.Design, made.Meshes);
+        Assert.Equal(r.WingAreaM2, r.WingAero.Where(w => DesignStats.IsHorizontal(made.Design.Wings[w.Wing])).Sum(w => w.Area), 6);
+        Assert.True(r.WingAreaM2 > 1.05 * made.Design.Wings.Where(DesignStats.IsHorizontal).Sum(DesignStats.PanelArea));
+    }
+
+    [Fact]
     public void ThePageGetsThePylonsTheGameMakes()
     {
-        var spec = Templates.Find("strike")!.Create();
+        var spec = Templates.StrikeFighter();
         var json = JObject.Parse(JsonConvert.SerializeObject(Endpoints.Analyze(spec, new List<MeshData>(), false), ApiJson.Settings));
         var pylons = (JArray)json["pylons"]!;
         Assert.NotEmpty(pylons);
@@ -53,7 +75,7 @@ public class FlightJsonTests
     [Fact]
     public void ThePageGetsTheBayDoorsTheGameCuts()
     {
-        var spec = Templates.Find("strike")!.Create();
+        var spec = Templates.StrikeFighter();
         JObject Look() => JObject.Parse(JsonConvert.SerializeObject(Endpoints.Analyze(spec, new List<MeshData>(), false), ApiJson.Settings));
         foreach (var h in spec.Hardpoints) h.Internal = false;
         Assert.Equal(JTokenType.Null, Look()["weapon_bays"]!.Type);

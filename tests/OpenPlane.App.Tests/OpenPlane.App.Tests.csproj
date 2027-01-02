@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\OpenPlane.Core\OpenPlane.Core.csproj" />
+    <ProjectReference Include="..\..\src\OpenPlane.Planes\OpenPlane.Planes.csproj" />
     <ProjectReference Include="..\..\src\OpenPlane.App\OpenPlane.App.csproj" />
   </ItemGroup>
 

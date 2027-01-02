@@ -44,7 +44,7 @@ namespace OpenPlane.Core.Physics
             var body = new List<Soup>(); var flats = new List<Soup>(); var fins = new List<Soup>();
             foreach (var m in meshes)
             {
-                if (m.Role == MeshData.Interior || m.Role == MeshData.Hover || m.Vertices == null || m.Triangles == null || m.Triangles.Length < 12) continue;
+                if (!m.IsBody() || m.Role == MeshData.Hover || m.Vertices == null || m.Triangles == null || m.Triangles.Length < 12) continue;
                 body.Add(new Soup(m.Vertices, m.Triangles));
             }
             if (body.Count == 0) return null;

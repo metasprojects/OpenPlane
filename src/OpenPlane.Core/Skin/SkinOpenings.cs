@@ -12,7 +12,7 @@ namespace OpenPlane.Core.Skin
     /// or an opening with walls and a floor, and a raised frame goes round it. It is cut while the plane is made, so the game only
     /// sees a body that has windows. The builder draws the same thing itself (builder/openings.js).
     /// </summary>
-    public static class SkinOpenings
+    public static partial class SkinOpenings
     {
         public const int MaxOpenings = 64, MaxInRow = 60;
         /// <summary>How many windows a plane can have in all, rows and mirrored ones counted one by one.</summary>
@@ -38,26 +38,34 @@ namespace OpenPlane.Core.Skin
 
         /// <summary>
         /// The outline round (0, 0): a rectangle with rounded corners (<paramref name="corners"/> 0 square, 1 as round as it goes),
-        /// narrower at the top (<paramref name="taper"/> above 0) or at the bottom, and leaning over to one side. Always convex.
+        /// narrower at the top (<paramref name="taper"/> above 0) or at the bottom, and leaning over to one side; with <paramref name="point"/>
+        /// its top and bottom run out to a point in the middle, so deep (m) and within the height. Always convex.
         /// </summary>
-        public static List<double[]> Outline(double width, double height, double corners, double taper, double lean)
+        public static List<double[]> Outline(double width, double height, double corners, double taper, double lean, double point = 0)
         {
-            double hw = Clamp(width, 0.02, 10) / 2, hh = Clamp(height, 0.02, 10) / 2, r = Clamp(corners, 0, 1) * System.Math.Min(hw, hh);
+            double hw = Clamp(width, 0.02, 10) / 2, hh = Clamp(height, 0.02, 10) / 2, tip = Clamp(point, 0, 0.8 * hh), side = hh - tip, r = Clamp(corners, 0, 1) * System.Math.Min(hw, side);
             int steps = r < 0.002 ? 0 : System.Math.Min(10, System.Math.Max(2, (int)System.Math.Ceiling(System.Math.Sqrt(r) * 12)));
             taper = Clamp(taper, -0.7, 0.7); lean = Clamp(lean, -1, 1);
             var list = new List<double[]>();
+            void Add(double x, double y)
+            {
+                double up = (y / hh + 1) / 2;
+                x = x * (taper > 0 ? 1 - taper * up : 1 + taper * (1 - up)) + lean * y;
+                bool Same(double[] p) => System.Math.Abs(p[0] - x) < 1e-5 && System.Math.Abs(p[1] - y) < 1e-5;
+                if (list.Count > 0 && (Same(list[list.Count - 1]) || Same(list[0]))) return;
+                list.Add(new[] { x, y });
+            }
             for (int c = 0; c < 4; c++)
             {
-                double cx = (c == 0 || c == 1 ? 1 : -1) * (hw - (steps == 0 ? 0 : r)), cy = (c == 1 || c == 2 ? 1 : -1) * (hh - (steps == 0 ? 0 : r));
+                double cx = (c == 0 || c == 1 ? 1 : -1) * (hw - (steps == 0 ? 0 : r)), cy = (c == 1 || c == 2 ? 1 : -1) * (side - (steps == 0 ? 0 : r));
                 for (int i = 0; i <= steps; i++)
                 {
                     double a = (c - 1 + (steps == 0 ? 0 : (double)i / steps)) * System.Math.PI / 2;
-                    double x = cx + (steps == 0 ? 0 : r * System.Math.Cos(a)), y = cy + (steps == 0 ? 0 : r * System.Math.Sin(a)), up = (y / hh + 1) / 2;
-                    x = x * (taper > 0 ? 1 - taper * up : 1 + taper * (1 - up)) + lean * y;
-                    bool Same(double[] p) => System.Math.Abs(p[0] - x) < 1e-5 && System.Math.Abs(p[1] - y) < 1e-5;
-                    if (list.Count > 0 && (Same(list[list.Count - 1]) || Same(list[0]))) continue;
-                    list.Add(new[] { x, y });
+                    double x = cx + (steps == 0 ? 0 : r * System.Math.Cos(a)), y = cy + (steps == 0 ? 0 : r * System.Math.Sin(a));
+                    Add(x, y + (c == 1 || c == 2 ? tip : -tip) * (1 - System.Math.Abs(x) / hw));
                 }
+                if (tip > 0 && c == 1) Add(0, hh);
+                if (tip > 0 && c == 3) Add(0, -hh);
             }
             return list;
         }
@@ -66,7 +74,7 @@ namespace OpenPlane.Core.Skin
         public static List<Place> Places(OpeningSpec o)
         {
             var frame = Decals.Frame(DesignGenerator.MakeDecal(new DecalSpec { Position = o.Position, Normal = o.Normal, RotationDeg = o.RotationDeg }));
-            var outline = Outline(o.WidthM, o.HeightM, o.Corners, o.Taper, o.Lean);
+            var outline = Outline(o.WidthM, o.HeightM, o.Corners, o.Taper, o.Lean, o.PointM);
             Vec3 at = Vec3.FromArray(o.Position ?? new double[3]), n = frame.normal;
             // Back along the skin; across it on a skin that faces straight ahead or back.
             var back = new Vec3(0, 0, -1) - n * Vec3.Dot(new Vec3(0, 0, -1), n);
@@ -106,6 +114,33 @@ namespace OpenPlane.Core.Skin
             public bool Cut;
             /// <summary>Its mesh is a copy with a full material table, to add to.</summary>
             public bool Own;
+            /// <summary>Only its new pieces make the mesh (a door), with nothing of the old one.</summary>
+            public bool Alone;
+        }
+
+        /// <summary>
+        /// The ribs of a hole `deep` m deep: bars about 27 cm apart across its floor, and a post up the wall at each end of them.
+        /// Each from a0 to a1 across, b0 to b1 along, and how far it stands up from the floor. (The app's ribsOf in openings.js.)
+        /// </summary>
+        public static IEnumerable<(double a0, double a1, double b0, double b1, double top)> Ribs(IReadOnlyList<double[]> line, double deep)
+        {
+            double low = line.Min(p => p[1]), high = line.Max(p => p[1]);
+            int n = System.Math.Min(12, (int)System.Math.Round((high - low) / 0.27) - 1);
+            for (int k = 1; k <= n && deep > 0.05; k++)
+            {
+                double b = low + (high - low) * k / (n + 1), from = double.MaxValue, to = double.MinValue;
+                for (int i = 0; i < line.Count; i++)
+                {
+                    double[] p = line[i], q = line[(i + 1) % line.Count];
+                    if ((p[1] > b) == (q[1] > b)) continue;
+                    double a = p[0] + (q[0] - p[0]) * (b - p[1]) / (q[1] - p[1]);
+                    from = System.Math.Min(from, a); to = System.Math.Max(to, a);
+                }
+                if (!(to - from > 0.1)) continue;
+                yield return (from, to, b - 0.012, b + 0.012, deep * 0.3);
+                yield return (from, from + 0.035, b - 0.012, b + 0.012, deep * 0.85);
+                yield return (to - 0.035, to, b - 0.012, b + 0.012, deep * 0.85);
+            }
         }
 
         /// <summary>What to cut: a window, how, and the palette materials of its pane, of the walls behind it and of its frame (null: the skin's own).</summary>
@@ -114,12 +149,18 @@ namespace OpenPlane.Core.Skin
             public string Id = "", Kind = OpeningSpec.Window;
             public Place Where = new Place();
             public double Depth, Frame;
+            /// <summary>Ribs across the floor and up the walls of a hole.</summary>
+            public bool Ribs;
             public int Pane, Walls;
             public int? Ring;
             /// <summary>After <see cref="Cut"/>: whether there was skin there.</summary>
             public bool Done;
             /// <summary>After <see cref="Cut"/>: the skin inside the outline (m²).</summary>
             public double Area;
+            /// <summary>A hole's doors: 0, 1 or 2. After <see cref="Cut"/> they are in <see cref="Made"/>, and among the meshes.</summary>
+            public int Doors;
+            public string Name = "";
+            public readonly List<MeshData> Made = new List<MeshData>();
         }
 
         /// <summary>Cuts them all, in order. Meshes that change are replaced in the list. <paramref name="glass"/>: the palette's glass, for bodies without a material table.</summary>
@@ -136,6 +177,7 @@ namespace OpenPlane.Core.Skin
                 CutOne(bodies.Select(x => x.body).ToList(), j, glass, ref low);
             }
             foreach (var (at, body) in bodies) if (body.Cut) meshes[at] = Rebuilt(body);
+            foreach (var j in jobs) meshes.AddRange(j.Made);
         }
 
         private static Body? Around(MeshData m, List<Job> jobs)
@@ -148,7 +190,7 @@ namespace OpenPlane.Core.Skin
                 x0 = System.Math.Min(x0, p.X - r); y0 = System.Math.Min(y0, p.Y - r); z0 = System.Math.Min(z0, p.Z - r);
                 x1 = System.Math.Max(x1, p.X + r); y1 = System.Math.Max(y1, p.Y + r); z1 = System.Math.Max(z1, p.Z + r);
             }
-            bool uv = m.Uvs != null && m.Uvs.Length == v.Length / 3 * 2;
+            bool uv = m.Uvs != null && m.Uvs.Length == v.Length / 3 * 2, pictures = m.HasPictureUvs();
             Body? body = null;
             for (int i = 0; i + 2 < t.Length; i += 3)
             {
@@ -165,7 +207,7 @@ namespace OpenPlane.Core.Skin
                 for (int k = 0; k < 3; k++)
                 {
                     int q = t[i + k];
-                    piece.P.Add(new[] { v[q * 3], v[q * 3 + 1], v[q * 3 + 2], uv ? m.Uvs![q * 2] : -1.0, uv ? m.Uvs![q * 2 + 1] : -1.0 });
+                    piece.P.Add(new[] { v[q * 3], v[q * 3 + 1], v[q * 3 + 2], uv ? m.Uvs![q * 2] : -1.0, uv ? m.Uvs![q * 2 + 1] : -1.0, pictures ? m.PictureUvs![q * 2] : 0, pictures ? m.PictureUvs![q * 2 + 1] : 0 });
                 }
                 body.Near.Add(piece); body.AsItWas.Add(piece);
             }
@@ -188,11 +230,7 @@ namespace OpenPlane.Core.Skin
                 double? best = null;
                 foreach (var t in skin)
                 {
-                    double d = (t[1][1] - t[2][1]) * (t[0][0] - t[2][0]) + (t[2][0] - t[1][0]) * (t[0][1] - t[2][1]);
-                    if (System.Math.Abs(d) < 1e-14) continue;
-                    double u = ((t[1][1] - t[2][1]) * (a - t[2][0]) + (t[2][0] - t[1][0]) * (b - t[2][1])) / d, v = ((t[2][1] - t[0][1]) * (a - t[2][0]) + (t[0][0] - t[2][0]) * (b - t[2][1])) / d;
-                    if (u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6) continue;
-                    double z = u * t[0][2] + v * t[1][2] + (1 - u - v) * t[2][2];
+                    if (!(HeightOn(t, a, b) is double z)) continue;
                     if (System.Math.Abs(z - near) <= within && (best == null || System.Math.Abs(z - near) < System.Math.Abs(best.Value - near))) best = z;
                 }
                 return best;
@@ -215,6 +253,9 @@ namespace OpenPlane.Core.Skin
             }
             sides.Add(p => p[2] - (mid - deep)); sides.Add(p => mid + deep - p[2]);
             Body? host = null; double most = 0; int slot = 0;
+            // Where the window sits on the skin's own picture: its frame takes the colour there.
+            double[] spot = { 0, 0 }; double widest = 0;
+            var pieces = job.Kind == OpeningSpec.Hole && job.Doors > 0 ? new List<(Body, int, List<double[]>)>() : null;
             foreach (var b in bodies)
             {
                 double area = 0; int first = -1;
@@ -237,8 +278,11 @@ namespace OpenPlane.Core.Skin
                     }
                     if (gone || AreaOf(poly) < 1e-9) { left.Add(piece); continue; }
                     foreach (var ou in outside) if (AreaOf(ou) > 1e-10) left.Add(new Piece { P = ou.Select(p => p.Skip(3).ToArray()).ToList(), Slot = piece.Slot, Out = piece.Out, Mid = piece.Mid, Far = piece.Far });
-                    area += AreaOf(poly);
+                    double here = AreaOf(poly);
+                    area += here;
+                    if (here > widest) { widest = here; spot = new[] { poly.Average(p => p[8]), poly.Average(p => p[9]) }; }
                     if (first < 0) first = piece.Slot;
+                    pieces?.Add((b, piece.Slot, poly));
                     b.Cut = true;
                     if (job.Kind != OpeningSpec.Hole) b.Added.Add(new Piece { P = poly.Select(p => new[] { p[3], p[4], p[5], -1, -1 }).ToList(), Slot = SlotFor(b, job.Pane, glass), Out = piece.Out });
                 }
@@ -248,6 +292,7 @@ namespace OpenPlane.Core.Skin
             }
             if (host == null) return;
             job.Done = true;
+            if (pieces != null) MakeDoors(job, host, mid, deep, skin, pieces, glass);
 
             // The edge, with more points where the skin bends away between two corners.
             var edge = new List<double[]>();       // right, up, height
@@ -266,7 +311,7 @@ namespace OpenPlane.Core.Skin
             {
                 var o = Vec3.Cross(p[1] - p[0], p[2] - p[0]);
                 if (p.Length > 3 && o.Length < 1e-12) o = Vec3.Cross(p[2] - p[0], p[3] - p[0]);
-                var list = p.Select(q => new[] { q.X, q.Y, q.Z, -1, -1 }).ToList();
+                var list = p.Select(q => new[] { q.X, q.Y, q.Z, -1, -1, spot[0], spot[1] }).ToList();
                 if (Vec3.Dot(o, towards) < 0) list.Reverse();
                 host.Added.Add(new Piece { P = list, Slot = s });
             }
@@ -283,6 +328,15 @@ namespace OpenPlane.Core.Skin
                     Quad(inside, inward, World(a[0], a[1], a[2]), World(b[0], b[1], b[2]), World(b[0], b[1], floor), World(a[0], a[1], floor));
                 }
                 Quad(inside, w.Out, line.Select(p => World(p[0], p[1], floor)).ToArray());
+                if (job.Ribs && job.Kind == OpeningSpec.Hole) foreach (var (a0, a1, b0, b1, top) in Ribs(line, edge.Min(p => p[2]) - floor))
+                    for (int k = 0; k < 5; k++)
+                    {
+                        // A bar's top, its two long sides and its two ends.
+                        double f = floor, t = floor + top;
+                        if (k == 0) Quad(inside, w.Out, World(a0, b0, t), World(a1, b0, t), World(a1, b1, t), World(a0, b1, t));
+                        else if (k < 3) { double b = k == 1 ? b0 : b1; Quad(inside, Sideways(0, k == 1 ? -1 : 1), World(a0, b, f), World(a1, b, f), World(a1, b, t), World(a0, b, t)); }
+                        else { double a = k == 3 ? a0 : a1; Quad(inside, Sideways(k == 3 ? -1 : 1, 0), World(a, b0, f), World(a, b1, f), World(a, b1, t), World(a, b0, t)); }
+                    }
             }
             if (job.Frame > 0.001)
             {
@@ -321,7 +375,7 @@ namespace OpenPlane.Core.Skin
                 int slots = m.TriangleMaterials.Length == 0 ? 1 : m.TriangleMaterials.Max() + 1;
                 var table = m.Materials?.ToList() ?? new List<int>();
                 for (int s = table.Count; s < slots; s++) table.Add(s == 0 ? -1 : glass());
-                b.Mesh = m = new MeshData { Name = m.Name, Vertices = m.Vertices, Triangles = m.Triangles, TriangleMaterials = m.TriangleMaterials, Materials = table.ToArray(), Role = m.Role, Uvs = m.Uvs, Motion = m.Motion };
+                b.Mesh = m = new MeshData { Name = m.Name, Vertices = m.Vertices, Triangles = m.Triangles, TriangleMaterials = m.TriangleMaterials, Materials = table.ToArray(), Role = m.Role, Uvs = m.Uvs, PictureUvs = m.PictureUvs, Motion = m.Motion };
             }
             int at = Array.IndexOf(m.Materials!, material);
             if (at >= 0) return at;
@@ -332,9 +386,11 @@ namespace OpenPlane.Core.Skin
         private static MeshData Rebuilt(Body b)
         {
             var m = b.Mesh;
-            var v = new List<float>(m.Vertices); var uv = m.Uvs != null && m.Uvs.Length == m.Vertices.Length / 3 * 2 ? new List<float>(m.Uvs) : null;
+            float[] Was(float[] of) => b.Alone ? new float[0] : of;
+            var v = new List<float>(Was(m.Vertices)); var uv = m.Uvs != null && m.Uvs.Length == m.Vertices.Length / 3 * 2 ? new List<float>(Was(m.Uvs)) : null;
+            var seen = m.HasPictureUvs() ? new List<float>(Was(m.PictureUvs!)) : null;
             var t = new List<int>(m.Triangles.Length); var s = new List<int>(m.Triangles.Length / 3);
-            for (int i = 0; i + 2 < m.Triangles.Length; i += 3)
+            for (int i = 0; i + 2 < m.Triangles.Length && !b.Alone; i += 3)
             {
                 if (b.Taken.Contains(i / 3)) continue;
                 t.Add(m.Triangles[i]); t.Add(m.Triangles[i + 1]); t.Add(m.Triangles[i + 2]);
@@ -344,10 +400,10 @@ namespace OpenPlane.Core.Skin
             {
                 int start = v.Count / 3;
                 bool bare = p.P.Any(q => q[3] < 0);
-                foreach (var q in p.P) { v.Add((float)q[0]); v.Add((float)q[1]); v.Add((float)q[2]); if (uv != null) { uv.Add(bare ? -1 : (float)q[3]); uv.Add(bare ? -1 : (float)q[4]); } }
+                foreach (var q in p.P) { v.Add((float)q[0]); v.Add((float)q[1]); v.Add((float)q[2]); if (uv != null) { uv.Add(bare ? -1 : (float)q[3]); uv.Add(bare ? -1 : (float)q[4]); } if (seen != null) { seen.Add(q.Length > 5 ? (float)q[5] : 0); seen.Add(q.Length > 5 ? (float)q[6] : 0); } }
                 for (int k = 1; k + 1 < p.P.Count; k++) { t.Add(start); t.Add(start + k); t.Add(start + k + 1); s.Add(p.Slot); }
             }
-            return new MeshData { Name = m.Name, Vertices = v.ToArray(), Triangles = t.ToArray(), TriangleMaterials = s.ToArray(), Materials = m.Materials, Role = m.Role, Uvs = uv?.ToArray(), Motion = m.Motion };
+            return new MeshData { Name = m.Name, Vertices = v.ToArray(), Triangles = t.ToArray(), TriangleMaterials = s.ToArray(), Materials = m.Materials, Role = m.Role, Uvs = uv?.ToArray(), PictureUvs = seen?.ToArray(), Motion = m.Motion };
         }
 
         /// <summary>What of a polygon lies on a line's good side (0 and up), and what doesn't.</summary>

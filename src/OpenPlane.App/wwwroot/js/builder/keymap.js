@@ -8,6 +8,7 @@ export const COMMANDS = [
   ['undo', 'Undo', 'General', ['Ctrl+Z']],
   ['redo', 'Redo', 'General', ['Ctrl+Shift+Z', 'Ctrl+Y']],
   ['help', 'Keyboard and mouse cheat sheet', 'General', ['?', 'F1']],
+  ['find', 'Find a tool', 'General', ['F3']],
   ['add', 'Add a part', 'Object', ['Shift+A']],
   ['duplicate', 'Duplicate', 'Object', ['Shift+D']],
   ['delete', 'Delete', 'Object', ['X', 'Delete', 'Backspace']],

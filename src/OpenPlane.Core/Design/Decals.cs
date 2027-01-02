@@ -64,6 +64,27 @@ namespace OpenPlane.Core.Design
             return null;
         }
 
+        /// <summary>Pixel size of a PNG or JPEG, from its header; null when it can't be read.</summary>
+        public static (int width, int height)? Size(byte[]? b)
+        {
+            try
+            {
+                var kind = Kind(b);
+                if (kind == "png" && b!.Length >= 24) return At((b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19], (b[20] << 24) | (b[21] << 16) | (b[22] << 8) | b[23]);
+                for (int i = 2; kind == "jpg" && i + 9 < b!.Length;)
+                {
+                    if (b[i] != 0xFF) { i++; continue; }
+                    byte marker = b[i + 1];
+                    if (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) return At((b[i + 7] << 8) | b[i + 8], (b[i + 5] << 8) | b[i + 6]);
+                    i += marker == 0xFF ? 1 : 2 + ((b[i + 2] << 8) | b[i + 3]);
+                }
+            }
+            catch (IndexOutOfRangeException) { }
+            return null;
+
+            static (int, int)? At(int w, int h) => w > 0 && h > 0 ? (w, h) : ((int, int)?)null;
+        }
+
         /// <summary>
         /// The skin triangles a decal can land on: the body's outside meshes, and each wing panel as the game draws it.
         /// </summary>
@@ -71,7 +92,7 @@ namespace OpenPlane.Core.Design
         {
             foreach (var m in meshes ?? Enumerable.Empty<MeshData>())
             {
-                if (m == null || m.Role == MeshData.Interior || m.Motion != null) continue;   // (a moving piece would turn away from under it)
+                if (m == null || m.Role == MeshData.Interior || m.Motion != null || m.Covers?.Surface != null) continue;   // (a moving piece would turn away from under it)
                 var v = m.Vertices;
                 for (int t = 0; t + 2 < m.Triangles.Length; t += 3)
                 {
@@ -81,8 +102,12 @@ namespace OpenPlane.Core.Design
                 }
             }
             // The wings as the game draws them: the panel and its fixed strips (a moving surface would turn away from under a picture).
-            foreach (var w in (wings ?? Enumerable.Empty<WingPanel>()).Where(w => w != null))
+            var worn = CoverDef.Worn(meshes ?? Enumerable.Empty<MeshData>());
+            int at = -1;
+            foreach (var w in wings ?? Enumerable.Empty<WingPanel>())
             {
+                at++;
+                if (w == null || worn.Contains((at, -1))) continue;   // (its model is above)
                 var shape = new WingShape(w, false);
                 foreach (var m in w.Surfaces.Where(s => s.Inputs == null || s.Inputs.Count == 0).Select(s => shape.Surface(s, false)).Prepend(shape.Panel()))
                     for (int t = 0; t + 2 < m.Triangles.Count; t += 3)

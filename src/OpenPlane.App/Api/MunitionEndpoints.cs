@@ -16,6 +16,13 @@ public static class MunitionEndpoints
             return ApiJson.Ok(new { munition = MunitionDef.Start(kind) });
         });
 
+        // How the game's own stores look on a station, for the view.
+        app.MapGet("/api/munitions/store/{kind}", (string kind) =>
+        {
+            var mesh = StoreMesh.Build(kind) ?? throw new UserFacingException("OpenPlane has no picture of that kind of store.", 404);
+            return ApiJson.Ok(new { vertices = mesh.Vertices, triangles = mesh.Triangles, triangle_materials = mesh.TriangleMaterials, materials = StoreMesh.Materials(kind), diameter_m = StoreMesh.Diameter(kind) });
+        });
+
         app.MapPost("/api/munitions/look", async (HttpRequest req) =>
         {
             var m = (await ApiJson.Body<MunitionRequest>(req)).Munition ?? throw new UserFacingException("The request has no weapon.");

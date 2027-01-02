@@ -182,6 +182,11 @@ ol.steps { list-style: none; counter-reset: step; margin: 0; padding: 0; display
 ol.steps > li { counter-increment: step; position: relative; padding-left: 28px; min-height: 20px; line-height: 20px; }
 ol.steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; }
 
+.kind-list { display: grid; gap: 8px; }
+.kind { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 2px; cursor: pointer; }
+.kind:has(input:checked) { border-color: var(--red); background: var(--field); }
+.kind input { margin-top: 3px; flex: none; }
+.kind strong, .kind .small { display: block; }
 .notice { display: flex; gap: 10px; padding: 10px 12px; border-radius: 2px; background: var(--field); align-items: flex-start; border-left: 3px solid var(--line-strong); }
 .notice .i { margin-top: 1px; }
 .draft-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -284,6 +289,7 @@ code, .code { font-family: var(--mono); font-size: 12.5px; background: var(--fie
 .gauge .v { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 15px; white-space: nowrap; }
 .gauge .v small { font-size: 11.5px; color: var(--muted); margin-left: 2px; }
 .checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.checks.wrong { margin-bottom: 14px; }
 .checks li { display: flex; gap: 9px; align-items: flex-start; font-size: 13px; }
 .checks li .i { margin-top: 1px; }
 .checks li.good .i { color: var(--ok); } .checks li.note .i { color: var(--muted); }
@@ -410,3 +416,11 @@ code, .code { font-family: var(--mono); font-size: 12.5px; background: var(--fie
 .keys-row { display: flex; align-items: center; gap: 8px; padding: 2px 0; font-size: 13px; }
 .keys-label { flex: 1; min-width: 0; }
 .keys-btn kbd { pointer-events: none; }
+
+/* ---------------------------------------------------------------- earlier versions */
+.version-list { display: flex; flex-direction: column; gap: 6px; overflow: auto; max-height: min(560px, calc(100vh - 260px)); scrollbar-width: thin; }
+.version { display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 6px; background: var(--field); border: 1px solid var(--line); border-radius: 3px; }
+.version img { width: 112px; height: 63px; object-fit: contain; background: var(--bg); border-radius: 2px; flex: none; }
+.version .what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.version.busy { opacity: .6; pointer-events: none; }
+@media (max-width: 720px) { .version { flex-wrap: wrap; } .version .what { flex-basis: calc(100% - 130px); } }

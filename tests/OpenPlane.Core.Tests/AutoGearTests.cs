@@ -10,6 +10,23 @@ namespace OpenPlane.Core.Tests
         private readonly ITestOutputHelper _out;
         public AutoGearTests(ITestOutputHelper o) => _out = o;
 
+        /// <summary>The light fighter fell onto its wing turning off the runway: its main wheels stood 1.2 m apart.</summary>
+        [Fact]
+        public void ThePlaneStandsWideEnoughToTurnOnTheGround()
+        {
+            foreach (var t in Templates.All)
+            {
+                var s = t.Create();
+                if (s.Fuselages.Count == 0 || s.Wings.Count == 0) continue;
+                s.Gear = GearPlacer.AutoPlace(s);
+                var made = DesignGenerator.Generate(s, null); var cg = OpenPlane.Core.Physics.FlightModel.Analyze(made.Design, made.Meshes).CenterOfMass;
+                var nose = s.Gear.Single(g => g.Kind == "nose"); var main = s.Gear.Single(g => g.Kind == "main");
+                double high = cg[1] - GearPlacer.GroundLevel(made.Design)!.Value, angle = GearPlacer.TipOver(nose.Position[2], main.Position[2], main.Position[0], cg[2], high);
+                _out.WriteLine($"{t.Id}: main wheels {2 * main.Position[0]:0.00} m apart, legs {main.StrutLength:0.00} m, centre of gravity {high:0.00} m up, tips at {angle:0} degrees");
+                Assert.True(angle < 63, $"{t.Id} tips over in a turn: {angle:0} degrees");
+            }
+        }
+
         /// <summary>A rail at the wingtip is no body: it must not pull the main legs out along the wing.</summary>
         [Fact]
         public void DetailsAtTheWingtipDontMoveTheLegs()

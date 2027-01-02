@@ -15,7 +15,8 @@ namespace OpenPlane.Core.Builder
         {
             new PlaneTemplate("heli-scout", "Light helicopter", "A light scout on skids: one engine, a two-blade rotor and a tail rotor. Nimble and cheap.", LightHelicopter),
             new PlaneTemplate("heli-utility", "Utility helicopter", "A twin-engine utility helicopter with a four-blade rotor and a ducted-fan tail, for troops and cargo.", UtilityHelicopter),
-            new PlaneTemplate("heli-attack", "Attack helicopter", "A tandem-seat attack helicopter: twin engines, a chin cannon and stub wings with four pylons.", AttackHelicopter),
+            PlaneTemplate.Finished("heli-attack", "Attack helicopter", "A tandem-seat attack helicopter: twin engines, a chin cannon and stub wings with four pylons.", AttackHelicopter),
+            PlaneTemplate.Finished("heli-transport", "Transport helicopter", "A big transport with two rotors, one at each end, a long cabin between them, a ramp at the back and four legs.", UtilityHelicopter),
         };
 
         public static PlaneTemplate? FindHelicopter(string id) => System.Linq.Enumerable.FirstOrDefault(Helicopters, t => t.Id == id);

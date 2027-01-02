@@ -26,7 +26,8 @@ namespace OpenPlane.Mod
             public readonly List<int> Keys = new List<int>();
         }
 
-        internal const int PaintKey = -1, LegacyGlassKey = -2, BayKey = -3;
+        internal const int PaintKey = -1, LegacyGlassKey = -2, BayKey = -3, BayRibKey = -4, BayRailKey = -5, BayPipeKey = -6;
+        private static bool IsBay(int key) => key <= BayKey && key >= BayPipeKey;
 
         /// <summary>Faces meeting at more than this angle keep a hard edge; gentler ones are shaded smooth, as in Flyout.</summary>
         private const float CreaseDeg = 50f;
@@ -40,8 +41,12 @@ namespace OpenPlane.Mod
             public bool Empty => V.Count == 0 && _pieces.Count == 0;
             /// <summary>For each triangle: no skin detail (interiors, wheels and other small pieces).</summary>
             private readonly List<bool> _plain = new List<bool>();
-            public void Add(int key, Vector3 a, Vector3 b, Vector3 c, bool plain = false)
+            /// <summary>Where the triangles whose material has pictures lie on them, by triangle.</summary>
+            private readonly Dictionary<int, (Vector2 a, Vector2 b, Vector2 c)> _pictures = new Dictionary<int, (Vector2, Vector2, Vector2)>();
+            public void Add(int key, Vector3 a, Vector3 b, Vector3 c, bool plain = false, (Vector2 a, Vector2 b, Vector2 c)? picture = null)
             {
+                // (On a part without places of its own the pictures repeat every so many metres.)
+                if (Pictured.Contains(key)) { var n = Vector3.Cross(b - a, c - a); float k = 1f / (float)MaterialDef.PictureM; _pictures[_plain.Count] = picture ?? (SkinUv(a, n) * k, SkinUv(b, n) * k, SkinUv(c, n) * k); }
                 _plain.Add(plain);
                 if (!T.TryGetValue(key, out var list)) T[key] = list = new List<int>();
                 int i = V.Count;
@@ -105,6 +110,7 @@ namespace OpenPlane.Mod
                 var uv = new List<Vector2>(V.Count);
                 for (int i = 0; i < V.Count; i += 3)
                 {
+                    if (_pictures.TryGetValue(i / 3, out var on)) { uv.Add(on.a); uv.Add(on.b); uv.Add(on.c); continue; }
                     var n = Vector3.Cross(V[i + 1] - V[i], V[i + 2] - V[i]);
                     for (int k = 0; k < 3; k++) uv.Add(_plain[i / 3] ? new Vector2((float)SkinTexture.PlainAt, (float)SkinTexture.PlainAt) : SkinUv(V[i + k], n));
                 }
@@ -112,12 +118,12 @@ namespace OpenPlane.Mod
                 var tris = T.ToDictionary(k => k.Key, k => new List<int>(k.Value));
                 foreach (var (key, m) in _pieces)
                 {
-                    int at = points.Count;
+                    int at = points.Count; float scale = Pictured.Contains(key) ? 1f / (float)MaterialDef.PictureM : 1f;
                     for (int i = 0; i + 2 < m.Positions.Count; i += 3)
                     {
                         points.Add(new Vector3(m.Positions[i], m.Positions[i + 1], m.Positions[i + 2]));
                         normals.Add(new Vector3(m.Normals[i], m.Normals[i + 1], m.Normals[i + 2]));
-                        uv.Add(new Vector2(m.Uvs[i / 3 * 2], m.Uvs[i / 3 * 2 + 1]));
+                        uv.Add(new Vector2(m.Uvs[i / 3 * 2], m.Uvs[i / 3 * 2 + 1]) * scale);
                     }
                     if (!tris.TryGetValue(key, out var list)) tris[key] = list = new List<int>();
                     foreach (int i in m.Triangles) list.Add(at + i);
@@ -184,10 +190,18 @@ namespace OpenPlane.Mod
         internal static List<MeshData> LastSkin = new List<MeshData>();
         /// <summary>The painted wing pieces of the last <see cref="Build"/>, each with the moving piece it belongs to ("" for the fixed wings).</summary>
         internal static List<(string key, SkinMesh mesh, PaintPatch paint)> LastWingPaint = new List<(string, SkinMesh, PaintPatch)>();
+        /// <summary>The models that wings of the last <see cref="Build"/> wear, with the piece each is on ("" for the fixed wings).</summary>
+        internal static List<(string key, MeshData mesh)> LastWingCovers = new List<(string, MeshData)>();
+        /// <summary>Whether a wing panel of the last <see cref="Build"/> is drawn by a model.</summary>
+        internal static bool WearsModel(int wing) => LastWingCovers.Any(c => c.mesh.Covers!.Wing == wing && c.mesh.Covers.Surface == null);
+
+        /// <summary>The palette entries of the plane being drawn that have pictures of their own.</summary>
+        private static HashSet<int> Pictured = new HashSet<int>();
 
         /// <summary>Exterior body, interior pieces and wings, each grouped by material. Moving surfaces go to <see cref="LastMoving"/>.</summary>
         public static (Group body, Group interior, Group wings) Build(AircraftDesign design, List<MeshData> meshes)
         {
+            Pictured = new HashSet<int>((design.Materials ?? new List<MaterialDef>()).Select((m, i) => (m, i)).Where(x => x.m.Kind != MaterialDef.Glass && x.m.Pictures().Any()).Select(x => x.i));
             var body = new Builder(); var interior = new Builder(); var wings = new Builder();
             var moving = new List<(string key, Builder b, Vector3 a, Vector3 c)>();
             // A jump jet's nozzles swing down, each on a pivot of its own.
@@ -209,12 +223,12 @@ namespace OpenPlane.Mod
             {
                 var bay = LastBays[bi];
                 if (!bay.HasDoors) continue;
-                AddMesh(body, bay.Inside, true, BayKey);
-                foreach (var (side, skin, inner, a, c) in new[] { ("L", bay.Left, bay.LeftInside, bay.LeftHingeA, bay.LeftHingeB), ("R", bay.Right, bay.RightInside, bay.RightHingeA, bay.RightHingeB) })
+                AddMesh(body, bay.Inside, true, BayKey); AddMesh(body, bay.Ribs, true, BayRibKey); AddMesh(body, bay.Rails, true, BayRailKey); AddMesh(body, bay.Pipes, true, BayPipeKey);
+                foreach (var (side, skin, inner, ribs, a, c) in new[] { ("L", bay.Left, bay.LeftInside, bay.LeftRibs, bay.LeftHingeA, bay.LeftHingeB), ("R", bay.Right, bay.RightInside, bay.RightRibs, bay.RightHingeA, bay.RightHingeB) })
                 {
                     var door = new Builder();
                     foreach (var m in skin) AddMesh(door, m, false);
-                    AddMesh(door, inner, true, BayKey);
+                    AddMesh(door, inner, true, BayKey); AddMesh(door, ribs, true, BayRibKey);
                     moving.Add(($"bay{bi}{side}", door, new Vector3((float)a[0], (float)a[1], (float)a[2]), new Vector3((float)c[0], (float)c[1], (float)c[2])));
                 }
             }
@@ -237,6 +251,7 @@ namespace OpenPlane.Mod
             for (int mi = 0; mi < meshes.Count; mi++)
             {
                 var m = meshes[mi];
+                if (m.Role == MeshData.Cover && m.Covers?.Wing != null) continue;   // (drawn with its wing below)
                 if (m.Motion == null) { still.Add(m); continue; }
                 var b = new Builder();
                 AddMesh(b, m, IsPlain(m));
@@ -245,6 +260,13 @@ namespace OpenPlane.Mod
                 LastMovers.Add(m);
             }
             LastMoverIndex = LastMovers.Select(m => meshes.IndexOf(m)).ToList();
+            var looks = meshes.Where(m => m.Role == MeshData.Cover && m.Covers?.Wing != null).ToList();
+            var worn = CoverDef.Worn(looks);
+            LastWingCovers = new List<(string, MeshData)>();
+            void Wear(Builder on, string key, int wing, int? surface)
+            {
+                foreach (var m in looks.Where(m => m.Covers!.Wing == wing && m.Covers.Surface == surface)) { AddMesh(on, m, IsPlain(m)); LastWingCovers.Add((key, m)); }
+            }
             meshes = still;
             LastSkin = meshes;
             foreach (var m in meshes)
@@ -254,7 +276,7 @@ namespace OpenPlane.Mod
             Vector3 V3(double[] p) => new Vector3((float)p[0], (float)p[1], (float)p[2]);
             LastShapes = WingShape.Of(design);
             LastWingPaint = new List<(string, SkinMesh, PaintPatch)>();
-            LastLivery = design.Paint?.StockLivery == true || design.Materials == null || design.Materials.Count == 0;
+            LastLivery = DesignMaterials.WearsStockLivery(design);
             for (int wi = 0; wi < design.Wings.Count; wi++)
             {
                 var w = design.Wings[wi];
@@ -275,8 +297,10 @@ namespace OpenPlane.Mod
                     moving.Add(($"w{wi}", panelB, Vector3.Lerp(V3(w.RootLeading), V3(w.RootTrailing), 0.25f), Vector3.Lerp(V3(w.TipLeading), V3(w.TipTrailing), 0.25f)));
                 }
                 var panelMesh = LastShapes[wi].Panel();
-                panelB.Add(wk, panelMesh);
-                if (w.Paint != null) LastWingPaint.Add((wholePanel || tilts ? $"w{wi}" : "", panelMesh, w.Paint));
+                bool wears = worn.Contains((wi, -1));
+                if (wears) Wear(panelB, wholePanel || tilts ? $"w{wi}" : "", wi, null);
+                else panelB.Add(wk, panelMesh);
+                if (w.Paint != null && !wears) LastWingPaint.Add((wholePanel || tilts ? $"w{wi}" : "", panelMesh, w.Paint));
                 for (int si = 0; si < w.Surfaces.Count; si++)
                 {
                     var s = w.Surfaces[si];
@@ -289,6 +313,11 @@ namespace OpenPlane.Mod
                         turns = true;
                         bool lead = s.Edge == "leading";
                         moving.Add(($"w{wi}s{si}", target, V3(lead ? s.RootTrailing : s.RootLeading), V3(lead ? s.TipTrailing : s.TipLeading)));
+                    }
+                    if (CoverDef.Wears(worn, w, wi, si))
+                    {
+                        if (turns) Wear(target, $"w{wi}s{si}", wi, si);
+                        continue;   // (a fixed strip is in the panel's model)
                     }
                     var strip = LastShapes[wi].Surface(s, turns);
                     target.Add(s.Material ?? wk, strip);
@@ -308,11 +337,13 @@ namespace OpenPlane.Mod
         {
             var v = m.Vertices; var t = m.Triangles;
             Vector3 P(int k) => new Vector3(v[k * 3], v[k * 3 + 1], v[k * 3 + 2]);
+            var on = material == null && m.HasPictureUvs() ? m.PictureUvs : null;
+            Vector2 On(int k) => new Vector2(on![k * 2], on[k * 2 + 1]);
             for (int i = 0; i + 2 < t.Length; i += 3)
             {
                 int slot = m.TriangleMaterials != null && i / 3 < m.TriangleMaterials.Length ? m.TriangleMaterials[i / 3] : 0;
                 int key = material ?? (m.Materials != null && slot >= 0 && slot < m.Materials.Length ? m.Materials[slot] : slot == 0 ? PaintKey : LegacyGlassKey);
-                target.Add(key, P(t[i]), P(t[i + 1]), P(t[i + 2]), plain);
+                target.Add(key, P(t[i]), P(t[i + 1]), P(t[i + 2]), plain, on == null ? ((Vector2, Vector2, Vector2)?)null : (On(t[i]), On(t[i + 1]), On(t[i + 2])));
             }
         }
 
@@ -333,7 +364,7 @@ namespace OpenPlane.Mod
 
         /// <summary>Whether a palette key is drawn as the plane's paint (as opposed to glass or a light).</summary>
         public static bool IsPaint(AircraftDesign d, int key)
-            => key != LegacyGlassKey && key != BayKey && (key == PaintKey || DesignMaterials.At(d, key).Kind == MaterialDef.Paint);
+            => key != LegacyGlassKey && !IsBay(key) && (key == PaintKey || DesignMaterials.At(d, key).Kind == MaterialDef.Paint);
 
         /// <summary>A mesh with only some of another's submeshes (sharing its points).</summary>
         public static Mesh Subset(Mesh source, IList<int> submeshes, string name)
@@ -393,6 +424,37 @@ namespace OpenPlane.Mod
             return b.Build(name, LastUvBounds, LastLivery);
         }
 
+        /// <summary>
+        /// The model a wing wears, shared out over the parts the wing is made of in the game (root to tip, from <paramref name="root"/> to
+        /// <paramref name="tip"/>): each triangle goes with the part it lies on, so what breaks off takes its look along.
+        /// </summary>
+        internal static List<MeshData> CoverPieces(int wing, int part, int parts, Vector3 root, Vector3 tip)
+        {
+            var along = tip - root; float full = Mathf.Max(1e-6f, along.sqrMagnitude);
+            var made = new List<MeshData>();
+            foreach (var (_, m) in LastWingCovers.Where(c => c.mesh.Covers!.Wing == wing && c.mesh.Covers.Surface == null))
+            {
+                if (parts < 2) { made.Add(m); continue; }
+                var t = new List<int>(); var slots = new List<int>(); var v = m.Vertices;
+                for (int i = 0; i + 2 < m.Triangles.Length; i += 3)
+                {
+                    int a = m.Triangles[i] * 3, b = m.Triangles[i + 1] * 3, c = m.Triangles[i + 2] * 3;
+                    var mid = new Vector3(v[a] + v[b] + v[c], v[a + 1] + v[b + 1] + v[c + 1], v[a + 2] + v[b + 2] + v[c + 2]) / 3f;
+                    if (Mathf.Clamp((int)(Mathf.Clamp01(Vector3.Dot(mid - root, along) / full) * parts), 0, parts - 1) != part) continue;
+                    t.Add(m.Triangles[i]); t.Add(m.Triangles[i + 1]); t.Add(m.Triangles[i + 2]); slots.Add(i / 3 < m.TriangleMaterials.Length ? m.TriangleMaterials[i / 3] : 0);
+                }
+                if (t.Count > 0) made.Add(new MeshData { Name = m.Name, Vertices = v, Triangles = t.ToArray(), TriangleMaterials = slots.ToArray(), Materials = m.Materials, Role = m.Role, Uvs = m.Uvs, PictureUvs = m.PictureUvs });
+            }
+            return made;
+        }
+
+        internal static Group CoverGroup(List<MeshData> pieces, string name)
+        {
+            var b = new Builder();
+            foreach (var m in pieces) AddMesh(b, m, false);
+            return b.Build(name, LastUvBounds, LastLivery);
+        }
+
         /// <summary>The painted skin of parts of one wing panel (see <see cref="WingPieces"/>), with its places on the paint sheet.</summary>
         internal static List<(SkinMesh mesh, PaintPatch paint)> WingPiecePaint(WingPanel w, int wing, IEnumerable<Vector3[]> quads)
         {
@@ -446,10 +508,22 @@ namespace OpenPlane.Mod
 
             public bool CanPaint => _lit != null;
 
+            /// <summary>The plane's pictures by name, for materials that have some.</summary>
+            public IReadOnlyDictionary<string, byte[]>? Images;
+
+            /// <summary>A bay's inside: nearly white unless the design says otherwise, its frames a shade darker, its rails dark and its pipes bare metal.</summary>
+            private Material Bay(AircraftDesign d, int key)
+            {
+                if (key == BayRailKey) return Solid(new Color(0.16f, 0.17f, 0.18f), 0.3f, 0.35f);
+                if (key == BayPipeKey) return Solid(new Color(0.42f, 0.43f, 0.43f), 0.7f, 0.5f);
+                var own = d.BayDoors?.Color; var c = own != null && own.Length >= 3 ? new Color((float)own[0], (float)own[1], (float)own[2]) : new Color(0.78f, 0.79f, 0.77f);
+                return Solid(key == BayRibKey ? new Color(c.r * 0.8f, c.g * 0.8f, c.b * 0.8f) : c, 0f, 0.35f);
+            }
+
             /// <summary>The material for a palette key. <paramref name="stockLivery"/> keeps the stock skin for paint.</summary>
             public Material For(AircraftDesign d, int key, bool stockLivery, bool twoSided)
             {
-                if (key == BayKey) return _lit != null ? Solid(new Color(0.78f, 0.79f, 0.77f), 0f, 0.35f) : _skin!;   // bays are white inside
+                if (IsBay(key)) return _lit != null ? Bay(d, key) : _skin!;
                 var def = key == LegacyGlassKey ? DesignMaterials.GlassOf(d) : DesignMaterials.At(d, key);
                 if (def.Kind == MaterialDef.Paint && (stockLivery || _lit == null) && _skin != null) return _skin;
                 string id = $"{d.Id}|{key}|{twoSided}|{stockLivery}";
@@ -464,7 +538,8 @@ namespace OpenPlane.Mod
                     if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", (float)def.Metallic);
                     if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", (float)def.Smoothness);
                     if (m.HasProperty("_Glossiness")) m.SetFloat("_Glossiness", (float)def.Smoothness);
-                    if (!twoSided && !stockLivery) AddSkin(m, def, c, SkinTextures.Get(DesignMaterials.SkinOf(d, def), DesignMaterials.WearOf(d)));
+                    if (def.Pictures().Any()) { if (!stockLivery) MaterialPictures.Lay(m, def, c, Images); }
+                    else if (!twoSided && !stockLivery) AddSkin(m, def, c, SkinTextures.Get(DesignMaterials.SkinOf(d, def), DesignMaterials.WearOf(d)));
                     if (def.Kind == MaterialDef.Light)
                     {
                         m.EnableKeyword("_EMISSION");
@@ -571,7 +646,7 @@ namespace OpenPlane.Mod
                 return m;
             }
 
-            private static void SetColor(Material m, Color c)
+            internal static void SetColor(Material m, Color c)
             {
                 if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", c);
                 if (m.HasProperty("_Color")) m.SetColor("_Color", c);
@@ -719,6 +794,8 @@ namespace OpenPlane.Mod
                                     made.Add(pr.gameObject);
                                 }
                                 root.gameObject.AddComponent<PageCycler>().Pages = made.ToArray();
+                                var turn = root.gameObject.AddComponent<CockpitControl>();
+                                turn.Works = "page"; turn.Size = size;
                             }
                         }
                         catch (Exception e) { Plugin.Log.LogWarning($"Cockpit display \"{ins.Name}\" left plain: {e.Message}"); }
@@ -749,7 +826,7 @@ namespace OpenPlane.Mod
                         foreach (var (key, mesh) in LeverMesh.Build(ins.Reads, ins.Size))
                             Part(root, "lever " + key, FlatMesh(mesh), key == "light" ? leverLight : key == "metal" ? leverMetal : key == "red" ? leverRed : leverDark, Vector3.zero, Quaternion.identity);
                         if (!string.IsNullOrEmpty(ins.Reads))
-                            try { AddLeverMotion(root, ins.Reads!); } catch (Exception e) { Plugin.Log.LogWarning($"Lever \"{ins.Name}\" left still: {e.Message}"); }
+                            try { AddLeverMotion(root, ins.Reads!, size); } catch (Exception e) { Plugin.Log.LogWarning($"Lever \"{ins.Name}\" left still: {e.Message}"); }
                         break;
                 }
                 n++;
@@ -1067,6 +1144,7 @@ namespace OpenPlane.Mod
         private List<Mesh>? _stockBlur;
         private float _rpm, _radius;
         private bool _blurred = true, _ready;
+        private string _why = "";
 
         private void Start()
         {
@@ -1097,8 +1175,13 @@ namespace OpenPlane.Mod
             var meshes = t0.Field("propDiscMeshes").GetValue<List<Mesh>>();
             var stockDisc = t0.Field("propDisc").GetValue<MeshFilter>();
             var mat = stockDisc != null && stockDisc.GetComponent<Renderer>() is Renderer sr ? sr.sharedMaterial : null;
-            if (meshes == null || meshes.Count == 0 || mat == null || meshes.Any(m => m == null)) return;
-            float stockRadius = meshes.Max(m => Mathf.Max(m.bounds.extents.x, m.bounds.extents.y));
+            // (The first one may be empty: that is where the blades show.)
+            if (meshes == null || mat == null || meshes.All(m => m == null))
+            {
+                _why = $" ({(meshes == null ? "no list of discs" : meshes.Count + " discs, " + meshes.Count(m => m == null) + " empty")}, {(stockDisc == null ? "no disc object" : mat == null ? "no material" : "material")})";
+                return;
+            }
+            float stockRadius = meshes.Where(m => m != null).Max(m => Mathf.Max(m.bounds.extents.x, m.bounds.extents.y));
             if (!(stockRadius > 0.05f)) return;
             _stockBlur = meshes;
             var r = _disc.GetComponent<Renderer>();
@@ -1127,7 +1210,7 @@ namespace OpenPlane.Mod
             {
                 try { Init(); } catch (Exception e) { Plugin.Log.LogWarning("OpenPlane propeller: " + e.Message); }
                 StockPieces.Once(_aircraft, "propeller", $"its propeller turns with the engine ({_bladeRenderers.Length} blades, " +
-                                 (_stockBlur != null ? $"the stock plane's {_stockBlur.Count} blur discs" : "a plain blur disc") + ")");
+                                 (_stockBlur != null ? $"the stock plane's {_stockBlur.Count} blur discs" : "a plain blur disc" + _why) + ")");
             }
             float ratio = 0f;
             try { ratio = InstrumentDriver.EngineShare(_aircraft); } catch { }

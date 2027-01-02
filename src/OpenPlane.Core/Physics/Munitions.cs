@@ -35,6 +35,10 @@ namespace OpenPlane.Core.Physics
         /// <summary>From 5 km up at 900 km/h: the fastest it gets (m/s) and how far it reaches (km).</summary>
         public double TopSpeed { get; set; }
         public double RangeKm { get; set; }
+        /// <summary>Its flight from there: km flown, speed (m/s), seconds, the hardest turn it still manages (g). Empty for a bomb.</summary>
+        public List<double[]> Path { get; set; } = new List<double[]>();
+        /// <summary>How far away a target running straight away at 900 km/h may be for it to still catch up.</summary>
+        public double ChaseKm { get; set; }
         public double GLimit { get; set; }
         public double Blast { get; set; }
         public double Pierce { get; set; }
@@ -153,13 +157,22 @@ namespace OpenPlane.Core.Physics
             }
             else
             {
-                (reach, r.TopSpeed) = Fly(r.MassKg, r.Motors, r.FinAreaM2, r.DragAreaM2);
+                var flown = new List<double[]>();
+                (reach, r.TopSpeed) = Fly(r.MassKg, r.Motors, r.FinAreaM2, r.DragAreaM2, flown);
+                r.Path = flown;
                 stock = Fly(s.MassKg, s.Motors, s.FinAreaM2, s.DragAreaM2).reach;
             }
             // The seeker sets how far it is any use: a heat seeker built huge still has to see its target.
             double most = m.Kind == MunitionDef.Heat ? 2 : m.Unpowered ? 4 : 2.5;
             r.RangeKm = s.RangeM * System.Math.Max(0.1, System.Math.Min(most, stock > 0 ? reach / stock : 1)) / 1000;
 
+            if (r.Path.Count > 0)
+            {
+                // The game counts reach by the stock weapon it is set against: the drawn flight ends there too.
+                double fit = reach > 0 ? r.RangeKm * 1000 / reach : 1;
+                foreach (var p in r.Path) { p[0] = System.Math.Round(p[0] * fit / 1000, 3); p[1] = System.Math.Round(p[1], 1); p[2] = System.Math.Round(p[2] * fit, 2); p[3] = System.Math.Round(System.Math.Min(m.GLimit, p[3]), 1); }
+                r.ChaseKm = System.Math.Round(System.Math.Min(r.RangeKm, r.Path.Max(p => p[0] - LaunchSpeed * p[2] / 1000)), 2);
+            }
             r.Blast = r.WarheadKg * (m.Piercing ? 0.75 : 1);
             r.Pierce = m.Piercing ? System.Math.Min(4000, 900 * System.Math.Pow(r.WarheadKg, 0.25)) : s.Kind == MunitionDef.Heat || s.Kind == MunitionDef.Radar ? 400 : System.Math.Min(500, 25 * System.Math.Sqrt(r.WarheadKg));
             r.PriceM = s.PriceM * System.Math.Pow(r.MassKg / s.MassKg, 0.6) * System.Math.Pow(System.Math.Max(0.2, r.RangeKm * 1000 / s.RangeM), 0.35)
@@ -175,9 +188,9 @@ namespace OpenPlane.Core.Physics
         }
 
         /// <summary>Flies it level from 5 km at 250 m/s until it is slower than 200 m/s: how far it got and its top speed.</summary>
-        private static (double reach, double top) Fly(double mass, (double thrust, double burn, double fuel)[] motors, double area, double dragArea)
+        private static (double reach, double top) Fly(double mass, (double thrust, double burn, double fuel)[] motors, double area, double dragArea, List<double[]>? path = null)
         {
-            double rho = Density(LaunchHeight), v = LaunchSpeed, x = 0, t = 0, top = v, dt = 0.05, left = motors.Sum(q => q.burn);
+            double next = 0, rho = Density(LaunchHeight), v = LaunchSpeed, x = 0, t = 0, top = v, dt = 0.05, left = motors.Sum(q => q.burn);
             while (t < 1500)
             {
                 double at = t, thrust = 0;
@@ -187,10 +200,12 @@ namespace OpenPlane.Core.Physics
                 double q0 = 0.5 * rho * v * v, cl = mass * 9.81 / (q0 * area);
                 v += (thrust - q0 * (own + area * 0.35 * cl * cl)) / mass * dt;
                 x += v * dt; t += dt; top = System.Math.Max(top, v);
+                if (path != null && t >= next) { path.Add(new[] { x, v, t, 0.5 * rho * v * v * area / (mass * 9.81) }); next = t + System.Math.Max(0.5, t / 25); }
                 if (v < 200 && t > left) break;
                 if (v < 80) break;
                 if (t > 30) dt = 0.25;
             }
+            path?.Add(new[] { x, v, t, 0.5 * rho * v * v * area / (mass * 9.81) });
             return (x, top);
         }
 

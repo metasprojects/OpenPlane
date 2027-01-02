@@ -17,6 +17,8 @@ Directory.Build.local.props
 # Generated planes (examples live in docs/examples when we add them)
 *.oplane
 !docs/examples/*.oplane
+# The planes that come with OpenPlane, finished
+!src/OpenPlane.Planes/*.oplane
 
 # Local tool settings (dev previews)
 .claude/

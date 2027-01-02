@@ -17,6 +17,9 @@ namespace OpenPlane.Core.Builder
 
         private void Tri(int a, int b, int c, int mat) { _t.Add(a); _t.Add(b); _t.Add(c); _m.Add(mat); }
 
+        /// <summary>Everything of another one, moved sideways.</summary>
+        public void Add(SolidMesh other, double x, double y) { int first = _v.Count; foreach (var v in other._v) _v.Add(new Vec3(v.X + x, v.Y + y, v.Z)); foreach (int i in other._t) _t.Add(first + i); _m.AddRange(other._m); }
+
         /// <summary>A closed turned body, its rings running from the nose back.</summary>
         public void Lathe(List<(double z, double r, int mat)> rings, int sides)
         {
@@ -57,14 +60,17 @@ namespace OpenPlane.Core.Builder
         }
 
         /// <summary>A closed body through outlines with the same number of points, one after another.</summary>
-        public void Loft(IList<Vec3[]> cuts, IList<int> mats)
+        public void Loft(IList<Vec3[]> cuts, IList<int> mats) => Loft(cuts, (i, _) => mats[System.Math.Min(i, mats.Count - 1)]);
+
+        /// <summary>The same with a material for each side: of the stretch from cut i on, between the outline's points k and k + 1.</summary>
+        public void Loft(IList<Vec3[]> cuts, System.Func<int, int, int> mat)
         {
             int first = _v.Count, n = cuts[0].Length;
             foreach (var c in cuts) _v.AddRange(c);
             Vec3 Mid(int i) => cuts[i].Aggregate(Vec3.Zero, (x, q) => x + q) / n;
-            void Out(int a, int b, int c, Vec3 from, int mat)
+            void Out(int a, int b, int c, Vec3 from, int of)
             {
-                if (Vec3.Dot(Vec3.Cross(_v[b] - _v[a], _v[c] - _v[a]), (_v[a] + _v[b] + _v[c]) / 3 - from) < 0) Tri(a, c, b, mat); else Tri(a, b, c, mat);
+                if (Vec3.Dot(Vec3.Cross(_v[b] - _v[a], _v[c] - _v[a]), (_v[a] + _v[b] + _v[c]) / 3 - from) < 0) Tri(a, c, b, of); else Tri(a, b, c, of);
             }
             for (int i = 0; i + 1 < cuts.Count; i++)
             {
@@ -72,11 +78,11 @@ namespace OpenPlane.Core.Builder
                 for (int k = 0; k < n; k++)
                 {
                     int a = first + i * n + k, b = first + i * n + (k + 1) % n, c = b + n, d = a + n;
-                    Out(a, b, c, mid, mats[i]); Out(a, c, d, mid, mats[i]);
+                    Out(a, b, c, mid, mat(i, k)); Out(a, c, d, mid, mat(i, k));
                 }
             }
             var middle = (Mid(0) + Mid(cuts.Count - 1)) / 2;
-            for (int k = 1; k + 1 < n; k++) { Out(first, first + k, first + k + 1, middle, mats[0]); int e = first + (cuts.Count - 1) * n; Out(e, e + k, e + k + 1, middle, mats[mats.Count - 1]); }
+            for (int k = 1; k + 1 < n; k++) { Out(first, first + k, first + k + 1, middle, mat(0, k)); int e = first + (cuts.Count - 1) * n; Out(e, e + k, e + k + 1, middle, mat(cuts.Count - 1, k)); }
         }
 
         /// <summary>A solid whose faces all look away from its middle.</summary>

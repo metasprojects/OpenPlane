@@ -20,11 +20,15 @@ public sealed class OpenPlaneServices
         Steam = new SteamLocator();
         Paths = new AppPaths(options, Settings, Steam, DataDir);
         Flyout = new FlyoutLibrary(Paths);
-        Planes = new PlaneLibrary(Paths);
+        Versions = new VersionStore(Paths);
+        Planes = new PlaneLibrary(Paths, Versions);
         Meshes = new MeshStore();
         Drafts = new DraftStore(Paths);
         Parts = new PartStore(Paths);
+        Engines = new EngineStore(Paths);
         References = new ReferenceStore(Path.Combine(Paths.CacheDir, "References"));
+        Models = new ModelStore(Path.Combine(Paths.CacheDir, "Models"));
+        Blender = new BlenderFolder(DataDir);
         Jobs = new JobManager();
         Shell = new SystemShell(options.NoExternal);
         Http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
@@ -44,11 +48,15 @@ public sealed class OpenPlaneServices
     public SteamLocator Steam { get; }
     public AppPaths Paths { get; }
     public FlyoutLibrary Flyout { get; }
+    public VersionStore Versions { get; }
     public PlaneLibrary Planes { get; }
     public MeshStore Meshes { get; }
     public DraftStore Drafts { get; }
     public PartStore Parts { get; }
+    public EngineStore Engines { get; }
     public ReferenceStore References { get; }
+    public ModelStore Models { get; }
+    public BlenderFolder Blender { get; }
     public JobManager Jobs { get; }
     public SystemShell Shell { get; }
     public HttpClient Http { get; }

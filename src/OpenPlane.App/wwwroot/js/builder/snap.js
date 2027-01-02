@@ -13,7 +13,7 @@ export const SNAP_TO = [
 ];
 
 const NEAR = 18, CENTRE = 0.03;            // pixels to a point or an edge; metres from the centre line that count as on it
-const NEVER = k => k.startsWith('decal:') || k.startsWith('opening:') || k.startsWith('light:') || k.startsWith('reference:') || k === 'cockpit:cockpit';
+const NEVER = k => k.startsWith('decal:') || k.startsWith('opening:') || k.startsWith('light:') || k.startsWith('tank:') || k.startsWith('reference:') || k === 'cockpit:cockpit';
 
 /** The shortest turn from the way `a` points to the way `b` points; when they are opposite, about the plane's nose-to-tail line. */
 export function turnBetween(a, b) {

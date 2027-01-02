@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using OpenPlane.Core.Builder;
 using OpenPlane.Core.Design;
 using UnityEngine;
 
@@ -34,7 +35,6 @@ namespace OpenPlane.Mod
         internal static void Add(GameObject prefab, Transform visual, AircraftDesign design, List<double[][]?> legTops, List<OpenPlane.Core.Skin.Seats.Mast?> masts, List<Renderer> hubs, DesignVisuals.MaterialFactory mats, List<string> notes)
         {
             var metal = mats.Solid(new Color(0.2f, 0.21f, 0.22f), 0.5f, 0.45f);
-            var blade = mats.Solid(new Color(0.09f, 0.095f, 0.1f), 0.1f, 0.35f);
             GameObject Piece(Transform on, string name, Mesh mesh, Material m, Vector3 at)
             {
                 var go = new GameObject(name);
@@ -86,8 +86,6 @@ namespace OpenPlane.Mod
             int tails = 0;
             foreach (var r in design.Rotors.Where(r => r != null && (r.Role == RotorDef.Tail || r.Role == RotorDef.Fan)))
             {
-                float radius = Mathf.Max(0.1f, (float)r.RadiusM), chord = Mathf.Max(0.03f, (float)r.ChordM);
-                int n = Mathf.Clamp(r.Blades, 2, 13);
                 var hub = new GameObject("OpenPlane tail rotor").transform;
                 hub.SetParent(visual, false);
                 hub.localPosition = V(r.Position);
@@ -95,16 +93,15 @@ namespace OpenPlane.Mod
                 hub.localRotation = Quaternion.LookRotation(r.Axis != null && r.Axis.Length == 3 && Mathf.Abs((float)r.Axis[0]) > 0.3f ? V(r.Axis).normalized : Vector3.right, Vector3.up);
                 var turning = new GameObject("blades").transform;
                 turning.SetParent(hub, false);
-                for (int i = 0; i < n; i++)
+                // The same gearbox, head and blades the builder draws (RotorMesh's frame is this one: z out along the axis, x along cross(up, z)).
+                var (still, head, blades) = RotorMesh.All(r, 0.6, 0);
+                foreach (var (on, shape, name) in new[] { (hub, still, "OpenPlane tail gearbox"), (turning, head, "OpenPlane tail hub"), (turning, blades, "OpenPlane blades") })
                 {
-                    var b = Piece(turning, "OpenPlane blade", Box(new Vector3(radius * 0.92f, chord, Mathf.Max(0.012f, chord * 0.12f))), blade, Vector3.zero);
-                    var turn = Quaternion.AngleAxis(360f * i / n, Vector3.forward);
-                    b.transform.localPosition = turn * new Vector3(radius * 0.54f, 0, 0);
-                    b.transform.localRotation = turn * Quaternion.AngleAxis(12f, Vector3.right);
+                    if (shape == null) continue;
+                    var (mesh, looks) = DesignVisuals.Solid(shape, RotorMesh.Materials(r, DesignMaterials.PaintOf(design)), name, "openplane-rotor", mats);
+                    Piece(on, name, mesh, looks[0], Vector3.zero).GetComponent<MeshRenderer>().sharedMaterials = looks;
                 }
-                Piece(turning, "OpenPlane tail hub", Rods((new Vector3(0, 0, -0.06f), new Vector3(0, 0, 0.06f), Mathf.Max(0.05f, radius * 0.1f))), metal, Vector3.zero);
-                if (r.Role == RotorDef.Fan) Piece(hub, "OpenPlane fan ring", Ring(radius * 1.06f, Mathf.Max(0.05f, radius * 0.12f)), metal, Vector3.zero);
-                turning.gameObject.AddComponent<TailSpinner>();
+                turning.gameObject.AddComponent<TailSpinner>().Way = RotorMesh.Sense(r);
                 tails++;
             }
             // The stock fans' blades go (they still push): the design draws its own tail rotor, or has none there.
@@ -156,14 +153,6 @@ namespace OpenPlane.Mod
             return mesh;
         }
 
-        private static Mesh Box(Vector3 size)
-        {
-            var mesh = Primitive(PrimitiveType.Cube);
-            mesh.vertices = mesh.vertices.Select(v => Vector3.Scale(v, size)).ToArray();
-            mesh.RecalculateBounds();
-            return mesh;
-        }
-
         /// <summary>Round bars from one point to another, in one mesh.</summary>
         internal static Mesh Rods(params (Vector3 from, Vector3 to, float radius)[] bars)
         {
@@ -183,32 +172,13 @@ namespace OpenPlane.Mod
             UnityEngine.Object.DestroyImmediate(one);
             return mesh;
         }
-
-        /// <summary>A ring around local z.</summary>
-        private static Mesh Ring(float radius, float thick)
-        {
-            const int around = 40, tube = 12;
-            var v = new Vector3[around * tube]; var n = new Vector3[around * tube]; var t = new List<int>();
-            for (int i = 0; i < around; i++)
-                for (int j = 0; j < tube; j++)
-                {
-                    float a = 2 * Mathf.PI * i / around, b = 2 * Mathf.PI * j / tube;
-                    var o = new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0);
-                    n[i * tube + j] = o * Mathf.Cos(b) + Vector3.forward * Mathf.Sin(b);
-                    v[i * tube + j] = o * radius + n[i * tube + j] * thick;
-                    int p = i * tube + j, q = i * tube + (j + 1) % tube, r = (i + 1) % around * tube + j, s = (i + 1) % around * tube + (j + 1) % tube;
-                    t.AddRange(new[] { p, r, q, q, r, s });
-                }
-            var mesh = new Mesh { name = "openplane-ring", vertices = v, normals = n };
-            mesh.SetTriangles(t, 0);
-            mesh.RecalculateBounds();
-            return mesh;
-        }
     }
 
     /// <summary>Turns the design's tail rotor with the stock one (which does the pushing).</summary>
     internal sealed class TailSpinner : MonoBehaviour
     {
+        /// <summary>Which way it turns about its axis: its leading edges go first.</summary>
+        public float Way = 1;
         private Aircraft? _plane;
         private DuctedFan? _fan;
 
@@ -223,7 +193,7 @@ namespace OpenPlane.Mod
                 if (_fan == null) { enabled = false; return; }
             }
             // Past a few hundred turns a minute the eye can't follow it; faster only flickers.
-            transform.Rotate(0, 0, Mathf.Min(_fan.rpm, 900f) * 6f * Time.deltaTime, Space.Self);
+            transform.Rotate(0, 0, Way * Mathf.Min(_fan.rpm, 900f) * 6f * Time.deltaTime, Space.Self);
         }
     }
 }

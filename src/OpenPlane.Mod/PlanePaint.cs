@@ -42,6 +42,7 @@ namespace OpenPlane.Mod
             var gloss = DesignMaterials.PaintOf(design);
             if (material.HasProperty("_Smoothness")) material.SetFloat("_Smoothness", (float)gloss.Smoothness);
             if (material.HasProperty("_Metallic")) material.SetFloat("_Metallic", (float)gloss.Metallic);
+            bool relief = design.PaintRelief != null && MaterialPictures.Relief(material, design.PaintRelief, _decalImages, gloss);
             var lines = PaintLines(design);
             if (_drawn != null) { _drawn.Paint = material; _drawn.PaintLines = lines; }
             int tris = 0;
@@ -50,7 +51,7 @@ namespace OpenPlane.Mod
                 tris += made.T.Count / 3;
                 return PaintLayers(name, made, under, material, lines, shadows);
             }
-            Draw("body", PaintOn(DesignVisuals.LastSkin.Where(m => m.Role == null), Vector3.zero), visual, true);
+            Draw("body", PaintOn(DesignVisuals.LastSkin.Where(m => m.Role != MeshData.Interior), Vector3.zero), visual, true);
             Draw("cockpit", PaintOn(DesignVisuals.LastSkin.Where(m => m.Role == MeshData.Interior), Vector3.zero), cabin, false);
             for (int bi = 0; bi < DesignVisuals.LastBays.Count; bi++)
                 foreach (var (side, door) in new[] { ("L", DesignVisuals.LastBays[bi].Left), ("R", DesignVisuals.LastBays[bi].Right) })
@@ -61,6 +62,13 @@ namespace OpenPlane.Mod
                     var at = DesignVisuals.LastMovers[i].Motion!.Pivot;
                     Draw($"moving part {i}", PaintOn(new[] { DesignVisuals.LastMovers[i] }, -new Vector3((float)at[0], (float)at[1], (float)at[2])), own, true);
                 }
+            foreach (var piece in DesignVisuals.LastWingCovers.Where(x => x.mesh.Uvs != null).GroupBy(x => x.key))
+            {
+                Transform? pivot = null;
+                if (piece.Key.Length > 0 && !pivots.TryGetValue(piece.Key, out pivot)) continue;
+                var layers = Draw(piece.Key.Length > 0 ? "model " + piece.Key : "wing models", PaintOn(piece.Select(x => x.mesh), pivot != null ? -visual.InverseTransformPoint(pivot.position) : Vector3.zero), pivot != null ? pivot : visual, true);
+                if (pivot == null && _drawn != null) _drawn.Wings.AddRange(layers);
+            }
             foreach (var piece in DesignVisuals.LastWingPaint.GroupBy(x => x.key))
             {
                 Transform? pivot = null;
@@ -69,7 +77,7 @@ namespace OpenPlane.Mod
                 // On an airframe of its own the fixed wings are drawn piece by piece instead (BuildOwnAirframe).
                 if (pivot == null && _drawn != null) _drawn.Wings.AddRange(layers);
             }
-            notes.Add($"paint: {tris} triangles, {tex.width} x {tex.height} picture, shader {shader}{(lines != null ? ", panel lines over it" : "")}");
+            notes.Add($"paint: {tris} triangles, {tex.width} x {tex.height} picture, shader {shader}{(relief ? ", bumps and shine" : "")}{(lines != null ? ", panel lines over it" : "")}");
             if (tris > 0) Change("Its paint is on its skin: colours, camouflage, markings and lettering.");
         }
 

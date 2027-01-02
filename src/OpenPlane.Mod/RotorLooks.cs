@@ -1,14 +1,16 @@
 using System.Collections.Generic;
 using System.Linq;
+using OpenPlane.Core.Builder;
 using OpenPlane.Core.Design;
+using OpenPlane.Core.Physics;
 using UnityEngine;
 
 namespace OpenPlane.Mod
 {
     /// <summary>
     /// A helicopter design's main rotors as they were drawn: as many blades as it has, each rotor where it stands and turning its own way.
-    /// The stock rotor still does all the lifting, unseen; every piece here follows one of its pieces, so blades turn, flap, blur and
-    /// break off with the real ones.
+    /// Every piece here follows one of the game's rotors' pieces, which do the lifting unseen, so blades turn, flap, blur and break off with
+    /// the real ones.
     /// </summary>
     internal sealed class RotorLooks : MonoBehaviour
     {
@@ -61,9 +63,29 @@ namespace OpenPlane.Mod
         internal static List<RotorDef> Mains(AircraftDesign design)
             => (design.Rotors ?? new List<RotorDef>()).Where(r => r?.Role == RotorDef.Main && r.Position?.Length == 3).OrderByDescending(r => r.RadiusM).ToList();
 
-        /// <summary>Draws the rotors with their hubs at the given places (in the prefab's space). Call it once the stock rotor has its place and size.</summary>
-        internal static string Draw(GameObject prefab, Aircraft? aircraft, List<RotorShaft> shafts, List<RotorDef> mains, List<Vector3> places)
+        /// <summary>How far a point lies over a hub, along its mast (m).</summary>
+        private static float Above(Transform hub, Vector3 at) => Vector3.Dot(at - hub.position, hub.up);
+
+        /// <summary>A piece's lowest and highest point over the hub along the mast, and how wide it is (m).</summary>
+        private static (float Low, float High, float Wide) Reach(Transform hub, MeshRenderer piece)
         {
+            var mesh = piece.GetComponent<MeshFilter>()?.sharedMesh;
+            if (mesh == null) return (0, 0, 0);
+            var b = mesh.bounds; float low = float.MaxValue, high = float.MinValue, wide = 0;
+            var middle = piece.transform.TransformPoint(b.center);
+            for (int i = 0; i < 8; i++)
+            {
+                var c = piece.transform.TransformPoint(b.center + Vector3.Scale(b.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1)));
+                float h = Above(hub, c); low = Mathf.Min(low, h); high = Mathf.Max(high, h);
+                wide = Mathf.Max(wide, 2f * Vector3.ProjectOnPlane(c - middle, hub.up).magnitude);
+            }
+            return (low, high, wide);
+        }
+
+        /// <summary>Draws the rotors with their hubs at the given places (in the prefab's space). Call it once the stock rotor has its place and size.</summary>
+        internal static string Draw(GameObject prefab, Aircraft? aircraft, List<RotorShaft> shafts, List<RotorDef> mains, List<Vector3> places, MaterialDef? paint = null)
+        {
+            var ownHeads = new HashSet<MeshRenderer>();
             var near = HelicopterVisuals.Rotor(prefab);
             var frames = new List<Transform>(); var hubs = new List<Transform>(); var from = new List<MeshRenderer>(); var to = new List<MeshRenderer>(); var turns = new List<float>();
             var log = new List<string>();
@@ -96,10 +118,23 @@ namespace OpenPlane.Mod
                     Place(frame, hub, piece.transform, go.transform, turn);
                     frames.Add(frame); hubs.Add(hub); from.Add(piece); to.Add(r); turns.Add(turn);
                 }
-                foreach (var p in pieces.Where(p => !ofBlade.Any(b => b.Contains(p)))) Copy(p, 0);
+                // The head itself, without what the stock helicopter carries on top of it (the attack helicopter's radar dome): that is no part of the rotor.
+                float hinges = stock.Average(r => Above(hub, r.hinge.position)); int heads = 0;
+                foreach (var p in pieces.Where(p => !ofBlade.Any(b => b.Contains(p))))
+                {
+                    var (low, high, wide) = Reach(hub, p);
+                    bool onTop = (low + high) / 2 > hinges + 0.15f && wide > 0.5f;
+                    log.Add($"head piece {p.name}: {low - hinges:0.00} to {high - hinges:0.00} m over the hinges, {wide:0.00} m across{(onTop ? ", left out" : "")}");
+                    if (!onTop) { Copy(p, 0); heads++; }
+                }
+                // None left (the lower of two rotors on one mast carries the upper one's mast): the head the builder draws, turning with this shaft.
+                if (heads == 0 && OwnHead(hub, mains[j], hinges, Size(mains[j], s), stock[0].hinge, paint, prefab) is MeshRenderer own)
+                {
+                    ownHeads.Add(own); Copy(own, 0); log.Add($"rotor {j + 1}: its head as the builder draws it");
+                }
                 // Each of the design's blades follows the stock blade nearest to it, so the disc still tilts the way the stick is held.
                 var angles = stock.Select(r => { var v = frame.InverseTransformDirection(r.hinge.forward); return Mathf.Atan2(v.x, v.z) * Mathf.Rad2Deg; }).ToList();
-                int n = Mathf.Clamp(mains[j].Blades, 1, 8);
+                int n = mains[j].Blades < 1 ? stock.Count : Helicopter.Blades(mains[j].Blades);
                 for (int b = 0; b < n; b++)
                 {
                     float want = angles[0] + 360f * b / n;
@@ -114,10 +149,33 @@ namespace OpenPlane.Mod
             foreach (var r in hidden) r.enabled = false;
             // From the cockpit the game hides the plane's outside; our pieces go with the ones they follow.
             if (aircraft?.exteriorRenderers != null)
-                aircraft.exteriorRenderers = aircraft.exteriorRenderers.Concat(to.Where((_, i) => aircraft.exteriorRenderers.Contains(from[i]))).ToArray();
+                aircraft.exteriorRenderers = aircraft.exteriorRenderers.Concat(to.Where((_, i) => ownHeads.Contains(from[i]) || aircraft.exteriorRenderers.Contains(from[i]))).ToArray();
             var looks = prefab.AddComponent<RotorLooks>();
             looks.Frames = frames.ToArray(); looks.Hubs = hubs.ToArray(); looks.From = from.ToArray(); looks.To = to.ToArray(); looks.Turns = turns.ToArray(); looks.Hidden = hidden.ToArray();
             return string.Join("; ", log);
+        }
+
+        /// <summary>The design's rotor head on a stock hub, one of its arms towards the given blade, in true size once the rotor's drawing is scaled.</summary>
+        private static MeshRenderer? OwnHead(Transform hub, RotorDef rotor, float up, float scale, Transform blade, MaterialDef? paint, GameObject prefab)
+        {
+            var shape = RotorMesh.Turning(rotor, 0);
+            if (shape == null) return null;
+            var (mesh, looks) = DesignVisuals.Solid(shape, RotorMesh.Materials(rotor, paint), "rotor head", "openplane-rotor", new DesignVisuals.MaterialFactory(prefab, null));
+            var t = new GameObject("OpenPlane rotor head") { layer = hub.gameObject.layer }.transform;
+            t.SetParent(hub, false);
+            t.position = hub.position + hub.up * up;
+            // (RotorMesh turns about z, which is the mast.)
+            t.rotation = Quaternion.LookRotation(hub.up, hub.forward);
+            var to = Vector3.ProjectOnPlane(blade.position - hub.position, hub.up);
+            if (to.magnitude < 0.05f) to = Vector3.ProjectOnPlane(blade.forward, hub.up);
+            float a = (float)RotorMesh.Angle(rotor, 0);
+            var arm = t.right * Mathf.Cos(a) + t.up * Mathf.Sin(a);
+            if (to.magnitude > 0.01f) t.rotation = Quaternion.AngleAxis(Vector3.SignedAngle(arm, to, hub.up), hub.up) * t.rotation;
+            var big = hub.lossyScale;
+            t.localScale = new Vector3(1 / Mathf.Max(0.01f, Mathf.Abs(big.x)), 1 / Mathf.Max(0.01f, Mathf.Abs(big.y)), 1 / Mathf.Max(0.01f, Mathf.Abs(big.z))) / Mathf.Max(0.01f, scale);
+            t.gameObject.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var r = t.gameObject.AddComponent<MeshRenderer>(); r.sharedMaterials = looks;
+            return r;
         }
 
         private static float Size(RotorDef want, RotorShaft s)

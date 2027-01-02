@@ -144,26 +144,33 @@ namespace OpenPlane.Core.Builder
             uv[corner * 2 + 1] = area[1] + (area[3] - area[1]) * System.Math.Max(0, System.Math.Min(1, v));
         }
 
-        /// <summary>The mesh with a place on the sheet for each vertex; corners at one point with different places become vertices of their own.</summary>
-        public static MeshData Split(MeshData m, double[] uv)
+        /// <summary>
+        /// The mesh with a place on the sheet for each vertex (<paramref name="uv"/>, two numbers for each triangle corner) and one on its
+        /// materials' pictures (<paramref name="pictures"/>); corners at one point with different places become vertices of their own.
+        /// </summary>
+        public static MeshData Split(MeshData m, double[]? uv, float[]? pictures = null)
         {
-            var v = new List<float>(m.Vertices.Length); var places = new List<float>(); var t = new int[m.Triangles.Length];
-            var made = new Dictionary<(int, float, float), int>();
+            var v = new List<float>(m.Vertices.Length); var t = new int[m.Triangles.Length];
+            var places = uv == null ? null : new List<float>(); var seen = pictures == null && !m.HasPictureUvs() ? null : new List<float>();
+            var made = new Dictionary<(int, float, float, float, float), int>();
             for (int i = 0; i < t.Length; i++)
             {
                 int c = m.Triangles[i];
-                var key = (c, (float)uv[i * 2], (float)uv[i * 2 + 1]);
+                var key = (c, uv == null ? 0 : (float)uv[i * 2], uv == null ? 0 : (float)uv[i * 2 + 1],
+                    seen == null ? 0 : pictures != null ? pictures[i * 2] : m.PictureUvs![c * 2], seen == null ? 0 : pictures != null ? pictures[i * 2 + 1] : m.PictureUvs![c * 2 + 1]);
                 if (!made.TryGetValue(key, out int at))
                 {
                     made[key] = at = v.Count / 3;
                     v.Add(m.Vertices[c * 3]); v.Add(m.Vertices[c * 3 + 1]); v.Add(m.Vertices[c * 3 + 2]);
-                    places.Add(key.Item2); places.Add(key.Item3);
+                    places?.Add(key.Item2); places?.Add(key.Item3);
+                    seen?.Add(key.Item4); seen?.Add(key.Item5);
                 }
                 t[i] = at;
             }
             return new MeshData
             {
-                Name = m.Name, Vertices = v.ToArray(), Triangles = t, TriangleMaterials = m.TriangleMaterials, Materials = m.Materials, Role = m.Role, Uvs = places.ToArray(),
+                Name = m.Name, Vertices = v.ToArray(), Triangles = t, TriangleMaterials = m.TriangleMaterials, Materials = m.Materials, Role = m.Role,
+                Uvs = places?.ToArray(), PictureUvs = seen?.ToArray(),
             };
         }
 

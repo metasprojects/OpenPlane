@@ -71,7 +71,8 @@ namespace OpenPlane.Cli
             var plane = OpenPlane.Core.Builder.DesignGenerator.Generate(spec);
             plane.Design.Id ??= OplanePackage.NewId();
             var output = Option(args, "-o") ?? Path.Combine(Directory.GetCurrentDirectory(), Sanitize(spec.Name) + OplanePackage.Extension);
-            OpenPlane.Core.Builder.BuilderPackage.Write(output, spec, plane, null, PlanePicture.RenderPng(plane.Design, plane.Meshes));
+            var images = t.Images.ToDictionary(p => p.Key, p => p.Value);
+            OpenPlane.Core.Builder.BuilderPackage.Write(output, spec, plane, null, PlanePicture.RenderPng(plane.Design, plane.Meshes, images), images, images);
             Print(plane.Design, new ImportReport());
             bool problems = PrintFlight(plane.Design, plane.Meshes);
             Console.WriteLine($"Saved {output}");
@@ -118,10 +119,8 @@ namespace OpenPlane.Cli
             bool problems = false;
             for (int i = 0; i < OpenPlane.Core.Builder.Templates.Starters.Count; i++)
             {
-                var spec = OpenPlane.Core.Builder.Templates.Starter(i);
-                var plane = OpenPlane.Core.Builder.DesignGenerator.Generate(spec);
-                var output = Path.Combine(folder, Sanitize(spec.Name) + OplanePackage.Extension);
-                OpenPlane.Core.Builder.BuilderPackage.Write(output, spec, plane, null, PlanePicture.RenderPng(plane.Design, plane.Meshes));
+                var output = Path.Combine(folder, Sanitize(OpenPlane.Core.Builder.Templates.Starters[i].Name) + OplanePackage.Extension);
+                var plane = OpenPlane.Core.Builder.Templates.SaveStarter(i, output);
                 problems |= PrintFlight(plane.Design, plane.Meshes);
                 Console.WriteLine($"Saved {output}");
             }

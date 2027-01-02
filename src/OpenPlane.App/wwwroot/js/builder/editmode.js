@@ -3,9 +3,10 @@
 // All element positions are in plane space; write-back converts to each part's own space.
 import {
   vec, clampSides, orderedRings, ringOffsets, isPointRing, fuselageTransform, shapeTransform, shapeFaces, planform,
-  panelsPivot, mirrorIndex, hasPoints,
+  panelsPivot, mirrorIndex, hasPoints, runBetween,
 } from './geometry.js';
 import { getItem, parseKey, fitWing } from './parts.js';
+import { wingCuts, hasStations, placeStation, canHaveStations } from './wingstations.js';
 import { pieceOf, setPiece } from './recipes.js';
 
 const R5 = v => Math.round(v * 1e5) / 1e5;
@@ -151,10 +152,14 @@ function wingElements(w) {
   const pf = planform(w);
   const names = { rl: 'Root, leading edge', rt: 'Root, trailing edge', tt: 'Tip, trailing edge', tl: 'Tip, leading edge' };
   for (const k of ['rl', 'rt', 'tt', 'tl']) verts.set(k, { p: pf[k], label: names[k] });
-  const ring = ['rl', 'rt', 'tt', 'tl'];
-  for (let k = 0; k < 4; k++) edges.push({ id: `e${k}`, a: ring[k], b: ring[(k + 1) % 4] });
+  // The points along the wing, a dot on each edge.
+  const cuts = wingCuts({ ...w, curved: false, fold: null }, pf), own = hasStations(w) ? cuts.filter(c => c.station != null) : [];
+  own.forEach((c, i) => { verts.set(`l${c.station}`, { p: c.lead, label: `Point ${i + 1}, leading edge` }); verts.set(`t${c.station}`, { p: c.trail, label: `Point ${i + 1}, trailing edge` }); });
+  const ring = ['rl', 'rt', ...own.map(c => `t${c.station}`), 'tt', 'tl', ...[...own].reverse().map(c => `l${c.station}`)];
+  for (let k = 0; k < ring.length; k++) edges.push({ id: `e${k}`, a: ring[k], b: ring[(k + 1) % ring.length] });
+  for (const c of own) edges.push({ id: `c${c.station}`, a: `l${c.station}`, b: `t${c.station}` });
   // Control-surface strips (their own quads, from the wing's numbers).
-  const P = (s, f) => vec.lerp(vec.lerp(pf.rl, pf.tl, s), vec.lerp(pf.rt, pf.tt, s), f);
+  const P = (s, f) => { let i = 0; while (i + 2 < cuts.length && s > cuts[i + 1].s) i++; const a = cuts[i], b = cuts[i + 1], t = (s - a.s) / (b.s - a.s); return vec.lerp(vec.lerp(a.lead, b.lead, t), vec.lerp(a.trail, b.trail, t), f); };
   (w.surfaces || []).forEach((s, i) => {
     if (!s || s.type === 'none') return;
     const a = Math.min(+s.from_pct, +s.to_pct) / 100, b = Math.max(+s.from_pct, +s.to_pct) / 100, c = Math.max(0.05, Math.min(0.6, +s.chord_pct / 100));
@@ -289,6 +294,11 @@ export function writeVerts(spec, key, orig, el, moved, opts = {}) {
     }
     const get = k => moved.get(k) || el.verts.get(k).p;
     fitWing(it, get('rl'), get('rt'), get('tl'), get('tt'));
+    if (orig.stations && canHaveStations(orig)) {
+      // Points that were pulled go where they were put; the others stay where they were when a corner moves.
+      it.stations = JSON.parse(JSON.stringify(orig.stations)); const plan = planform(it);
+      it.stations.forEach((p, i) => { if (el.verts.has(`l${i}`)) placeStation(it, plan, p, get(`l${i}`), get(`t${i}`)); });
+    }
     return;
   }
   // Fuselage rings.
@@ -348,11 +358,11 @@ export function ringBetween(f, j, t) {
   const a = order[j], b = order[j + 1];
   if (!a || !b) return null;
   const n = clampSides(f.sides);
-  const L = (x, y) => x + (y - x) * t;
-  const ring = { z: R5(L(+a.z, +b.z)), y: R5(L(+a.y || 0, +b.y || 0)), width: R5(L(+a.width, +b.width)), height: R5(L(+a.height, +b.height)), roundness: R5(L(a.roundness ?? 1, b.roundness ?? 1)) };
+  const run = runBetween(f, order, j), of = run.at.map(i => order[i]), L = (x, y) => x + (y - x) * t, on = get => run.curve(...of.map(get), t);
+  const ring = { z: R5(L(+a.z, +b.z)), y: R5(on(r => +r.y || 0)), width: R5(Math.max(0, on(r => +r.width))), height: R5(Math.max(0, on(r => +r.height))), roundness: R5(L(a.roundness ?? 1, b.roundness ?? 1)) };
   if (hasPoints(a) || hasPoints(b)) {
-    const oa = ringOffsets(a, n), ob = ringOffsets(b, n);
-    ring.points = oa.map((p, k) => r5(vec.lerp(p, ob[k], t)));
+    const o = of.map(r => ringOffsets(r, n));
+    ring.points = o[1].map((_, k) => r5([0, 1, 2].map(e => run.curve(o[0][k][e] || 0, o[1][k][e] || 0, o[2][k][e] || 0, o[3][k][e] || 0, t))));
   }
   return ring;
 }

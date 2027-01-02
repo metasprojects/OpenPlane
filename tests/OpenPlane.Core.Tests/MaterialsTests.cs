@@ -219,5 +219,14 @@ namespace OpenPlane.Core.Tests
             Assert.True(k.Lights.Count > 0);
             Assert.Contains(k.Lights, l => l.Kind == "nav");
         }
+
+        /// <summary>One colour and nothing else is the plane's own paint; only a plane nobody painted, or one that asks for it, wears the stock livery.</summary>
+        [Fact]
+        public void APlaneInOneColourKeepsItInTheGame()
+        {
+            var d = new AircraftDesign(); Assert.True(DesignMaterials.WearsStockLivery(d));
+            d.Paint.BaseColor = new[] { 0.76, 0.13, 0.11, 1.0 }; Assert.False(DesignMaterials.WearsStockLivery(d));
+            d.Paint.StockLivery = true; Assert.True(DesignMaterials.WearsStockLivery(d));
+        }
     }
 }

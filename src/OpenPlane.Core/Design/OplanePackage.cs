@@ -40,7 +40,9 @@ namespace OpenPlane.Core.Design
             public const long MaxBuilderBytes = 64L * 1024 * 1024;
             public const long MaxReferenceImageBytes = 64L * 1024 * 1024;
             public const int MaxReferenceImages = 32;
+            /// <summary>For the reference pictures and the model files together.</summary>
             public const long MaxReferenceTotalBytes = 256L * 1024 * 1024;
+            public const long MaxModelBytes = 128L * 1024 * 1024;
             /// <summary>Largest whole file (and largest import) OpenPlane accepts.</summary>
             public const long MaxFileBytes = 400L * 1024 * 1024;
             public const int MaxTotalVertices = 2000000;
@@ -62,6 +64,13 @@ namespace OpenPlane.Core.Design
             ContractResolver = Json.ContractResolver, Formatting = Formatting.None, Culture = System.Globalization.CultureInfo.InvariantCulture,
         };
 
+        // For long lists (a model of 100,000 triangles would be a million lines).
+        private static readonly JsonSerializerSettings DenseJson = new JsonSerializerSettings
+        {
+            ContractResolver = Json.ContractResolver, NullValueHandling = Json.NullValueHandling, Formatting = Formatting.None, FloatFormatHandling = Json.FloatFormatHandling, Culture = Json.Culture,
+        };
+
+        public static string ToDenseJson(object value) => JsonConvert.SerializeObject(value, DenseJson);
         public static string ToJson(object value) => JsonConvert.SerializeObject(value, Json);
         public static T FromJson<T>(string json) => JsonConvert.DeserializeObject<T>(json, Json)
                                                      ?? throw new InvalidDataException("The plane file is empty.");
@@ -95,7 +104,7 @@ namespace OpenPlane.Core.Design
                 using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
                 {
                     WriteText(zip, DesignEntry, ToJson(design));
-                    WriteText(zip, MeshesEntry, JsonConvert.SerializeObject(meshes, CompactJson));
+                    WriteText(zip, MeshesEntry, JsonConvert.SerializeObject(meshes.Select(m => m.Packed()), CompactJson));
                     if (report != null) WriteText(zip, ReportEntry, ToJson(report));
                     if (thumbnailPng != null)
                     {
@@ -118,9 +127,10 @@ namespace OpenPlane.Core.Design
             }
         }
 
-        /// <summary>The pictures a design uses: its decals' and its paint sheet.</summary>
+        /// <summary>The pictures a design uses: its decals', its paint sheet and its materials'.</summary>
         public static IEnumerable<string> Pictures(AircraftDesign design)
-            => (design.Decals ?? new List<DecalDef>()).Select(x => x.Image).Concat(design.PaintSheet == null ? new string[0] : new[] { design.PaintSheet }).Distinct();
+            => (design.Decals ?? new List<DecalDef>()).Select(x => x.Image).Concat(new[] { design.PaintSheet, design.PaintRelief }.Where(x => x != null).Select(x => x!))
+                .Concat((design.Materials ?? new List<MaterialDef>()).Where(m => m != null).SelectMany(m => m.Pictures())).Distinct();
 
         /// <summary>Puts <paramref name="source"/> in place of <paramref name="target"/> in one step (File.Replace when the target exists).</summary>
         public static void ReplaceFile(string source, string target)
@@ -133,7 +143,7 @@ namespace OpenPlane.Core.Design
         {
             public Contents(AircraftDesign design, List<MeshData> meshes, ImportReport? report, byte[]? thumbnail, string contentHash = "")
             { Design = design; Meshes = meshes; Report = report; Thumbnail = thumbnail; ContentHash = contentHash; }
-            /// <summary>The decals' pictures, by name (only those the design uses, PNG or JPEG, within the limits).</summary>
+            /// <summary>The decals', the paint sheet's and the materials' pictures, by name (only those the design uses, PNG or JPEG, within the limits).</summary>
             public Dictionary<string, byte[]> DecalImages { get; } = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             public AircraftDesign Design { get; }
             public List<MeshData> Meshes { get; }

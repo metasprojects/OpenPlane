@@ -4,6 +4,7 @@
 
 import { isArea, bodyUv, wingPatch, movedPatch } from './paintlayout.js';
 import { wingSection } from './wingsection.js';
+import { wingCuts, hasStations, sectionBetween, upBetween } from './wingstations.js';
 
 export const CENTRE_TOL = 0.01;
 // Fixed shapes kept from other planes (meshes, exact panels) get a twin unless exactly centred.
@@ -195,11 +196,12 @@ function strips(w, list, notes) {
   return segs.filter(s => s.s1 - s.s0 >= 0.005);
 }
 
-function parametricPanel(w, notes) {
-  const { rl, rt, tl, tt, up } = planform(w);
+/** A wing item's panels, root to tip: one, or one for each stretch between its points (as DesignGenerator.ParametricPanels). */
+function parametricPanels(w, notes) {
+  const plan = planform(w), { rl, tl } = plan, cuts = wingCuts(w, plan);
+  if ((w.stations || []).length && !hasStations(w)) notes.push({ level: 'note', item_id: w.id, message: `"${w.name}" moves in one piece, so the points along it don't count: it runs straight from root to tip.` });
   if ((+w.span || 0) < 0.05 || (+w.root_chord || 0) < 0.05)
     notes.push({ level: 'warning', item_id: w.id, message: `"${w.name}" is very small; give it a span and chord of at least a few centimetres.` });
-  const P = (s, f) => lerp(lerp(rl, tl, s), lerp(rt, tt, s), f);
 
   const used = (w.surfaces || []).filter(s => s && s.type !== 'none');
   const segs = strips(w, used.filter(s => !isLeadingSurface(s)), notes);
@@ -215,16 +217,22 @@ function parametricPanel(w, notes) {
   const fp = 1 - cmax;
   const area = isArea(w.paint_area?.right) ? w.paint_area.right : null;
   const patch = (s0, s1, f0, f1) => (area ? { paint: wingPatch(area, s0, s1, f0, f1) } : {});
+  const midX = (rl[0] + tl[0]) / 2, one = cuts.length === 2;
+  return cuts.slice(1).map((far, at) => {
+  const near = cuts[at], from = near.s, to = far.s, up = one ? plan.up : upBetween(w, near, far);
+  const P = (s, f) => { const t = (s - from) / (to - from); return lerp(lerp(near.lead, far.lead, t), lerp(near.trail, far.trail, t), f); };
   const panel = {
-    name: w.name, root_leading: lmax > 0 ? P(0, lmax) : rl, root_trailing: P(0, fp), tip_leading: lmax > 0 ? P(1, lmax) : tl, tip_trailing: P(1, fp), up,
-    tip_twist_deg: +w.twist_deg || 0, thickness_ratio: clamp(+w.thickness_ratio || 0.12, 0.02, 0.3), section: wingSection(w.section), surfaces: [], ...patch(0, 1, lmax, fp),
+    name: w.name, root_leading: lmax > 0 ? P(from, lmax) : near.lead, root_trailing: P(from, fp), tip_leading: lmax > 0 ? P(to, lmax) : far.lead, tip_trailing: P(to, fp), up,
+    root_twist_deg: near.twist, tip_twist_deg: far.twist, thickness_ratio: one ? clamp(+w.thickness_ratio || 0.12, 0.02, 0.3) : near.thick,
+    section: one ? wingSection(w.section) : sectionBetween(w.section, near, far), surfaces: [], ...patch(from, to, lmax, fp), ...(near.hinge ? { hinge: true } : {}),
   };
-  const midX = (rl[0] + tl[0]) / 2;
+  // The part of a control surface that lies on this stretch.
+  const here = all => all.map(s => ({ ...s, s0: Math.max(s.s0, from), s1: Math.min(s.s1, to) })).filter(s => s.s1 - s.s0 >= 0.004);
   const strip = (s0, s1, f0, f1, edge = 'trailing') => ({
     role: 'fixed', edge, root_leading: P(s0, f0), root_trailing: P(s0, f1), tip_leading: P(s1, f0), tip_trailing: P(s1, f1), inputs: [], min_deg: 0, max_deg: 0, ...patch(s0, s1, f0, f1),
   });
-  let covered = 0;
-  for (const s of segs) {
+  let covered = from;
+  for (const s of here(segs)) {
     if (cmax > 0 && s.s0 > covered + 1e-6) panel.surfaces.push(strip(covered, s.s0, fp, 1));
     if (s.c < cmax - 1e-9) panel.surfaces.push(strip(s.s0, s.s1, fp, 1 - s.c));
     const surf = strip(s.s0, s.s1, 1 - s.c, 1);
@@ -232,9 +240,9 @@ function parametricPanel(w, notes) {
     panel.surfaces.push(surf);
     covered = s.s1;
   }
-  if (cmax > 0 && covered < 1 - 1e-6) panel.surfaces.push(strip(covered, 1, fp, 1));
-  covered = 0;
-  for (const s of lead) {
+  if (cmax > 0 && covered < to - 1e-6) panel.surfaces.push(strip(covered, to, fp, 1));
+  covered = from;
+  for (const s of here(lead)) {
     if (s.s0 > covered + 1e-6) panel.surfaces.push(strip(covered, s.s0, 0, lmax, 'leading'));
     if (s.c < lmax - 1e-9) panel.surfaces.push(strip(s.s0, s.s1, s.c, lmax, 'leading'));
     const surf = strip(s.s0, s.s1, 0, s.c, 'leading');
@@ -242,7 +250,7 @@ function parametricPanel(w, notes) {
     panel.surfaces.push(surf);
     covered = s.s1;
   }
-  if (lmax > 0 && covered < 1 - 1e-6) panel.surfaces.push(strip(covered, 1, 0, lmax, 'leading'));
+  if (lmax > 0 && covered < to - 1e-6) panel.surfaces.push(strip(covered, to, 0, lmax, 'leading'));
   // An all-moving panel (as DesignGenerator.ParametricPanel): the whole panel is the control.
   if (w.moving && w.moving.type && w.moving.type !== 'none') {
     const whole = {};
@@ -251,6 +259,7 @@ function parametricPanel(w, notes) {
     if (!panel.inputs.length) notes.push({ level: 'note', item_id: w.id, message: `"${w.name}" is set to move as a whole but has no inputs, so it stays still.` });
   }
   return panel;
+  });
 }
 
 const corners = p => [p.root_leading, p.root_trailing, p.tip_leading, p.tip_trailing];
@@ -334,16 +343,16 @@ export function wingRide(wings, p, side = 1) {
     if (side < 0 && !w.mirror) continue;
     const fold = folds(w) && +w.fold.preview > 0, sweep = !fold && w.swing && !w.vertical && +w.swing.preview > 0;
     if (!fold && !sweep) continue;
-    for (const whole of w.kind === 'panels' ? transformPanels(w) : [parametricPanel(w, [])]) {
-      if (fold && (whole.inputs || []).length) continue;
-      const part = fold ? foldSplit(whole, w.fold.at)[1] : whole;
+    const all = w.kind === 'panels' ? transformPanels(w) : parametricPanels(w, []), first = fold ? all.findIndex(p => p.hinge) : -1;
+    const turned = !fold ? all : (all[0].inputs || []).length ? [] : first < 0 ? [foldSplit(all[0], w.fold.at)[1]] : all.slice(first);
+    for (const part of turned) {
       const lead = part.root_leading, root = mul(add(lead, part.root_trailing), 0.5), tip = mul(add(part.tip_leading, part.tip_trailing), 0.5);
       const span = sub(tip, root), s = vec.dot(sub(p, root), span) / Math.max(1e-6, vec.dot(span, span));
-      if (s < 0 || s > 1.15) continue;
+      if (s < 0 || s > (part === turned[turned.length - 1] ? 1.15 : 1)) continue;
       const a = add(lead, mul(sub(part.tip_leading, lead), s)), b = add(part.root_trailing, mul(sub(part.tip_trailing, part.root_trailing), s));
       const chord = sub(b, a), c = vec.dot(sub(p, a), chord) / Math.max(1e-6, vec.dot(chord, chord));
       if (c < -0.3 || c > 1.4 || Math.abs(vec.dot(sub(p, add(a, mul(chord, c))), vec.norm(part.up))) > 1) continue;
-      if (fold) return { ...foldHinge(part), deg: clamp(Number.isFinite(+w.fold.angle_deg) ? +w.fold.angle_deg : 120, 10, 170) * Math.min(1, +w.fold.preview) };
+      if (fold) return { ...foldHinge(turned[0]), deg: clamp(Number.isFinite(+w.fold.angle_deg) ? +w.fold.angle_deg : 120, 10, 170) * Math.min(1, +w.fold.preview) };
       const at = swingPivot(w);
       return { at, axis: [0, 1, 0], deg: (+w.swing.swept_deg || 0) * Math.min(1, +w.swing.preview) * (at[0] >= 0 ? 1 : -1) };
     }
@@ -352,8 +361,8 @@ export function wingRide(wings, p, side = 1) {
 }
 
 /** The folding part turned up about its root edge (as WingFold.Folded). */
-export function foldedPanel(p, deg) {
-  const { at, axis } = foldHinge(p);
+export function foldedPanel(p, deg, on = p) {
+  const { at, axis } = foldHinge(on);
   const r = deg * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
   const turn = v => add(add(mul(v, c), mul(cross3(axis, v), s)), mul(axis, vec.dot(axis, v) * (1 - c)));
   const quad = o => ({ ...o, ...Object.fromEntries(['root_leading', 'root_trailing', 'tip_leading', 'tip_trailing'].map(k => [k, add(at, turn(sub(o[k], at)))])) });
@@ -368,15 +377,15 @@ export const folds = w => !!w.fold && w.kind !== 'panels' && !w.vertical && !(w.
 
 /** Panels made by one wing item: right side first, then the mirrored twin (as DesignGenerator.BuildWing). */
 export function buildWing(w, notes = []) {
-  let right = w.kind === 'panels' ? transformPanels(w) : [parametricPanel(w, notes)];
+  let right = w.kind === 'panels' ? transformPanels(w) : parametricPanels(w, notes);
   // A swing wing shown swept (the builder's preview only: the saved plane keeps it forward).
   if (w.swing && !w.vertical && +w.swing.preview > 0) right = right.map(p => sweptPanel(p, swingPivot(w), (+w.swing.swept_deg || 0) * Math.min(1, +w.swing.preview)));
   if (w.swing && !w.vertical) right.forEach(p => { p.swing = { ...w.swing, pivot: swingPivot(w) }; });
   if (folds(w) && !(right[0].inputs || []).length) {
-    const deg = clamp(Number.isFinite(+w.fold.angle_deg) ? +w.fold.angle_deg : 120, 10, 170), [inner, outer] = foldSplit(right[0], w.fold.at);
+    const deg = clamp(Number.isFinite(+w.fold.angle_deg) ? +w.fold.angle_deg : 120, 10, 170), first = right.findIndex(p => p.hinge), parts = first < 0 ? foldSplit(right[0], w.fold.at) : right, outer = parts[first < 0 ? 1 : first];
     outer.fold_deg = deg;
     // Shown folded in the builder only: the saved plane keeps its wings spread.
-    right = [inner, +w.fold.preview > 0 ? foldedPanel(outer, deg * Math.min(1, +w.fold.preview)) : outer];
+    right = +w.fold.preview > 0 ? parts.map((p, i) => (i < parts.indexOf(outer) ? p : foldedPanel(p, deg * Math.min(1, +w.fold.preview), outer))) : parts;
   } else if (tilts(w) && !(right[0].inputs || []).length) {
     if (+w.tilt_from >= 0.05) right = foldSplit(right[0], w.tilt_from);
     right[right.length - 1].tilts = true;
@@ -523,15 +532,36 @@ function catmullRom(p0, p1, p2, p3, t) {
   return o;
 }
 
-function smoothRings(rings, level) {
+const NO_GAP = 1e-6;
+const slope = (a, b, ha, hb) => { if (a * b <= 0) return 0; const wa = 2 * hb + ha, wb = hb + 2 * ha; return (wa + wb) / (wa / a + wb / b); };
+const endSlope = (near, next, h, hNext) => { const m = ((2 * h + hNext) * near - h * next) / (h + hNext); return m * near <= 0 ? 0 : near * next <= 0 && Math.abs(m) > 3 * Math.abs(near) ? 3 * near : m; };
+/** The curve from p1 to p2 that never swells past them, h0, h1, h2 metres between the values (0: nothing there), as FuselageLoft.FairCurve. */
+export function fairCurve(p0, p1, p2, p3, h0, h1, h2, t) {
+  if (h1 < NO_GAP) return p1 + (p2 - p1) * t;
+  const d1 = (p2 - p1) / h1, before = h0 >= NO_GAP, after = h2 >= NO_GAP, d0 = before ? (p1 - p0) / h0 : 0, d2 = after ? (p3 - p2) / h2 : 0;
+  const m1 = before ? slope(d0, d1, h0, h1) : after ? endSlope(d1, d2, h1, h2) : d1, m2 = after ? slope(d1, d2, h1, h2) : before ? endSlope(d1, d0, h1, h0) : d1, t2 = t * t, t3 = t2 * t;
+  return (2 * t3 - 3 * t2 + 1) * p1 + (t3 - 2 * t2 + t) * h1 * m1 + (3 * t2 - 2 * t3) * p2 + (t3 - t2) * h1 * m2;
+}
+
+/** How a body runs between rings i and i + 1 (`order`: nose to tail): the places of the four rings it goes by, and the curve for one number. */
+export function runBetween(f, order, i) {
+  const m = order.length, fair = !!f.fair, before = i > 0 && !order[i].sharp, after = i + 2 < m && !order[i + 1].sharp, at = [before ? i - 1 : i, i, i + 1, after ? i + 2 : i + 1], z = k => +order[k].z || 0;
+  const h0 = before ? z(i - 1) - z(i) : 0, h1 = z(i) - z(i + 1), h2 = after ? z(i + 1) - z(i + 2) : 0;
+  const curve = !(+f.smooth > 0) ? (a, b, c, d, t) => b + (c - b) * t : fair ? (a, b, c, d, t) => fairCurve(a, b, c, d, h0, h1, h2, t) : (a, b, c, d, t) => catmullRom([a, 0, 0], [b, 0, 0], [c, 0, 0], [d, 0, 0], t)[0];
+  return { at, curve };
+}
+
+function smoothRings(rings, level, made, fair) {
   const steps = 1 << level, m = rings.length, out = [];
   for (let i = 0; i < m; i++) {
     out.push(rings[i]);
     if (i === m - 1) break;
-    const a = rings[i > 0 ? i - 1 : i].pts, b = rings[i].pts, c = rings[i + 1].pts, d = rings[i + 2 < m ? i + 2 : i + 1].pts;
+    const before = i > 0 && !made[i].sharp, after = i + 2 < m && !made[i + 1].sharp, z = k => +made[k].z || 0;
+    const a = rings[before ? i - 1 : i].pts, b = rings[i].pts, c = rings[i + 1].pts, d = rings[after ? i + 2 : i + 1].pts;
+    const h0 = before ? z(i - 1) - z(i) : 0, h1 = z(i) - z(i + 1), h2 = after ? z(i + 1) - z(i + 2) : 0;
     for (let j = 1; j < steps; j++) {
       const t = j / steps;
-      const pts = b.map((_, k) => catmullRom(a[k], b[k], c[k], d[k], t));
+      const pts = b.map((_, k) => (fair ? [0, 1, 2].map(e => fairCurve(a[k][e], b[k][e], c[k][e], d[k][e], h0, h1, h2, t)) : catmullRom(a[k], b[k], c[k], d[k], t)));
       const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
       out.push({ pts, point: Math.max(...xs) - Math.min(...xs) < POINT_SIZE && Math.max(...ys) - Math.min(...ys) < POINT_SIZE });
     }
@@ -552,7 +582,7 @@ export function planeRings(f) {
     const c = [0, +r.y || 0, +r.z || 0];
     return isPointRing(r) ? { pts: Array.from({ length: n }, () => [...c]), point: true } : { pts: ringLocalPoints(r, n), point: false };
   });
-  if (smooth > 0 && local.length >= 2) local = smoothRings(local, smooth);
+  if (smooth > 0 && local.length >= 2) local = smoothRings(local, smooth, rings, !!f.fair);
   const q = eulerToQuat(f.rotation_deg);
   const T = v => (turned ? add(pos, quatRotate(q, v)) : add(v, pos));
   return local.map(({ pts, point }) => {
@@ -712,7 +742,7 @@ export const isPropEngine = e => (e.variant ? e.variant === 'piston' || e.varian
 
 /** The engine's thrust in newtons as the saved plane will have it: { dry, afterburner }. */
 export function engineThrust(e) {
-  if (isPropEngine(e)) return { dry: Math.round(propThrustN(e.power_kw, e.prop_diameter_m)), afterburner: 0 };
+  if (isPropEngine(e)) return { dry: e.prop_design && e.thrust_kn > 0 ? e.thrust_kn * 1000 : Math.round(propThrustN(e.power_kw, e.prop_diameter_m)), afterburner: 0 };
   if (e.sizing === 'designed') {
     const dry = jetThrustN(e.diameter_m, e.turbine_temp_k ?? 1400);
     return { dry: Math.round(dry), afterburner: e.afterburner ? Math.round(dry * 1.55) : 0 };
@@ -808,18 +838,57 @@ export function shapeFaces(s) {
   return (s.faces || []).filter(f => Array.isArray(f) && f.length >= 3 && f.every(i => Number.isInteger(i) && i >= 0 && i < n));
 }
 
+/** A face's places on its picture after one smoothing: one new face for each corner (as PolyMesh.Smoothed). */
+function quarters(uv, n) {
+  if (!uv) return new Array(n).fill(null);
+  let mu = 0, mv = 0;
+  for (let k = 0; k < n; k++) { mu += uv[k * 2] / n; mv += uv[k * 2 + 1] / n; }
+  return Array.from({ length: n }, (_, k) => {
+    const a = (k + 1) % n * 2, b = (k + n - 1) % n * 2, u = uv[k * 2], w = uv[k * 2 + 1];
+    return [u, w, (u + uv[a]) / 2, (w + uv[a + 1]) / 2, mu, mv, (uv[b] + u) / 2, (uv[b + 1] + w) / 2];
+  });
+}
+
 /**
  * A shape part ready to draw, in its OWN space (place it with shapeTransform): smoothed `subdivision` times, in triangles.
- * { positions: Float32Array, indices: Uint32Array, materials: Uint8Array (1 = glass, per triangle) }.
+ * { positions: Float32Array, indices: Uint32Array, materials: Uint8Array (1 = glass, per triangle), groups, pictures }.
+ * groups: for a part with a material for each face, [{ start, count, slot }] of the indices, sorted by `slot` (into
+ * s.material_ids); else null. pictures: Float32Array, where each corner lies on its material's pictures, or null.
  */
 export function shapeMesh(s) {
   let v = (s.vertices || []).map(p => [+p[0], +p[1], +p[2]]), f = shapeFaces(s);
+  // What doesn't fit the faces is left out, as PolyMesh.FromShape does.
+  let slots = !s.material_id && s.material_ids?.length && s.face_materials?.length === f.length ? s.face_materials.map(k => (k >= 0 && k < s.material_ids.length ? k : 0)) : null;
+  let uvs = s.face_uvs?.length === f.length ? s.face_uvs.map((uv, i) => (uv?.length === f[i].length * 2 && uv.every(x => Math.abs(x) <= 10000) ? uv : null)) : null;
   const levels = Math.max(0, Math.min(3, Math.round(+s.subdivision || 0)));
-  for (let i = 0; i < levels && f.length; i++) ({ vertices: v, faces: f } = catmullClark(v, f));
+  for (let i = 0; i < levels && f.length; i++) {
+    if (slots) slots = f.flatMap((face, k) => new Array(face.length).fill(slots[k]));
+    if (uvs) uvs = f.flatMap((face, k) => quarters(uvs[k], face.length));
+    ({ vertices: v, faces: f } = catmullClark(v, f));
+  }
+  let groups = null;
+  if (slots) {
+    const order = f.map((_, i) => i).sort((a, b) => slots[a] - slots[b] || a - b);
+    groups = [];
+    let at = 0;
+    for (const i of order) {
+      const n = (f[i].length - 2) * 3, last = groups[groups.length - 1];
+      if (last?.slot === slots[i]) last.count += n; else groups.push({ start: at, count: n, slot: slots[i] });
+      at += n;
+    }
+    f = order.map(i => f[i]);
+    if (uvs) uvs = order.map(i => uvs[i]);
+  }
   const tris = triangulate(f);
+  let pictures = null;
+  if (uvs) {
+    pictures = new Float32Array(tris.length * 2);
+    let o = 0;
+    f.forEach((face, i) => { for (let k = 1; k + 1 < face.length; k++) for (const c of [0, k, k + 1]) { pictures[o++] = uvs[i] ? uvs[i][c * 2] : 0; pictures[o++] = uvs[i] ? uvs[i][c * 2 + 1] : 0; } });
+  }
   const positions = new Float32Array(v.length * 3);
   v.forEach((p, i) => { positions[i * 3] = p[0]; positions[i * 3 + 1] = p[1]; positions[i * 3 + 2] = p[2]; });
-  return { positions, indices: Uint32Array.from(tris), materials: new Uint8Array(tris.length / 3).fill(s.material === 'glass' ? 1 : 0) };
+  return { positions, indices: Uint32Array.from(tris), materials: new Uint8Array(tris.length / 3).fill(s.material === 'glass' ? 1 : 0), groups, pictures };
 }
 
 /** Where a shape's own space lands in the plane: p' = position + R(scale * p). { toPlane, fromPlane, matrix, quat }. */

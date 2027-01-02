@@ -21,7 +21,7 @@ namespace OpenPlane.Core.Builder
             return new List<MaterialDef>
             {
                 M("Engine casing", 0.36, 0.37, 0.39, 0.6, 0.45), M("Intake lip", 0.72, 0.73, 0.75, 0.9, 0.75), M("Engine inside", 0.055, 0.055, 0.06, 0.2, 0.25),
-                M("Engine blades", 0.42, 0.43, 0.46, 0.8, 0.6), M("Nozzle", 0.34, 0.27, 0.22, 0.75, 0.4), M("Blade tips", 0.86, 0.66, 0.08, 0, 0.45), M("Engine fittings", 0.17, 0.17, 0.18, 0.5, 0.4),
+                M("Engine blades", 0.42, 0.43, 0.46, 0.8, 0.6), M("Nozzle", 0.19, 0.18, 0.175, 0.8, 0.4), M("Blade tips", 0.86, 0.66, 0.08, 0, 0.45), M("Engine fittings", 0.17, 0.17, 0.18, 0.5, 0.4),
             };
         }
 
@@ -31,6 +31,7 @@ namespace OpenPlane.Core.Builder
         public static MeshData? Body(EngineDef e)
         {
             if (e.Type == "rotor" || e.Type == "turboshaft" || IsProp(e)) return null;
+            if (e.Type == Physics.EngineCurves.Rocket) return Rocket(e);
             var b = new SolidMesh(Inside);
             double D = Diameter(e), R = D / 2, L = System.Math.Max(1.2, D * 3), front = L / 2, back = -L / 2, w = 0.006 * D;
             bool ram = e.Type == Physics.EngineCurves.Ramjet, burner = !ram && e.AfterburnerThrustN > 0;
@@ -113,10 +114,36 @@ namespace OpenPlane.Core.Builder
             return b.ToMesh("engine");
         }
 
+        /// <summary>A rocket engine: its bell at the back, the chamber with its cooling rings before that, and the pumps with their pipes in front.</summary>
+        private static MeshData Rocket(EngineDef e)
+        {
+            var b = new SolidMesh(Inside); var d = (e.RocketDesign ?? new Engines.RocketDesign()).Sane();
+            double D = Diameter(e), L = System.Math.Max(1.2, D * 3), back = -L / 2; int n = d.Chambers; double ring = n == 1 ? 0 : 1, one = n == 1 ? D / 2 : D / 2 / (1 + 1 / System.Math.Sin(System.Math.PI / n)) * 0.98;
+            ring = n == 1 ? 0 : D / 2 - one;
+            double throat = one / System.Math.Max(1.5, System.Math.Sqrt(d.Bell)), chamber = System.Math.Min(one, throat * 1.9), bell = System.Math.Min(L * 0.45, System.Math.Max(one * 1.1, (one - throat) / 0.27 * 0.8)), body = System.Math.Min(L * 0.3, throat * 5 + 0.05), w = 0.02 * one;
+            for (int k = 0; k < n; k++)
+            {
+                double a = 2 * System.Math.PI * (k + 0.5) / n; var o = new SolidMesh(Inside);
+                var wall = new List<(double z, double r, int mat)>(); double join = back + bell, front = join + body;
+                // Round the front of the chamber, down its outside, along the bell to its lip and back up the inside.
+                wall.Add((front + 0.02 * D, 0.004, Fittings)); wall.Add((front + 0.02 * D, chamber * 0.7, Fittings)); wall.Add((front, chamber, Casing)); wall.Add((join + body * 0.4, chamber, Casing)); wall.Add((join + body * 0.15, throat * 1.25, Casing)); wall.Add((join, throat + w, Petals));
+                double Bell(double t) => throat + (one * 0.985 - throat) * (1 - System.Math.Pow(1 - t, 1.75));
+                for (int i = 1; i <= 12; i++) { double t = i / 12.0; wall.Add((join - bell * t, Bell(t) + (i == 12 ? 0 : w * 0.6), Petals)); if (i == 4 || i == 8) { wall.Add((join - bell * t - 0.4 * w, Bell(t) + 1.8 * w, Fittings)); wall.Add((join - bell * t - 1.4 * w, Bell(t) + 1.8 * w, Fittings)); wall.Add((join - bell * t - 1.8 * w, Bell(t) + w * 0.6, Petals)); } }
+                for (int i = 12; i >= 0; i--) { double t = i / 12.0; wall.Add((join - bell * t + 0.2 * w, System.Math.Max(0.004, Bell(t) - w), Inside)); }
+                wall.Add((join + body * 0.2, throat * 0.9, Inside)); wall.Add((join + body * 0.5, chamber * 0.85, Inside)); wall.Add((join + body * 0.9, 0.004, Inside));
+                o.Wall(wall, 40); b.Add(o, ring * System.Math.Cos(a), ring * System.Math.Sin(a));
+            }
+            // The pumps on their shaft and the pipes from them to the chambers.
+            double z0 = back + bell + body + 0.05 * D, z1 = System.Math.Min(L / 2, z0 + System.Math.Max(0.35 * D, 0.2)), r = System.Math.Min(D * 0.42, System.Math.Max(chamber, 0.05)), s = z1 - z0;
+            b.Lathe(new List<(double z, double r, int mat)> { (z1, 0.004, Fittings), (z1, r * 0.55, Fittings), (z1 - 0.12 * s, r, Casing), (z1 - 0.32 * s, r, Casing), (z1 - 0.38 * s, r * 0.45, Fittings), (z1 - 0.55 * s, r * 0.45, Fittings), (z1 - 0.6 * s, r * 0.85, Casing), (z1 - 0.8 * s, r * 0.85, Casing), (z1 - 0.86 * s, r * 0.3, Fittings), (z0 - 0.04 * D, r * 0.3, Fittings) }, 32);
+            foreach (double turn in new[] { 40.0, 140, 220, 320 }) b.Housing(turn, z0 - 0.3 * body, s * 0.7 + 0.3 * body, System.Math.Min(D * 0.42, r * 0.8), 0.12 * r, 0.16 * r, Fittings);
+            return b.ToMesh("engine");
+        }
+
         /// <summary>The part that turns with the engine: a jet's fan with its spinner, a propeller's blades. Null when nothing does.</summary>
         public static MeshData? Turning(EngineDef e)
         {
-            if (e.Type == "rotor" || e.Type == "turboshaft" || e.Type == Physics.EngineCurves.Ramjet && !IsProp(e)) return null;
+            if (e.Type == "rotor" || e.Type == "turboshaft" || (e.Type == Physics.EngineCurves.Ramjet || e.Type == Physics.EngineCurves.Rocket) && !IsProp(e)) return null;
             var b = new SolidMesh(Inside);
             if (IsProp(e)) { for (int i = 0, n = BladeCount(e); i < n; i++) Prop(b, 2 * System.Math.PI * i / n, PropDiameter(e)); return b.ToMesh("propeller"); }
             double D = Diameter(e), R = D / 2, fan = System.Math.Max(1.2, D * 3) / 2 - 0.5 * D;
@@ -142,9 +169,10 @@ namespace OpenPlane.Core.Builder
             return b.ToMesh("spinner");
         }
 
-        /// <summary>More power needs more blades: two on a light engine, up to six on a big turboprop.</summary>
+        /// <summary>The design's own number; else more power needs more blades: two on a light engine, up to six on a big turboprop.</summary>
         public static int BladeCount(EngineDef e)
         {
+            if (e.PropDesign != null) return System.Math.Max(2, System.Math.Min(8, e.PropDesign.Blades));
             double d = PropDiameter(e), load = (e.PowerKw ?? 0) / (d * d);   // kW per square metre of the disc's box
             return load < 40 ? 2 : load < 140 ? 3 : load < 290 ? 4 : load < 420 ? 5 : 6;
         }

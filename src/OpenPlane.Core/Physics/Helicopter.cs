@@ -9,7 +9,7 @@ namespace OpenPlane.Core.Physics
     /// <summary>What a helicopter should do: hover, hover ceiling, top speed and its rotors' health numbers.</summary>
     public sealed class HoverEstimate
     {
-        /// <summary>single (one main rotor), coaxial (two stacked, turning opposite ways), tandem (front and back) or none.</summary>
+        /// <summary>single (one main rotor), coaxial (two stacked, turning opposite ways), tandem (front and back), side by side, "3 rotors" and so on, or none.</summary>
         public string Layout { get; set; } = "none";
         /// <summary>What cancels the main rotor's torque: tail, fan, notar, rotors (a second main rotor) or none.</summary>
         public string AntiTorque { get; set; } = "none";
@@ -70,6 +70,18 @@ namespace OpenPlane.Core.Physics
 
         private static double Omega(RotorDef r) => System.Math.Max(10, r.Rpm) * 2 * System.Math.PI / 60;
 
+        /// <summary>The air the rotors work on: rotors on one mast share the biggest one's disc.</summary>
+        private static double MastDiscsM2(IEnumerable<RotorDef> mains)
+        {
+            var masts = new List<RotorDef>();
+            foreach (var m in mains.OrderByDescending(m => m.RadiusM)) if (!masts.Any(o => RotorPair.OneMast(o, m))) masts.Add(m);
+            return masts.Sum(m => System.Math.PI * m.RadiusM * m.RadiusM);
+        }
+
+        /// <summary>Blades a main rotor flies with in the game, for the number drawn.</summary>
+        public static int Blades(int drawn) => System.Math.Max(LeastBlades, System.Math.Min(MostBlades, drawn));
+        public const int LeastBlades = 2, MostBlades = 8;
+
         public static HoverEstimate Estimate(AircraftDesign d, FlightReport r, double bodyWettedM2)
         {
             var h = new HoverEstimate();
@@ -81,18 +93,18 @@ namespace OpenPlane.Core.Physics
             double w = mass * G;
             if (mains.Count == 0) { h.Note = "No main rotor."; return h; }
 
-            h.Layout = mains.Count == 1 ? "single" : Coaxial(mains) ? "coaxial" : "tandem";
+            h.Layout = mains.Count == 1 ? "single" : mains.Count > 2 ? $"{mains.Count} rotors" : RotorPair.Of(mains, new double[3])!.Layout;
             h.AntiTorque = mains.Count > 1 && mains.Select(m => m.Direction).Distinct().Count() > 1 ? "rotors"
                          : tails.Count > 0 ? tails.OrderByDescending(t => t.RadiusM).First().Role : "none";
             // Stacked discs share one area; side by side or front and back, the areas add up.
-            double area = h.Layout == "coaxial" ? mains.Max(m => System.Math.PI * m.RadiusM * m.RadiusM) : mains.Sum(m => System.Math.PI * m.RadiusM * m.RadiusM);
+            double area = h.Layout == "coaxial" ? mains.Max(m => System.Math.PI * m.RadiusM * m.RadiusM) : mains.Count > 2 ? MastDiscsM2(mains) : mains.Sum(m => System.Math.PI * m.RadiusM * m.RadiusM);
             h.DiscAreaM2 = System.Math.Round(area, 1);
             h.DiscLoadingNm2 = System.Math.Round(w / System.Math.Max(0.1, area));
             var main = mains.OrderByDescending(m => m.RadiusM).First();
             double omega = Omega(main), tip = omega * main.RadiusM;
             h.TipSpeedMs = System.Math.Round(tip);
             double solidity = mains.Sum(m => System.Math.Max(1, m.Blades) * System.Math.Max(0.05, m.ChordM) * m.RadiusM) / (System.Math.PI * mains.Sum(m => m.RadiusM * m.RadiusM));
-            double kappa = h.Layout == "coaxial" ? 1.15 * 1.16 : 1.15;
+            double kappa = h.Layout == "coaxial" || (mains.Count > 2 && area < 0.6 * mains.Sum(m => System.Math.PI * m.RadiusM * m.RadiusM)) ? 1.15 * 1.16 : 1.15;
             double extra = h.AntiTorque == "rotors" ? 1.05 : 1.10;   // tail rotor and transmission losses
             // Helicopters are draggy: hub, mast, skids and an open cabin (a light helicopter is near 0.9 m², a utility one near 3 m²).
             double flatPlate = 0.025 * System.Math.Max(bodyWettedM2, 1) + 0.003 * area;
@@ -170,16 +182,23 @@ namespace OpenPlane.Core.Physics
             return h;
         }
 
-        /// <summary>Two main rotors on nearly the same mast (hubs within a rotor radius sideways and along).</summary>
-        private static bool Coaxial(List<RotorDef> mains)
+        /// <summary>Rounds a built-in gun carries on a lighter helicopter than the one it was made for: as many as its weight allows, 60 at least.</summary>
+        public static int Rounds(int stock, double weightRatio)
+            => weightRatio >= 0.9 || !(weightRatio > 0) ? stock : System.Math.Min(stock, System.Math.Max(60, (int)System.Math.Round(stock * weightRatio)));
+
+        /// <summary>What three or more main rotors do in the game, in plain words, and whether that is a warning.</summary>
+        public static IEnumerable<(bool bad, string text)> SetNotes(IList<RotorDef> mains, IList<double> balance)
         {
-            var a = mains[0]; var b = mains[1];
-            double dx = a.Position[0] - b.Position[0], dz = a.Position[2] - b.Position[2];
-            return System.Math.Sqrt(dx * dx + dz * dz) < 0.5 * System.Math.Min(a.RadiusM, b.RadiusM);
+            var set = RotorSet.Of(mains, balance);
+            if (set == null) yield break;
+            yield return (false, $"Its {set.Count} main rotors cancel each other's torque, and each lifts its part of the weight where you placed it ({string.Join(", ", set.Share.Select(s => $"{s * 100:0} %"))}).");
+            if (mains.Count > set.Count) yield return (true, $"The biggest {set.Count} of its {mains.Count} main rotors lift; the others turn with them.");
+            if (set.OffBalance) yield return (true, "The balance point is not well between its main rotors, so some lift nearly everything and it hangs to one side. Move the rotors or the heavy parts until it sits near their middle.");
+            if (set.TurnedBack > 0) yield return (true, $"Its main rotors all turn the same way, so it would spin; in the game {(set.TurnedBack == 1 ? "one of them turns" : set.TurnedBack + " of them turn")} the other way.");
         }
 
         /// <summary>Plain-language checks for a helicopter.</summary>
-        public static IEnumerable<FlightCheck> Checks(AircraftDesign d, HoverEstimate h)
+        public static IEnumerable<FlightCheck> Checks(AircraftDesign d, HoverEstimate h, IList<double>? balance = null)
         {
             FlightCheck C(CheckLevel l, string m) => new FlightCheck { Level = l, Message = m };
             var mains = d.Rotors.Where(x => x.Role == RotorDef.Main).ToList();
@@ -200,11 +219,18 @@ namespace OpenPlane.Core.Physics
             {
                 case "none":
                     yield return mains.Count > 1
-                        ? C(CheckLevel.Problem, "Both main rotors turn the same way, so their torque adds up and it would spin. Make one turn the other way.")
+                        ? C(CheckLevel.Problem, (mains.Count > 2 ? "All its" : "Both") + " main rotors turn the same way, so their torque adds up and it would spin. Make " + (mains.Count > 2 ? "some" : "one") + " turn the other way.")
                         : C(CheckLevel.Problem, "Nothing cancels the main rotor's torque, so it would spin. Add a tail rotor, a ducted fan or a NOTAR tail, or a second main rotor turning the other way.");
                     break;
+                case "rotors" when mains.Count > 2:
+                    foreach (var (bad, text) in SetNotes(mains, balance ?? new double[] { mains.Average(m => m.Position[0]), 0, mains.Average(m => m.Position[2]) })) yield return C(bad ? CheckLevel.Warning : CheckLevel.Note, text);
+                    break;
                 case "rotors":
-                    yield return C(CheckLevel.Note, $"Its {h.Layout} rotors cancel each other's torque. In the game both turn where you placed them; one rotor system between them does the lifting.");
+                    var pair = RotorPair.Of(mains, balance ?? new double[] { 0, 0, mains.Average(m => m.Position[2]) })!;
+                    yield return C(CheckLevel.Note, $"Its {h.Layout} rotors cancel each other's torque, and each lifts its part of the weight where you placed it" +
+                        (pair.Separate ? $" ({pair.Share[0] * 100:0} % the {(pair.Layout == RotorPair.Tandem ? "front" : "left")} one, {pair.Share[1] * 100:0} % the {(pair.Layout == RotorPair.Tandem ? "rear" : "right")} one)." : "."));
+                    if (pair.Separate && System.Math.Abs(pair.TrueShare - 0.5) > 0.25)
+                        yield return C(CheckLevel.Warning, "The balance point is not well between its two rotors, so one of them lifts nearly everything. Move the rotors or the heavy parts until it sits near the middle.");
                     break;
                 default:
                     if (h.TailThrustN > 0 && h.TailThrustN < h.TailThrustNeededN)
@@ -213,6 +239,8 @@ namespace OpenPlane.Core.Physics
                         yield return C(CheckLevel.Note, "The game has no NOTAR physics: OpenPlane gives it the look and flies it with a hidden ducted fan.");
                     break;
             }
+            foreach (var m in mains.Where(m => Blades(m.Blades) != m.Blades).Take(1))
+                yield return C(CheckLevel.Note, $"A main rotor flies with {LeastBlades} to {MostBlades} blades in the game: the one with {m.Blades} gets {Blades(m.Blades)}.");
             if (h.TipSpeedMs > 235)
                 yield return C(CheckLevel.Warning, $"The blade tips go {h.TipSpeedMs:0} m/s: close to the speed of sound in forward flight, so it will be loud and slow. Lower the RPM or the radius (190 to 230 m/s is usual).");
             else if (h.TipSpeedMs < 150)

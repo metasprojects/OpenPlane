@@ -49,6 +49,7 @@ namespace OpenPlane.Core.Preview
             // diagram colours (control surfaces red, slats orange).
             bool painted = design.Materials != null && design.Materials.Count > 0;
             byte[] Rgb(MaterialDef m) => new byte[] { B(m.Color[0]), B(m.Color[1]), B(m.Color[2]), 255 };
+            var worn = CoverDef.Worn(meshes);
             foreach (var view in views)
             {
                 foreach (bool glassPass in new[] { false, true })
@@ -68,8 +69,10 @@ namespace OpenPlane.Core.Preview
                             c.FillTriangle(a, b, cc, mat != null ? Rgb(mat) : Body);
                         }
                     }
-                foreach (var w in design.Wings)
+                for (int wi = 0; wi < design.Wings.Count; wi++)
                 {
+                    var w = design.Wings[wi];
+                    if (worn.Contains((wi, -1))) continue;   // (its model is drawn above)
                     Quad(c, view, w.RootLeading, w.RootTrailing, w.TipTrailing, w.TipLeading, painted ? Rgb(DesignMaterials.At(design, w.Material)) : WingFill);
                     foreach (var s in w.Surfaces)
                         Quad(c, view, s.RootLeading, s.RootTrailing, s.TipTrailing, s.TipLeading,

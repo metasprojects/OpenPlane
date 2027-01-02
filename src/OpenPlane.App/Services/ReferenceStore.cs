@@ -56,7 +56,7 @@ public sealed class ReferenceStore
         return File.Exists(path) ? File.ReadAllBytes(path) : null;
     }
 
-    /// <summary>The pictures a plane's decals use that this store has, by name.</summary>
+    /// <summary>The pictures a plane's decals, paint sheet and materials use that this store has, by name.</summary>
     public Dictionary<string, byte[]> ForDecals(PlaneSpec spec)
     {
         var result = new Dictionary<string, byte[]>();
@@ -66,11 +66,14 @@ public sealed class ReferenceStore
             var bytes = Get(d.Image);
             if (bytes != null) result[d.Image] = bytes;
         }
-        if (OpenPlane.Core.Design.Decals.IsImageName(spec.PaintSheet) && Get(spec.PaintSheet) is byte[] sheet) result[spec.PaintSheet!] = sheet;
+        foreach (var name in new[] { spec.PaintSheet, spec.PaintRelief })
+            if (OpenPlane.Core.Design.Decals.IsImageName(name) && Get(name) is byte[] sheet) result[name!] = sheet;
+        foreach (var name in (spec.Materials ?? new List<OpenPlane.Core.Design.MaterialDef>()).Where(m => m != null).SelectMany(m => m.Pictures()).Distinct())
+            if (OpenPlane.Core.Design.Decals.IsImageName(name) && !result.ContainsKey(name) && Get(name) is byte[] picture) result[name] = picture;
         return result;
     }
 
-    /// <summary>The pictures a plane's references use that this store has, by name.</summary>
+    /// <summary>The pictures a plane's references and its paint's layers use that this store has, by name.</summary>
     public Dictionary<string, byte[]> For(PlaneSpec spec)
     {
         var result = new Dictionary<string, byte[]>();
@@ -80,6 +83,8 @@ public sealed class ReferenceStore
             var bytes = Get(r.Image);
             if (bytes != null) result[r.Image] = bytes;
         }
+        foreach (var name in BuilderPackage.LayerPictures(spec))
+            if (!result.ContainsKey(name) && Get(name) is byte[] layer) result[name] = layer;
         return result;
     }
 
@@ -96,28 +101,5 @@ public sealed class ReferenceStore
     }
 
     /// <summary>Pixel size of a PNG or JPEG (null when it can't be read; the page measures the picture itself then).</summary>
-    public static (int width, int height)? Size(byte[] b)
-    {
-        try
-        {
-            var ext = Extension(b);
-            if (ext == "png" && b.Length >= 24)
-                return ((b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19], (b[20] << 24) | (b[21] << 16) | (b[22] << 8) | b[23]);
-            if (ext == "jpg")
-            {
-                int i = 2;
-                while (i + 9 < b.Length)
-                {
-                    if (b[i] != 0xFF) { i++; continue; }
-                    byte marker = b[i + 1];
-                    int len = (b[i + 2] << 8) | b[i + 3];
-                    if (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC)
-                        return ((b[i + 7] << 8) | b[i + 8], (b[i + 5] << 8) | b[i + 6]);
-                    i += 2 + len;
-                }
-            }
-        }
-        catch (IndexOutOfRangeException) { }
-        return null;
-    }
+    public static (int width, int height)? Size(byte[] b) => OpenPlane.Core.Design.Decals.Size(b);
 }

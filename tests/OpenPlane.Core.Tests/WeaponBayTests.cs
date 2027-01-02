@@ -83,6 +83,31 @@ namespace OpenPlane.Core.Tests
             Assert.InRange(bay.Outline(new[] { body }).Count, 40, 48);
         }
 
+        /// <summary>Doors with teeth: still the very skin that was taken out, the teeth within the same opening, both sides alike, and the bay fitted out.</summary>
+        [Theory, InlineData("pointed", 1, 0.3), InlineData("saw", 4, 0.15), InlineData("saw", 3, 0.2)]
+        public void DoorsCanEndInTeeth(string ends, int teeth, double deep)
+        {
+            var body = Tube(); var at = new[] { new[] { -0.4, -0.3, 0.5 }, new[] { 0.4, -0.3, 0.5 } };
+            var plain = Assert.Single(WeaponBay.Cut(With(at), new[] { body }).bays);
+            var d = With(at); d.BayDoors = new BayDoorsDef { Ends = ends, Teeth = teeth, DeepM = deep };
+            var (now, bays) = WeaponBay.Cut(d, new[] { body }); var bay = Assert.Single(bays);
+            Assert.True(bay.HasDoors); Assert.Equal(teeth, bay.Teeth); Assert.Equal(plain.Z1, bay.Z1, 9); Assert.Equal(plain.X0, bay.X0, 9);
+            double doors = Area(bay.Left) + Area(bay.Right);
+            Assert.InRange((Area(now) + doors) / Area(new[] { body }), 0.9999, 1.0001);
+            Assert.InRange((doors + Area(bay.Between)) / (Area(plain.Left) + Area(plain.Right)), 0.999, 1.001);
+            Assert.InRange(Area(bay.Left) / Area(bay.Right), 0.99, 1.01);
+            double Front(double x0, double x1) => bay.Left.Concat(bay.Right).SelectMany(m => Enumerable.Range(0, m.Vertices.Length / 3).Where(i => m.Vertices[i * 3] >= x0 && m.Vertices[i * 3] <= x1).Select(i => (double)m.Vertices[i * 3 + 2])).Max();
+            double tooth = (bay.X1 - bay.X0) / teeth;
+            Assert.Equal(bay.Z1, Front(bay.X0 + tooth * 0.45, bay.X0 + tooth * 0.55), 3);
+            Assert.InRange(Front(bay.X0 - 1, bay.X0 + tooth * 0.02), bay.Z1 - deep - 1e-3, bay.Z1 - deep * 0.9);
+            foreach (var m in new[] { bay.Inside, bay.Ribs, bay.LeftRibs, bay.RightRibs, bay.Rails, bay.Pipes })
+            {
+                Assert.NotEmpty(m.Triangles);
+                for (int i = 0; i < m.Vertices.Length; i += 3) { Assert.InRange(m.Vertices[i], bay.X0 - 1e-4, bay.X1 + 1e-4); Assert.InRange(m.Vertices[i + 2], bay.Z0 - 1e-4, bay.Z1 + 1e-4); }
+            }
+            Assert.NotEmpty(bay.Outline(new[] { body })); Assert.NotEmpty(bay.MiddleSeam(new[] { body }));
+        }
+
         [Fact]
         public void StationsFarApartGetBaysOfTheirOwn()
         {
@@ -154,7 +179,7 @@ namespace OpenPlane.Core.Tests
         [Fact]
         public void ArmourWeighsAndIsKept()
         {
-            var spec = Templates.Find("strike")!.Create();
+            var spec = Templates.StrikeFighter();
             var bare = DesignGenerator.Generate(spec, new List<MeshData>());
             Assert.DoesNotContain("protection", OplanePackage.ToJson(bare.Design));
             double kg = FlightModel.Analyze(bare.Design, bare.Meshes).EmptyMassKg, last = 0;
@@ -175,7 +200,7 @@ namespace OpenPlane.Core.Tests
         [Fact]
         public void TurretsAreKeptAndTheGameWeighsThem()
         {
-            var spec = Templates.Find("strike")!.Create();
+            var spec = Templates.StrikeFighter();
             spec.Guns.Clear();
             double kg = FlightModel.Analyze(DesignGenerator.Generate(spec, new List<MeshData>()).Design, new List<MeshData>()).EmptyMassKg;
             spec.Guns.Add(new GunSpec { Id = "g1", Name = "Door guns", Turret = "Turret_12.7mm_door", Position = new[] { 0.8, 0, 0 }, Direction = new double[] { 1, 0, 0 }, Mirror = true });

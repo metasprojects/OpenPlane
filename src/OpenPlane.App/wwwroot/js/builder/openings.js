@@ -1,6 +1,7 @@
 // Windows and holes in the skin, for the builder's picture. The plane's file has them cut into its bodies already
 // (SkinOpenings.cs); this does the same to what the builder draws, step by step, so both look alike. Plane space throughout.
 import { vec, decalFrames, CENTRE_TOL } from './geometry.js';
+import { doorsOf, MAX_DOORS } from './skindoors.js';
 
 export const KINDS = [['window', 'Window (dark, as from outside)'], ['glass', 'Glass (see through)'], ['hole', 'Hole']];
 export const MAX_OPENINGS = 64, MAX_IN_ROW = 60, MAX_IN_ALL = 400;
@@ -17,7 +18,7 @@ export const READY = [
   ['porthole', 'Round porthole', { name: 'Porthole', kind: 'window', width_m: 0.4, height_m: 0.4, corners: 1, taper: 0, lean: 0, frame_m: 0.04, count: 1 }],
   ['cockpit', 'Cockpit side window', { name: 'Cockpit window', kind: 'window', width_m: 0.7, height_m: 0.45, corners: 0.25, taper: 0.25, lean: -0.35, frame_m: 0.03, count: 1 }],
   ['door', 'Open door', { name: 'Door', kind: 'hole', width_m: 0.8, height_m: 1.6, corners: 0.35, taper: 0, lean: 0, frame_m: 0.03, depth_m: 0.4, count: 1, mirror: false }],
-  ['wheelwell', 'Wheel well', { name: 'Wheel well', kind: 'hole', width_m: 0.84, height_m: 1.25, corners: 0.12, taper: 0, lean: 0, frame_m: 0.02, depth_m: 0.45, count: 1 }],
+  ['wheelwell', 'Wheel well', { name: 'Wheel well', kind: 'hole', width_m: 0.84, height_m: 1.25, corners: 0.12, taper: 0, lean: 0, frame_m: 0.02, depth_m: 0.45, ribs: true, doors: 2, count: 1 }],
   ['gunport', 'Gun port', { name: 'Gun port', kind: 'hole', width_m: 0.34, height_m: 0.13, corners: 1, taper: 0, lean: 0, frame_m: 0.012, depth_m: 0.35, count: 1, mirror: false }],
   ['vents', 'Cooling slots (a row)', { name: 'Cooling slots', kind: 'hole', width_m: 0.05, height_m: 0.3, corners: 1, taper: 0, lean: 0.3, frame_m: 0, depth_m: 0.06, count: 6, spacing_m: 0.11 }],
 ];
@@ -29,20 +30,24 @@ export function newOpening(set, at) {
 
 /** The outline round (0, 0), anticlockwise and always convex (SkinOpenings.Outline). */
 export function outlineOf(o) {
-  const hw = clamp(o.width_m ?? 0.26, 0.02, 10) / 2, hh = clamp(o.height_m ?? 0.36, 0.02, 10) / 2, r = clamp(o.corners ?? 0.7, 0, 1) * Math.min(hw, hh);
+  const hw = clamp(o.width_m ?? 0.26, 0.02, 10) / 2, hh = clamp(o.height_m ?? 0.36, 0.02, 10) / 2, tip = clamp(o.point_m || 0, 0, 0.8 * hh), side = hh - tip, r = clamp(o.corners ?? 0.7, 0, 1) * Math.min(hw, side);
   const steps = r < 0.002 ? 0 : Math.min(10, Math.max(2, Math.ceil(Math.sqrt(r) * 12)));
   const taper = clamp(o.taper || 0, -0.7, 0.7), lean = clamp(o.lean || 0, -1, 1), list = [];
+  const add = (x, y) => {
+    const up = (y / hh + 1) / 2;
+    x = x * (taper > 0 ? 1 - taper * up : 1 + taper * (1 - up)) + lean * y;
+    const same = p => Math.abs(p[0] - x) < 1e-5 && Math.abs(p[1] - y) < 1e-5;
+    if (!(list.length && (same(list[list.length - 1]) || same(list[0])))) list.push([x, y]);
+  };
   for (let c = 0; c < 4; c++) {
-    const cx = (c === 0 || c === 1 ? 1 : -1) * (hw - (steps ? r : 0)), cy = (c === 1 || c === 2 ? 1 : -1) * (hh - (steps ? r : 0));
+    const cx = (c === 0 || c === 1 ? 1 : -1) * (hw - (steps ? r : 0)), cy = (c === 1 || c === 2 ? 1 : -1) * (side - (steps ? r : 0));
     for (let i = 0; i <= steps; i++) {
       const a = (c - 1 + (steps ? i / steps : 0)) * Math.PI / 2;
-      let x = cx + (steps ? r * Math.cos(a) : 0);
-      const y = cy + (steps ? r * Math.sin(a) : 0), up = (y / hh + 1) / 2;
-      x = x * (taper > 0 ? 1 - taper * up : 1 + taper * (1 - up)) + lean * y;
-      const same = p => Math.abs(p[0] - x) < 1e-5 && Math.abs(p[1] - y) < 1e-5;
-      if (list.length && (same(list[list.length - 1]) || same(list[0]))) continue;
-      list.push([x, y]);
+      const x = cx + (steps ? r * Math.cos(a) : 0), y = cy + (steps ? r * Math.sin(a) : 0);
+      add(x, y + (c === 1 || c === 2 ? tip : -tip) * (1 - Math.abs(x) / hw));
     }
+    if (tip > 0 && c === 1) add(0, hh);
+    if (tip > 0 && c === 3) add(0, -hh);
   }
   return list;
 }
@@ -82,12 +87,15 @@ function areaOf(p) {
   return len(sum) / 2;
 }
 
+/** The skins (by number) that have clear glass in them after cutOpenings: one can look into those. */
+export const seenInto = jobs => new Set(jobs.filter(j => j.done && j.kind === 'glass').flatMap(j => j.pane.map(p => p[0])));
+
 /**
  * Cuts windows out of what is drawn. `skins`: { corners (x, y, z of every triangle's corners in plane space), turned (its
  * triangles are wound the other way round), layer (paint over a skin: only cut) }. `jobs`: { kind, where (placesOf), depth, frame }.
  * Returns the cut pieces of each skin, { skin: Map(triangle -> its polygons, or [] where nothing is left) }, a corner being
  * [x, y, z, a, b, c] with its shares of the triangle's three corners, and fills in each job: `done`, `area`, `host` ([skin,
- * triangle] it sits in), `pane` ([skin, triangle, polygon]), `walls` and `ring` (polygons facing the right way).
+ * triangle] it sits in), `pane` ([skin, triangle, polygon]), `walls` and `ring` (polygons facing the right way), `leaves` (skindoors.js).
  */
 export function cutOpenings(skins, jobs) {
   const result = skins.map(() => new Map());
@@ -122,9 +130,27 @@ export function cutOpenings(skins, jobs) {
   return result;
 }
 
+/**
+ * The space round a job's opening in which a skin can matter to it (cutOne): its outline with the frame's width to spare, and as far up and down as it
+ * looks for the skin. `corners`: the corners of a box ([x, y, z]); true when the box reaches into that space.
+ */
+export function reaches({ where: w, frame }, corners) {
+  const spare = 2.5 * clamp(frame, 0, 0.5) + 0.05, tall = 0.4 * w.along + SEARCH + 0.7 * w.radius + 0.1, xs = w.line.map(p => p[0]), ys = w.line.map(p => p[1]);
+  const q = corners.map(c => { const d = sub(c, w.at); return [dot(d, w.right), dot(d, w.up), dot(d, w.out)]; });
+  return [[0, Math.min(...xs) - spare, Math.max(...xs) + spare], [1, Math.min(...ys) - spare, Math.max(...ys) + spare], [2, -tall, tall]].every(([k, lo, hi]) => q.some(p => p[k] >= lo) && q.some(p => p[k] <= hi));
+}
+
+/** How high a flat triangle is over a place (right, up), or null beside it. */
+function heightOn(t, a, b) {
+  const d = (t[1][1] - t[2][1]) * (t[0][0] - t[2][0]) + (t[2][0] - t[1][0]) * (t[0][1] - t[2][1]);
+  if (Math.abs(d) < 1e-14) return null;
+  const u = ((t[1][1] - t[2][1]) * (a - t[2][0]) + (t[2][0] - t[1][0]) * (b - t[2][1])) / d, v = ((t[2][1] - t[0][1]) * (a - t[2][0]) + (t[0][0] - t[2][0]) * (b - t[2][1])) / d;
+  return u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6 ? null : u * t[0][2] + v * t[1][2] + (1 - u - v) * t[2][2];
+}
+
 function cutOne(skins, live, whole, result, job, low) {
   const w = job.where, line = w.line, reach = w.radius + 0.3;
-  Object.assign(job, { done: false, area: 0, host: null, pane: [], walls: [], ring: [] });
+  Object.assign(job, { done: false, area: 0, host: null, pane: [], walls: [], ring: [], leaves: [] });
   const local = p => { const q = sub(p, w.at); return [dot(q, w.right), dot(q, w.up), dot(q, w.out)]; };
   const by = x => len(sub(x.mid, w.at)) <= x.far + w.radius + 0.8 + Math.abs(low);      // (whether it can matter here at all)
   const skin = whole.filter(x => dot(x.out, w.out) >= FACING && by(x)).map(x => x.p.map(local))
@@ -133,12 +159,8 @@ function cutOne(skins, live, whole, result, job, low) {
   const height = (a, b, nearTo, within) => {
     let best = null;
     for (const t of skin) {
-      const d = (t[1][1] - t[2][1]) * (t[0][0] - t[2][0]) + (t[2][0] - t[1][0]) * (t[0][1] - t[2][1]);
-      if (Math.abs(d) < 1e-14) continue;
-      const u = ((t[1][1] - t[2][1]) * (a - t[2][0]) + (t[2][0] - t[1][0]) * (b - t[2][1])) / d, v = ((t[2][1] - t[0][1]) * (a - t[2][0]) + (t[0][0] - t[2][0]) * (b - t[2][1])) / d;
-      if (u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6) continue;
-      const z = u * t[0][2] + v * t[1][2] + (1 - u - v) * t[2][2];
-      if (Math.abs(z - nearTo) <= within && (best === null || Math.abs(z - nearTo) < Math.abs(best - nearTo))) best = z;
+      const z = heightOn(t, a, b);
+      if (z !== null && Math.abs(z - nearTo) <= within && (best === null || Math.abs(z - nearTo) < Math.abs(best - nearTo))) best = z;
     }
     return best;
   };
@@ -155,6 +177,7 @@ function cutOne(skins, live, whole, result, job, low) {
   })];
   sides.push([w.out, dot(w.out, w.at) + mid - deep], [mul(w.out, -1), -(dot(w.out, w.at) + mid + deep)]);
   let most = 0;
+  const pieces = [];
   skins.forEach((s, i) => {
     let area = 0, first = null;
     const left = [];
@@ -172,6 +195,7 @@ function cutOne(skins, live, whole, result, job, low) {
       if (size < 1e-9) { left.push(x); continue; }
       if (!result[i].has(x.t)) result[i].set(x.t, []);
       for (const ou of outside) if (areaOf(ou) > 1e-10) left.push({ ...x, p: ou });
+      if (job.doors) pieces.push([i, x.t, poly, !!s.layer]);
       if (s.layer) continue;
       area += size;
       first ??= x.t;
@@ -184,6 +208,7 @@ function cutOne(skins, live, whole, result, job, low) {
   });
   if (!job.host) return mid;
   job.done = true;
+  if (job.doors) job.leaves = doorsOf(job, job.host[0], mid, deep, skin, heightOn, pieces, split, areaOf);
   // The edge, with more points where the skin bends away between two corners.
   const edge = [], corners = line.map(p => [p[0], p[1], at(p)]);
   const between = (a, b, more) => {
@@ -203,6 +228,12 @@ function cutOne(skins, live, whole, result, job, low) {
     const floor = Math.min(mid - clamp(job.depth, 0.01, 10), Math.min(...edge.map(p => p[2])) - 0.02);
     edge.forEach((a, i) => { const b = edge[(i + 1) % edge.length]; face(job.walls, sideways(a[1] - b[1], b[0] - a[0]), world(a, a[2]), world(b, b[2]), world(b, floor), world(a, floor)); });
     face(job.walls, w.out, ...line.map(p => world(p, floor)));
+    if (job.ribs && job.kind === 'hole') for (const [a0, a1, b0, b1, up] of ribsOf(line, Math.min(...edge.map(p => p[2])) - floor)) {
+      const f = floor, t = floor + up;
+      face(job.walls, w.out, world([a0, b0], t), world([a1, b0], t), world([a1, b1], t), world([a0, b1], t));
+      for (const [b, to] of [[b0, -1], [b1, 1]]) face(job.walls, sideways(0, to), world([a0, b], f), world([a1, b], f), world([a1, b], t), world([a0, b], t));
+      for (const [a, to] of [[a0, -1], [a1, 1]]) face(job.walls, sideways(to, 0), world([a, b0], f), world([a, b1], f), world([a, b1], t), world([a, b0], t));
+    }
   }
   if (job.frame > 0.001) {
     const wide = clamp(job.frame, 0.002, 0.5), high = clamp(wide * 0.3, 0.003, 0.03);
@@ -222,11 +253,28 @@ function cutOne(skins, live, whole, result, job, low) {
   return mid;
 }
 
+/** The ribs of a hole `deep` m deep, bars across its floor and posts up its walls: [a0, a1, b0, b1, how high] (SkinOpenings.Ribs). */
+export function ribsOf(line, deep) {
+  const bs = line.map(p => p[1]), low = Math.min(...bs), high = Math.max(...bs), out = [], n = Math.min(12, Math.round((high - low) / 0.27) - 1);
+  for (let k = 1; k <= n && deep > 0.05; k++) {
+    const b = low + (high - low) * k / (n + 1), on = [];
+    line.forEach((p, i) => { const q = line[(i + 1) % line.length]; if ((p[1] > b) !== (q[1] > b)) on.push(p[0] + (q[0] - p[0]) * (b - p[1]) / (q[1] - p[1])); });
+    const from = Math.min(...on), to = Math.max(...on);
+    if (!(to - from > 0.1)) continue;
+    out.push([from, to, b - 0.012, b + 0.012, deep * 0.3], [from, from + 0.035, b - 0.012, b + 0.012, deep * 0.85], [to - 0.035, to, b - 0.012, b + 0.012, deep * 0.85]);
+  }
+  return out;
+}
+
 /** The jobs an opening gives (DesignGenerator.CutOpenings). */
 export function jobsOf(o) {
   const kind = KINDS.some(k => k[0] === o.kind) ? o.kind : 'window';
-  return placesOf(o).map(where => ({ id: o.id, kind, where, depth: kind === 'hole' && !(+o.depth_m > 0) ? 0.1 : +o.depth_m || 0, frame: o.frame_m === undefined ? 0.025 : +o.frame_m || 0 }));
+  return placesOf(o).map(where => ({ id: o.id, kind, where, depth: kind === 'hole' && !(+o.depth_m > 0) ? 0.1 : +o.depth_m || 0, frame: o.frame_m === undefined ? 0.025 : +o.frame_m || 0, ribs: !!o.ribs,
+    doors: kind === 'hole' ? Math.max(0, Math.min(2, Math.round(+o.doors || 0))) : 0 }));
 }
+
+/** No more doors in all than the game's file takes (in the openings' order). */
+export function fewDoors(jobs) { let n = 0; for (const j of jobs) if ((n += j.doors) > MAX_DOORS) j.doors = 0; return jobs; }
 
 /** Corners of polygons as triangles, one after another: numbers for a position attribute. */
 export function fans(polys) {

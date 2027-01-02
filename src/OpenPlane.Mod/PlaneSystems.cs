@@ -226,6 +226,22 @@ namespace OpenPlane.Mod
     }
 
     /// <summary>
+    /// A plane with a fastest roll of its own keeps to it at every speed: the game's fly-by-wire lets the ailerons do what they like
+    /// above the corner speed.
+    /// </summary>
+    [HarmonyPatch(typeof(ControlsFilter.FlyByWire), nameof(ControlsFilter.FlyByWire.Filter))]
+    internal static class RollLimitPatch
+    {
+        private static void Postfix(Aircraft aircraft, ControlInputs inputs, Vector3 localAngularVelocity)
+        {
+            if (PlaneBuilder.RollLimits.Count == 0 || !(aircraft != null && aircraft.definition is AircraftDefinition def) || !PlaneBuilder.RollLimits.TryGetValue(def, out var most)) return;
+            // Stick right turns the plane the negative way about its nose.
+            float roll = -localAngularVelocity.z, over = (Mathf.Abs(roll) - most) / (0.2f * most);
+            if (over > 0f && inputs.roll * roll > 0f) inputs.roll = Mathf.Lerp(inputs.roll, -0.3f * Mathf.Sign(roll), over);
+        }
+    }
+
+    /// <summary>
     /// The game gives a plane one radar size for every direction. A design plane has its own from each side: for the length of one
     /// radar sum its size becomes the one seen from the radar's place. Weapons on the pylons keep adding theirs in full.
     /// </summary>

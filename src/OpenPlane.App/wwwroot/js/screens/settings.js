@@ -50,12 +50,12 @@ async function drawOwnAirframe(ctx) {
   const chosen = new Set((r.planes || []).map(x => x.toLowerCase()));
   const off = !r.available;
   const el = html(`<div style="display:flex;flex-direction:column;gap:12px">
-      <p class="muted">A preview of OpenPlane 0.2. A plane on its own airframe flies on its own wings, tail, control surfaces, landing
+      <p class="muted">A plane on its own airframe flies on its own wings, tail, control surfaces, landing
          gear and fuel tanks, and is hit where its own parts are, instead of riding on the stock plane's. It is still being
          tested: single player is best for now. Planes on their own airframe only join lobbies where everyone has the same setting.</p>
       ${r.available ? '' : `<div class="notice warn">${icon('warn')}<div>${esc(r.note || 'Install the OpenPlane mod first.')}</div></div>`}
       <div role="radiogroup" aria-label="Which planes fly on their own airframe" style="display:flex;flex-direction:column;gap:6px">
-        <label class="check"><input type="radio" name="oa-mode" value="off" ${r.mode === 'off' ? 'checked' : ''} ${off ? 'disabled' : ''}><span>Off: every plane rides on its stock plane (as in 0.1)</span></label>
+        <label class="check"><input type="radio" name="oa-mode" value="off" ${r.mode === 'off' ? 'checked' : ''} ${off ? 'disabled' : ''}><span>Off: every plane rides on its stock plane (the usual way)</span></label>
         <label class="check"><input type="radio" name="oa-mode" value="all" ${r.mode === 'all' ? 'checked' : ''} ${off ? 'disabled' : ''}><span>Every OpenPlane plane</span></label>
         <label class="check"><input type="radio" name="oa-mode" value="some" ${r.mode === 'some' ? 'checked' : ''} ${off ? 'disabled' : ''}><span>Only the planes I pick</span></label>
       </div>

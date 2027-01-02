@@ -10,6 +10,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\OpenPlane.Core\OpenPlane.Core.csproj" />
+    <!-- The planes that come finished (PlaneFiles finds them by name). -->
+    <ProjectReference Include="..\OpenPlane.Planes\OpenPlane.Planes.csproj" />
   </ItemGroup>
 
 </Project>

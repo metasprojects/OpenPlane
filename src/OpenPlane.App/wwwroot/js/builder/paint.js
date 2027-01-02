@@ -2,7 +2,7 @@
 // (paintlayout.js). The brush works in space, not on the picture: every pixel knows its point on the plane, so a stroke
 // runs on from the body over the wing and onto a flap, and both sides of a seam always match.
 import * as THREE from 'three';
-import { fewerShades } from './skinlines.js';
+import { EVEN, composer, embossed, reliefOf, rowsOf, ask } from './sheetwork.js';
 import { isArea, bodyFlat, boxFlat, wingPatch } from './paintlayout.js';
 import { planeRings, clampSides, shapeMesh, buildWing, vec } from './geometry.js';
 import { materialById, materialAt, paintOf, shapeMaterial } from './parts.js';
@@ -26,7 +26,7 @@ export function paintSlots(spec, sourceMeshes, twins) {
       drop: () => { const { [side]: gone, ...rest } = item.paint_area || {}; if (Object.keys(rest).length) item.paint_area = rest; else delete item.paint_area; },
     });
     slots.push(at('right'));
-    if (key.startsWith('wing') ? buildWing({ ...item, surfaces: [], swing: null, fold: null, tilt_from: null }).length > 1 : twins(key)) slots.push(at('left'));
+    if (key.startsWith('wing') ? buildWing({ ...item, surfaces: [], swing: null, fold: null, tilt_from: null, stations: undefined }).length > 1 : twins(key)) slots.push(at('left'));
   };
   for (const f of spec.fuselages || []) {
     const key = `fuselage:${f.id}`;
@@ -67,8 +67,8 @@ export function paintSlots(spec, sourceMeshes, twins) {
       continue;
     }
     // The whole wing as one piece: its panel with the strips' share of the chord.
-    const p = buildWing({ ...w, mirror: false, surfaces: [], paint_area: undefined, swing: null, fold: null, tilt_from: null })[0], [a, c] = size(p);
-    both(key, w, a, c);
+    const parts = buildWing({ ...w, mirror: false, surfaces: [], paint_area: undefined, swing: null, fold: null, tilt_from: null }).map(size);
+    both(key, w, parts.reduce((t, x) => t + x[0], 0), Math.max(...parts.map(x => x[1])));
   }
   return { slots, taken };
 }
@@ -110,8 +110,36 @@ function findRoom(used, cols, rows, w, h) {
   return null;
 }
 
+export { EVEN, pngFile } from './sheetwork.js';
+/** How many layers of paint a plane can have. */
+export const MOST_LAYERS = 10;
+const newId = () => 'l' + Math.random().toString(36).slice(2, 8);
+
+/**
+ * One layer of paint. `kind`: 'paint' covers what is under it by its alpha; 'shade' makes it darker or lighter (EVEN: unchanged); 'lines' shades
+ * with its red and keeps in its blue how deep the skin is cut there, which the light shows. `made`: which of the app's own drawings it is. `finish`: 'metal' shines.
+ * `picture`: the stored file it was read from or kept as; `changed`: its pixels are other ones than that file's.
+ */
+export const freshLayer = (o = {}) => ({ id: newId(), name: 'Paint', kind: 'paint', made: null, finish: null, opacity: 1, hidden: false, picture: null, px: null, changed: false, ...o });
+/** A layer as the plane's file has it. */
+export const filedLayer = l => ({ id: l.id, name: l.name, kind: l.kind, ...(l.made && { made: l.made }), ...(l.finish && { finish: l.finish }), opacity: l.opacity, ...(l.hidden && { hidden: true }), ...(l.picture && { picture: l.picture }) });
+
+/** Lays a colour (0..255 each) over a pixel that may be see-through, `e` strong (0..1). */
+export function over(Q, o, c, e, B = Q) {
+  const ba = B[o + 3] / 255, a = e + ba * (1 - e);
+  if (a <= 0) { Q[o + 3] = 0; return; }
+  for (let q = 0; q < 3; q++) Q[o + q] = (c[q] * e + B[o + q] * ba * (1 - e)) / a + 0.5;
+  Q[o + 3] = a * 255 + 0.5;
+}
+
 export class PaintSheet {
-  constructor(vp) { this.vp = vp; this.name = null; this.tris = 0; this.make(2048, 2048); }
+  constructor(vp) { this.vp = vp; this.name = null; this.tris = 0; this.layers = [freshLayer({ id: 'base' })]; this.active = 0; this.make(2048, 2048); }
+
+  get layer() { return this.layers[this.active]; }
+  /** One plain layer needs no list of its own in the plane's file. */
+  get plain() { const l = this.layers[0]; return this.layers.length === 1 && l.kind === 'paint' && !l.hidden && l.opacity === 1; }
+  /** A layer's pixels, made when something is first put on it. */
+  pixels(l = this.layer) { return l.px ??= new Uint8Array(this.w * this.h * 4); }
 
   make(w, h) {
     this.texture?.dispose();
@@ -122,14 +150,34 @@ export class PaintSheet {
     t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true;
     t.anisotropy = this.vp.anisotropy;
     t.needsUpdate = true;
-    this.mask = null; this.before = null;
+    this.mask = null; this.before = null; this.who = null;
+    this.reliefTexture?.dispose(); this.reliefTexture = null;
   }
 
-  dispose() { this.texture.dispose(); this.px = this.mask = this.before = this.pos = this.uv = this.inside = null; }
+  dispose() { this.texture.dispose(); this.reliefTexture?.dispose(); this.px = this.mask = this.before = this.pos = this.uv = this.inside = this.who = this.reliefTexture = null; this.layers = []; }
 
-  /** Loads a stored sheet (a name from the picture store), or empties it for null. */
+  /** Takes the plane's layers as they are in its file: only the pictures that are other ones than before are read. */
+  async open(spec, whole = true) {
+    const one = [{ id: 'base', name: 'Paint', picture: spec.paint_sheet || null }], list = whole && spec.paint_layers?.length ? spec.paint_layers : one;
+    const had = new Map(this.layers.map(l => [l.id, l])), active = this.layer?.id, next = [], read = [];
+    for (const w of list) {
+      const old = had.get(w.id), l = freshLayer({ id: w.id, name: w.name || 'Paint', kind: w.kind || 'paint', made: w.made || null, finish: w.finish || null, opacity: w.opacity ?? 1, hidden: !!w.hidden, picture: w.picture || null });
+      if (old && old.picture === l.picture && (l.picture || !old.px || old.changed)) { l.px = old.px; l.changed = old.changed; } else if (l.picture) read.push(l);
+      next.push(l);
+    }
+    const got = new Map();
+    // A layer that isn't here any more: the sheet they all make is, so the paint opens as that one.
+    try { for (const l of read) got.set(l, await this.load(l.picture)); } catch (e) { if (list === one) throw e; return this.open(spec, false); }
+    if (!this.px) return;
+    const first = got.get(read[0]);
+    if (first && (first.w !== this.w || first.h !== this.h)) { this.make(first.w, first.h); for (const l of next) if (!got.has(l)) l.px = null; }
+    for (const [l, p] of got) l.px = p.w === this.w && p.h === this.h ? p.px : stretched(p, this.w, this.h);
+    this.kept = list === one ? spec.paint_relief || null : null;       // bumps whose layers are gone stay as they are
+    this.layers = next; this.active = Math.max(0, next.findIndex(l => l.id === active)); this.name = spec.paint_sheet || null;
+  }
+
+  /** Reads a stored picture (a name from the picture store): { w, h, px }, its rows from the bottom. */
   async load(name) {
-    if (!name) { this.px.fill(0); this.name = null; this.texture.needsUpdate = true; return; }
     let file = this.vp.pictures.get(name)?.file;
     if (!file) {
       const r = await fetch(`/api/references/${encodeURIComponent(name)}`);
@@ -140,10 +188,38 @@ export class PaintSheet {
     const { width: w, height: h } = image, c = new OffscreenCanvas(w, h), g = c.getContext('2d', { willReadFrequently: true });
     g.drawImage(image, 0, 0); image.close();
     const d = g.getImageData(0, 0, w, h).data;
-    if (w !== this.w || h !== this.h) this.make(w, h);
-    for (let y = 0; y < h; y++) this.px.set(d.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
-    this.name = name;
-    this.texture.needsUpdate = true;
+    const px = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) px.set(d.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+    return { w, h, px };
+  }
+
+  /** Puts the layers together into the picture that is shown, in a box of pixels (both ends counted in), or everywhere. */
+  compose(x0 = 0, y0 = 0, x1 = this.w - 1, y1 = this.h - 1) {
+    this.stack();
+    for (let y = y0; y <= y1; y++) for (let at = y * this.w + x0, end = y * this.w + x1; at <= end; at++) this.composeAt(at);
+  }
+
+  /** The layers that show, ready for composeAt. */
+  stack() { this.composeAt = composer(this); }
+
+  /** Everything put together again and shown (a layer was hidden, moved or faded). */
+  again() { this.compose(); this.cut(); this.texture.needsUpdate = true; this.vp.requestRender(); }
+
+  /** Whether any layer does more than colour: cut lines, dirt that dulls, metal that shines. */
+  get embossed() { return embossed(this.layers); }
+
+  /** What the light makes of the layers, as a picture (sheetwork.js). Null when no layer has any of it. */
+  relief() { return this.embossed ? reliefOf(this) : null; }
+
+  /** Makes the bumps and the shine anew from the layers (`reliefPx`, and `reliefTexture` for the view). */
+  cut() {
+    const px = this.relief();
+    if (!px) { this.reliefTexture?.dispose(); this.reliefTexture = null; this.reliefPx = null; return; }
+    if (!this.reliefTexture) {
+      const t = this.reliefTexture = new THREE.DataTexture(px, this.w, this.h, THREE.RGBAFormat);
+      t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = this.vp.anisotropy;
+    }
+    this.reliefTexture.image = { data: px, width: this.w, height: this.h }; this.reliefTexture.needsUpdate = true; this.reliefPx = px;
   }
 
   /**
@@ -199,34 +275,40 @@ export class PaintSheet {
     if (taken.length || !areas.every(isArea)) return false;
     const { places } = packFresh(slots, true);
     if (!places) return false;
-    const old = { px: this.px, w: this.w, h: this.h };
+    const old = { w: this.w, h: this.h };
     this.make(4096, 4096);
-    slots.forEach((s, i) => { const to = this.area(places[i]); this.copy(areas[i], to, old); s.set(to); });
+    // One layer after another, so the old and the new pixels are never all in memory at once.
+    const to = places.map(p => this.area(p));
+    for (const l of this.layers) { if (!l.px) continue; const px = l.px; l.px = null; this.pixels(l); slots.forEach((s, i) => this.copyIn(l.px, areas[i], to[i], { px, ...old })); l.changed = true; }
+    slots.forEach((s, i) => s.set(to[i]));
     return true;
   }
 
   /** Takes off what a part that is gone left in a place. */
   wipe([x, y, w, h]) {
     const x0 = Math.max(0, x - PAD), x1 = Math.min(this.w, x + w + PAD);
-    for (let j = Math.max(0, y - PAD); j < Math.min(this.h, y + h + PAD); j++) this.px.fill(0, (j * this.w + x0) * 4, (j * this.w + x1) * 4);
+    for (const l of this.layers) if (l.px) l.changed = true;
+    for (const { px } of [this, ...this.layers]) if (px) for (let j = Math.max(0, y - PAD); j < Math.min(this.h, y + h + PAD); j++) px.fill(0, (j * this.w + x0) * 4, (j * this.w + x1) * 4);
   }
 
   area([x, y, w, h]) { return [x / this.w, y / this.h, (x + w) / this.w, (y + h) / this.h].map(v => Math.round(v * 1e7) / 1e7); }
 
   /** The paint of one place onto another, stretched to fit. */
-  copy(from, to, src = this) {
+  copy(from, to) { for (const l of this.layers) if (l.px) { this.copyIn(l.px, from, to, { px: l.px.slice(), w: this.w, h: this.h }); l.changed = true; } }
+
+  copyIn(px, from, to, src) {
     const x0 = Math.round(to[0] * this.w) - 2, y0 = Math.round(to[1] * this.h) - 2, x1 = Math.round(to[2] * this.w) + 2, y1 = Math.round(to[3] * this.h) + 2;
     for (let y = Math.max(0, y0); y < Math.min(this.h, y1); y++) for (let x = Math.max(0, x0); x < Math.min(this.w, x1); x++) {
       const u = Math.max(0, Math.min(1, ((x + 0.5) / this.w - to[0]) / (to[2] - to[0]))), v = Math.max(0, Math.min(1, ((y + 0.5) / this.h - to[1]) / (to[3] - to[1])));
       const sx = Math.min(src.w - 1, Math.floor((from[0] + u * (from[2] - from[0])) * src.w)), sy = Math.min(src.h - 1, Math.floor((from[1] + v * (from[3] - from[1])) * src.h));
       const a = (y * this.w + x) * 4, b = (sy * src.w + sx) * 4;
-      for (let q = 0; q < 4; q++) this.px[a + q] = src.px[b + q];
+      for (let q = 0; q < 4; q++) px[a + q] = src.px[b + q];
     }
   }
 
   // ------------------------------------------------------------ the plane's skin, as the brush sees it
 
-  /** Reads the painted skin as it is drawn: every triangle's corners on the plane and on the sheet. */
+  /** Reads the painted skin as it is drawn: every triangle's corners on the plane and on the sheet. A door cut from it counts where it lies when shut. */
   collect() {
     const vp = this.vp, layers = [];
     vp.planeRoot.updateMatrixWorld(true);
@@ -234,16 +316,17 @@ export class PaintSheet {
       if (vp.hidden.has(key)) continue;
       it.object.traverse(o => { if (o.userData.paintLayer) layers.push([key, o]); });
     }
-    const n = layers.reduce((s, [, o]) => s + o.geometry.attributes.position.count / 3, 0);
+    const skins = layers.flatMap(([, o], li) => [o, ...(vp.windowParts || []).filter(w => w.mesh === o && w.m.userData.worn).map(w => w.m)].map(m => ({ o, li, g: m.geometry.attributes })));
+    const n = skins.reduce((s, { g }) => s + g.position.count / 3, 0);
     this.pos = new Float32Array(n * 9); this.nor = new Float32Array(n * 9); this.uv = new Float32Array(n * 6);
-    this.ball = new Float32Array(n * 4); this.face = new Float32Array(n * 3); this.layer = new Uint16Array(n);
+    this.ball = new Float32Array(n * 4); this.face = new Float32Array(n * 3); this.part = new Uint16Array(n);
     this.keys = layers.map(([key]) => key);
     this.under = layers.map(([, o]) => { const c = o.userData.under || [0.6, 0.62, 0.64]; return [0, 1, 2].map(i => Math.round(Math.max(0, Math.min(1, c[i])) * 255)); });
     const p = new THREE.Vector3(), q = new THREE.Vector3(), turn = new THREE.Matrix3();
     let t = 0;
     const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
-    layers.forEach(([, o], li) => {
-      const g = o.geometry.attributes, count = g.position.count / 3;
+    skins.forEach(({ o, li, g }) => {
+      const count = g.position.count / 3;
       turn.getNormalMatrix(o.matrixWorld);
       for (let i = 0; i < count; i++) {
         const ax = g.uv.array[i * 6] * this.w, ay = g.uv.array[i * 6 + 1] * this.h, bx = g.uv.array[i * 6 + 2] * this.w, by = g.uv.array[i * 6 + 3] * this.h, cx = g.uv.array[i * 6 + 4] * this.w, cy = g.uv.array[i * 6 + 5] * this.h;
@@ -262,18 +345,17 @@ export class PaintSheet {
         let r = 0;
         for (let c = 0; c < 3; c++) r = Math.max(r, Math.hypot(this.pos[t * 9 + c * 3] - m[0], this.pos[t * 9 + c * 3 + 1] - m[1], this.pos[t * 9 + c * 3 + 2] - m[2]));
         this.ball.set([...m, r], t * 4);
-        this.layer[t] = li; t++;
+        this.part[t] = li; t++;
       }
     });
     this.tris = t; this.low = low; this.high = high;
     // Which pixels lie on a triangle: a neighbour's rim leaves those alone.
     this.inside = new Uint8Array(this.w * this.h);
     for (let i = 0; i < t; i++) this.raster(i, at => { this.inside[at] = 1; }, 0);
-    // Bare pixels take their part's colour, so the edge of the paint never shows a dark fringe.
-    for (let i = 0; i < t; i++) {
-      const c = this.under[this.layer[i]];
-      this.raster(i, at => { const o = at * 4; if (this.px[o + 3] < 128) { this.px[o] = c[0]; this.px[o + 1] = c[1]; this.px[o + 2] = c[2]; this.px[o + 3] = 0; } });
-    }
+    // Whose skin each pixel is: bare ones take their part's colour, so the edge of the paint never shows a dark fringe.
+    this.who = new Uint16Array(this.w * this.h);
+    for (let i = 0; i < t; i++) this.raster(i, at => { this.who[at] = this.part[i] + 1; });
+    this.compose(); this.cut();
     this.texture.needsUpdate = true;
   }
 
@@ -321,7 +403,7 @@ export class PaintSheet {
       if (s > 1e-4 && s < best) { best = s; tri = t; }
     }
     if (tri < 0) return null;
-    return { point: [0, 1, 2].map(k => o[k] + d[k] * best), normal: [...F.subarray(tri * 3, tri * 3 + 3)], key: this.keys[this.layer[tri]], tri, distance: best };
+    return { point: [0, 1, 2].map(k => o[k] + d[k] * best), normal: [...F.subarray(tri * 3, tri * 3 + 3)], key: this.keys[this.part[tri]], tri, distance: best };
   }
 
   /** The part of a triangle's paint a ball rolled from a to b reaches: [left, bottom, right, top] in pixels. */
@@ -345,20 +427,20 @@ export class PaintSheet {
   /** Starts a stroke: within one stroke the paint never builds up on itself. */
   begin() {
     if (!this.before || this.before.length !== this.px.length) this.before = new Uint8Array(this.px.length);
-    this.before.set(this.px);
+    this.before.set(this.pixels()); this.layer.changed = true; this.stack();
     if (!this.mask || this.mask.length !== this.w * this.h) this.mask = new Uint8Array(this.w * this.h); else this.mask.fill(0);
     this.dirty = null; this.changed = false;
   }
 
   /** Lays one pixel: the stroke's colour over what was there, by how strongly the brush covers it (0..1). */
-  lay(at, cover, color, erase, base) {
+  lay(at, cover, color, erase) {
     const m = Math.round(cover * 255);
     if (m <= this.mask[at]) return;
     this.mask[at] = m;
-    const o = at * 4, a = m / 255, B = this.before, c = erase ? base : color;
-    for (let q = 0; q < 3; q++) this.px[o + q] = B[o + q] + (c[q] - B[o + q]) * a + 0.5;
-    this.px[o + 3] = erase ? (a > 0.5 ? 0 : B[o + 3]) : a > 0.03 ? 255 : B[o + 3];
+    const o = at * 4, a = m / 255, Q = this.layer.px;
+    if (erase) Q[o + 3] = this.before[o + 3] * (1 - a) + 0.5; else over(Q, o, color, a, this.before);
     const x = at % this.w, y = (at / this.w) | 0, d = this.dirty;
+    if (!this.bulk) this.composeAt(at);
     if (!d) this.dirty = [x, y, x, y]; else { if (x < d[0]) d[0] = x; if (y < d[1]) d[1] = y; if (x > d[2]) d[2] = x; if (y > d[3]) d[3] = y; }
     this.changed = true;
   }
@@ -374,32 +456,47 @@ export class PaintSheet {
       if (away(B[t * 4], B[t * 4 + 1], B[t * 4 + 2]) > radius + B[t * 4 + 3]) continue;
       const f = t * 3;
       if (F[f] * n0[0] + F[f + 1] * n0[1] + F[f + 2] * n0[2] < 0.1 && F[f] * n1[0] + F[f + 1] * n1[1] + F[f + 2] * n1[2] < 0.1) continue;
-      const i = t * 9, base = this.under[this.layer[t]];
+      const i = t * 9;
       this.raster(t, (at, u, v, w) => {
         const r = away(P[i] * u + P[i + 3] * v + P[i + 6] * w, P[i + 1] * u + P[i + 4] * v + P[i + 7] * w, P[i + 2] * u + P[i + 5] * v + P[i + 8] * w) / radius;
         if (r >= 1) return;
         const e = r <= hard ? 0 : (r - hard) / (1 - hard);
-        this.lay(at, strength * (1 - e * e * (3 - 2 * e)), color, erase, base);
+        this.lay(at, strength * (1 - e * e * (3 - 2 * e)), color, erase);
       }, RIM, this.reach(t, a, to.point, radius));
     }
   }
 
   /**
    * Paints whole parts: `want(key)` picks them, `colour(x, y, z, up, out)` gives the colour of each point (camo.js), `where`
-   * (x, y, z) limits it. Works in short turns so the page stays alive; `step` hears how far it is (0..1).
+   * (x, y, z) limits it. `crisp`: looks at four places in each pixel, so a straight edge has no steps. Works in short turns so the page stays alive; `step` hears how far it is (0..1).
    */
-  async fill(want, colour, { where = null, step = null, erase = false } = {}) {
-    const P = this.pos, N = this.nor, out = [0, 0, 0];
-    let turn = performance.now();
+  async fill(want, colour, { where = null, step = null, erase = false, crisp = false } = {}) {
+    const P = this.pos, N = this.nor, U = this.uv, out = [0, 0, 0], sum = [0, 0, 0], FOUR = [[.125, .375], [-.375, .125], [.375, -.125], [-.125, -.375]], off = [0, 0, 0, 0].map(() => [0, 0, 0]);
+    let turn = performance.now(); this.bulk = true;
+    try {
     for (let t = 0; t < this.tris; t++) {
-      if (!want(this.keys[this.layer[t]])) continue;
+      if (!want(this.keys[this.part[t]])) continue;
       // A fin that leans out has no belly side: both its faces get the upper colours.
-      const i = t * 9, base = this.under[this.layer[t]], stands = !!this.upright?.(this.keys[this.layer[t]]);
+      const i = t * 9, stands = !!this.upright?.(this.keys[this.part[t]]);
+      if (crisp) {
+        // How far a quarter of a pixel is on the skin, each way.
+        const j = t * 6, ax = U[j], ay = U[j + 1], bx = U[j + 2], by = U[j + 3], cx = U[j + 4], cy = U[j + 5], k = 1 / ((bx - ax) * (cy - ay) - (cx - ax) * (by - ay));
+        FOUR.forEach(([dx, dy], n) => { const a = ((by - cy) * dx + (cx - bx) * dy) * k, b = ((cy - ay) * dx + (ax - cx) * dy) * k; for (let m = 0; m < 3; m++) off[n][m] = P[i + m] * a + P[i + 3 + m] * b - P[i + 6 + m] * (a + b); });
+      }
       this.raster(t, (at, u, v, w) => {
         const x = P[i] * u + P[i + 3] * v + P[i + 6] * w, y = P[i + 1] * u + P[i + 4] * v + P[i + 7] * w, z = P[i + 2] * u + P[i + 5] * v + P[i + 8] * w;
+        if (crisp) {
+          const up = N[i + 1] * u + N[i + 4] * v + N[i + 7] * w; let n = 0; sum[0] = sum[1] = sum[2] = 0;
+          for (const d of off) {
+            if (where && !where(x + d[0], y + d[1], z + d[2])) continue;
+            n++; if (!erase) { colour(x + d[0], y + d[1], z + d[2], stands ? Math.max(0, up) : up, out); for (let m = 0; m < 3; m++) sum[m] += out[m]; }
+          }
+          if (n) { for (let m = 0; m < 3; m++) out[m] = sum[m] / n; this.lay(at, n / 4, out, erase); }
+          return;
+        }
         if (where && !where(x, y, z)) return;
         if (!erase) { const up = N[i + 1] * u + N[i + 4] * v + N[i + 7] * w; colour(x, y, z, stands ? Math.max(0, up) : up, out); }
-        this.lay(at, 1, out, erase, base);
+        this.lay(at, 1, out, erase);
       });
       if (performance.now() - turn > 30) {
         step?.(t / this.tris);
@@ -408,6 +505,8 @@ export class PaintSheet {
         turn = performance.now();
       }
     }
+    } finally { this.bulk = false; }
+    if (this.dirty) this.compose(...this.dirty);
   }
 
   /**
@@ -417,7 +516,7 @@ export class PaintSheet {
   girth(key, areas, long, bins = 160) {
     const P = this.pos, U = this.uv, sum = new Float64Array(bins), share = new Float64Array(bins);
     for (let t = 0; t < this.tris; t++) {
-      if (this.keys[this.layer[t]] !== key) continue;
+      if (this.keys[this.part[t]] !== key) continue;
       const i = t * 9, j = t * 6, us = [U[j], U[j + 2], U[j + 4]].map(x => x / this.w), mv = (U[j + 1] + U[j + 3] + U[j + 5]) / 3 / this.h, mu = (us[0] + us[1] + us[2]) / 3;
       const a = areas.find(r => mu >= r[0] - 1e-6 && mu <= r[2] + 1e-6 && mv >= r[1] - 1e-6 && mv <= r[3] + 1e-6);
       if (!a) continue;
@@ -435,14 +534,14 @@ export class PaintSheet {
   }
 
   /**
-   * Draws the skin's own detail over the paint (skinlines.js). `nets`: each part's panels; `area(key, x)` its place on the sheet;
-   * `mark(px colour, skin, x, y, z, up)` changes the colour of a pixel. `leave(key)`: parts to leave bare where nobody painted them.
+   * Goes over the whole skin with what is known of each place (skinlines.js). `nets`: each part's panels; `slots`: key -> its places on the sheet;
+   * `put(at, skin, x, y, z, nx, ny, nz)` hears every pixel once and writes the layers. `leave(key)`: parts to leave bare where nobody painted them.
    */
-  async detail(nets, slots, look, shade, step = null, leave = () => false) {
-    const P = this.pos, N = this.nor, U = this.uv, B = this.before, c = [0, 0, 0], s = {};
+  async detail(nets, slots, look, put, step = null, leave = () => false) {
+    const P = this.pos, N = this.nor, U = this.uv, seen = new Uint8Array(this.w * this.h), s = {};
     let turn = performance.now();
     for (let t = 0; t < this.tris; t++) {
-      const key = this.keys[this.layer[t]], net = nets.get(key), i = t * 9, j = t * 6, base = this.under[this.layer[t]], left = leave(key);
+      const key = this.keys[this.part[t]], net = nets.get(key), i = t * 9, j = t * 6, left = leave(key);
       const mu = (U[j] + U[j + 2] + U[j + 4]) / 3 / this.w, mv = (U[j + 1] + U[j + 3] + U[j + 5]) / 3 / this.h;
       const a = net && (slots.get(key) || []).find(r => mu >= r[0] - 1e-6 && mu <= r[2] + 1e-6 && mv >= r[1] - 1e-6 && mv <= r[3] + 1e-6);
       // Metres for each pixel of the sheet, both ways, on this triangle.
@@ -452,30 +551,29 @@ export class PaintSheet {
       const high = a ? (a[3] - a[1]) * this.h : 1, wide = pv * high;
       this.raster(t, (at, u, v, w) => {
         const x = P[i] * u + P[i + 3] * v + P[i + 6] * w, y = P[i + 1] * u + P[i + 4] * v + P[i + 7] * w, z = P[i + 2] * u + P[i + 5] * v + P[i + 8] * w;
-        const o = at * 4, bare = B[o + 3] < 128;
-        if (bare && left) return;
-        c[0] = bare ? base[0] : B[o]; c[1] = bare ? base[1] : B[o + 1]; c[2] = bare ? base[2] : B[o + 2];
+        if (seen[at] || (left && this.px[at * 4 + 3] < 128)) return;
+        seen[at] = 1; s.wing = 0;
         if (a) look(net, ((at % this.w + 0.5) / this.w - a[0]) / (a[2] - a[0]) * net.long, (((at / this.w) | 0) + 0.5 - a[1] * this.h) / high, pu, pv, wide, s);
-        else { s.line = s.screw = s.tone = s.smear = s.patch = s.edge = s.foot = s.nose = 0; }
-        shade(c, s, x, y, z, N[i + 1] * u + N[i + 4] * v + N[i + 7] * w, key);
-        this.lay(at, 1, c, false, base);
+        else { s.line = s.bold = s.screw = s.tone = s.smear = s.patch = s.edge = s.foot = s.nose = 0; s.front = 9; }
+        put(at, s, x, y, z, N[i] * u + N[i + 3] * v + N[i + 6] * w, N[i + 1] * u + N[i + 4] * v + N[i + 7] * w, N[i + 2] * u + N[i + 5] * v + N[i + 8] * w);
       });
       if (performance.now() - turn > 30) { step?.(t / this.tris); await new Promise(r => setTimeout(r)); if (!this.px) return; turn = performance.now(); }
     }
   }
 
-  /** How bright the paint is round a place of the skin, 0 to 255. */
+  /** How dark and how bright the paint is round a place of the skin, 0 to 255: [low, high], without the last tenth at either end. */
   brightness({ at, normal: n }, r = 0.06) {
-    const F = this.face, B = this.ball, P = this.pos; let sum = 0, count = 0;
+    const F = this.face, B = this.ball, P = this.pos, seen = [];
     for (let t = 0; t < this.tris; t++) {
       if (F[t * 3] * n[0] + F[t * 3 + 1] * n[1] + F[t * 3 + 2] * n[2] < 0.35 || Math.hypot(B[t * 4] - at[0], B[t * 4 + 1] - at[1], B[t * 4 + 2] - at[2]) > r + B[t * 4 + 3]) continue;
       const i = t * 9;
       this.raster(t, (px, a, b, w) => {
         if (Math.hypot(...[0, 1, 2].map(m => P[i + m] * a + P[i + 3 + m] * b + P[i + 6 + m] * w - at[m])) > r) return;
-        sum += this.px[px * 4] * 0.3 + this.px[px * 4 + 1] * 0.59 + this.px[px * 4 + 2] * 0.11; count++;
+        seen.push(this.px[px * 4] * 0.3 + this.px[px * 4 + 1] * 0.59 + this.px[px * 4 + 2] * 0.11);
       }, 0, this.reach(t, at, at, r));
     }
-    return count ? sum / count : 128;
+    seen.sort((a, b) => a - b);
+    return seen.length ? [seen[Math.floor(seen.length * 0.1)], seen[Math.floor((seen.length - 1) * 0.9)], seen[seen.length >> 1]] : [128, 128, 128];
   }
 
   /** Lays a picture on the skin at a point: { at, normal, up }, `h` metres high; lettering on both sides reads the right way round. */
@@ -483,11 +581,11 @@ export class PaintSheet {
     const g = picture.getContext('2d', { willReadFrequently: true }), W = picture.width, H = picture.height, d = g.getImageData(0, 0, W, H).data;
     const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], unit = v => { const l = Math.hypot(...v) || 1; return v.map(q => q / l); };
     const n = unit(normal), k = dot(up, n), v = unit(up.map((q, i) => q - n[i] * k)), r = [n[1] * v[2] - n[2] * v[1], n[2] * v[0] - n[0] * v[2], n[0] * v[1] - n[1] * v[0]];   // (x is to the plane's right, y up, z ahead)
-    const hw = h * ratio / 2, hh = h / 2, reach = Math.hypot(hw, hh), P = this.pos, F = this.face, B = this.ball, c = [0, 0, 0];
+    const Q = this.pixels(), hw = h * ratio / 2, hh = h / 2, reach = Math.hypot(hw, hh), P = this.pos, F = this.face, B = this.ball, c = [0, 0, 0];
     for (let t = 0; t < this.tris; t++) {
       if (F[t * 3] * n[0] + F[t * 3 + 1] * n[1] + F[t * 3 + 2] * n[2] < 0.35) continue;
       if (Math.hypot(B[t * 4] - at[0], B[t * 4 + 1] - at[1], B[t * 4 + 2] - at[2]) > reach + B[t * 4 + 3]) continue;
-      const i = t * 9, base = this.under[this.layer[t]];
+      const i = t * 9;
       // One pixel to the right and one down on the sheet, in the picture's own pixels.
       const U = this.uv, j = t * 6, x1 = U[j + 2] - U[j], y1 = U[j + 3] - U[j + 1], x2 = U[j + 4] - U[j], y2 = U[j + 5] - U[j + 1], det = x1 * y2 - x2 * y1 || 1e-9;
       const e1 = [0, 1, 2].map(m => P[i + 3 + m] - P[i + m]), e2 = [0, 1, 2].map(m => P[i + 6 + m] - P[i + m]);
@@ -507,12 +605,9 @@ export class PaintSheet {
         }
         if (cover < 8) return;
         c[0] = red / cover; c[1] = green / cover; c[2] = blue / cover;
-        const e = cover / 4080 * 0.94, o = px * 4;
-        for (let m = 0; m < 3; m++) this.px[o + m] = this.px[o + m] + (c[m] - this.px[o + m]) * e;
-        this.px[o + 3] = 255; this.changed = true;
+        over(Q, px * 4, c, cover / 4080 * 0.94); this.changed = true;
       }, RIM, this.reach(t, at, at, reach));
     }
-    void c;
   }
 
   /** The colour painted at a point of the skin. */
@@ -523,7 +618,7 @@ export class PaintSheet {
       const r = Math.hypot(P[i] * u + P[i + 3] * v + P[i + 6] * w - point[0], P[i + 1] * u + P[i + 4] * v + P[i + 7] * w - point[1], P[i + 2] * u + P[i + 5] * v + P[i + 8] * w - point[2]);
       if (r < best) { best = r; found = [...this.px.subarray(at * 4, at * 4 + 3)]; }
     });
-    return found || this.under[this.layer[tri]];
+    return found || this.under[this.part[tri]];
   }
 
   /** Sends what changed since the last call to the graphics card. */
@@ -551,61 +646,72 @@ export class PaintSheet {
     const { w, h } = this, c = new OffscreenCanvas(w, h), g = c.getContext('2d', { willReadFrequently: true });
     g.drawImage(image, 0, 0, w, h); image.close();
     const d = g.getImageData(0, 0, w, h).data;
-    for (let y = 0; y < h; y++) this.px.set(d.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
-    for (let i = 3; i < this.px.length; i += 4) this.px[i] = this.px[i] < 128 ? 0 : 255;
-    this.collect();
+    const px = this.pixels();
+    for (let y = 0; y < h; y++) px.set(d.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+    this.layer.changed = true; this.compose(); this.dirty = [0, 0, w - 1, h - 1];
     this.changed = true;
   }
 
-  get empty() { for (let i = 3; i < this.px.length; i += 4) if (this.px[i]) return false; return true; }
-
-  /** The sheet's rows as a PNG holds them (a copy: painting can go on while it is packed). */
-  rows() {
-    const { w, h } = this, raw = new Uint8Array((w * 4 + 1) * h);
-    for (let y = 0; y < h; y++) raw.set(this.px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * (w * 4 + 1) + 1);
-    return { w, h, raw };
+  /** Lays the active layer onto the one under it, as strong as it is; the one under it is active then. False when they don't go together. */
+  mergeDown() {
+    const l = this.layer, b = this.layers[this.active - 1];
+    if (!b || b.kind !== 'paint') return false;
+    if (l.px) {
+      const Q = this.pixels(b), q = l.px, c = [0, 0, 0], k = l.hidden ? 0 : l.opacity / 255;
+      for (let o = 0; o < q.length; o += 4) {
+        const e = q[o + 3] * k; if (!e) continue;
+        if (l.kind === 'paint') { c[0] = q[o]; c[1] = q[o + 1]; c[2] = q[o + 2]; over(Q, o, c, e); continue; }
+        // Where nothing is painted under it, the part's own colour is what gets shaded.
+        if (Q[o + 3] < 255) { const w = this.who?.[o / 4], u = w ? this.under[w - 1] : null; if (!u) continue; const a = Q[o + 3] / 255; for (let m = 0; m < 3; m++) Q[o + m] = u[m] + (Q[o + m] - u[m]) * a + 0.5; Q[o + 3] = 255; }
+        for (let m = 0; m < 3; m++) Q[o + m] = Math.min(255, Q[o + m] * (1 + (q[o + (l.kind === 'lines' ? 0 : m)] / EVEN - 1) * e) + 0.5);
+      }
+      b.changed = true;
+    }
+    this.layers.splice(this.active, 1); this.active--;
+    return true;
   }
+
+  /** How many pixels of the sheet a metre of the skin gets, on average. */
+  get fine() {
+    let on = 0, off = 0; const P = this.pos, U = this.uv;
+    for (let t = 0; t < this.tris; t++) {
+      const i = t * 9, j = t * 6, a = [0, 1, 2].map(k => P[i + 3 + k] - P[i + k]), b = [0, 1, 2].map(k => P[i + 6 + k] - P[i + k]);
+      on += Math.abs((U[j + 2] - U[j]) * (U[j + 5] - U[j + 1]) - (U[j + 4] - U[j]) * (U[j + 3] - U[j + 1])); off += Math.hypot(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]);
+    }
+    return off > 0 ? Math.sqrt(on / off) : Infinity;
+  }
+
+  /** All layers as one that looks the same; `bumps` names the picture of what the light made of them. Nothing of the old layers is changed. */
+  flatten(bumps = null) {
+    this.compose();
+    this.layers = [freshLayer({ id: 'base', px: this.px.slice(), changed: true })]; this.active = 0; this.kept = bumps; this.changed = true;
+  }
+
+  /** The rows of the sheet, or of a layer's own pixels, as a PNG holds them (a copy: painting can go on while it is packed). */
+  rows(px = this.px) { return rowsOf(px, this.w, this.h); }
 }
 
-const STEPS = [1, 3, 4, 6, 8, 12, 16];
-let lastStep = 0;                                     // the next stroke's sheet packs about as well as the last one
-
-/** Rows as a PNG file, colours under see-through pixels kept (a canvas would drop them and leave dark edges). */
-export async function packSheet({ w, h, raw }) {
-  const most = 4 * 1024 * 1024 - 200;
-  for (let i = Math.max(0, lastStep - 1); i < STEPS.length; i++) {
-    const rows = STEPS[i] === 1 ? raw : fewerShades({ w, h, raw }, STEPS[i]);
-    const packed = new Uint8Array(await new Response(new Blob([rows]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
-    if (packed.length < most) { lastStep = i; return pngFile(w, h, packed); }
-  }
-  throw new Error('The paint is too detailed to keep. Use fewer soft edges.');
+/** A picture stretched to another size, each pixel from the nearest one. */
+function stretched({ w, h, px }, W, H) {
+  const out = new Uint8Array(W * H * 4), from = new Uint32Array(px.buffer, px.byteOffset, w * h), to = new Uint32Array(out.buffer);
+  for (let y = 0; y < H; y++) { const sy = Math.floor(y * h / H) * w; for (let x = 0; x < W; x++) to[y * W + x] = from[sy + Math.floor(x * w / W)]; }
+  return out;
 }
+
+/** Whether nothing at all is on a layer. */
+export function blank(px) { for (let i = 3; i < px.length; i += 4) if (px[i]) return false; return true; }
+
+/** The most a merged plane's pictures take, in bytes: its colours, and its bumps. */
+export const MERGED = { sheet: 1250e3, relief: 800e3 };
+
+/**
+ * Rows as a PNG file, colours under see-through pixels kept (a canvas would drop them and leave dark edges). A file over `most` bytes is made
+ * again with fewer shades until it fits. The rows are used up.
+ */
+export const packSheet = ({ w, h, raw }, which = 'sheet', most = 4 * 1024 * 1024 - 200, bumps = which === 'relief') => ask('pack', { rows: { w, h, raw }, which, most, bumps }, [raw.buffer]);
 
 /** The name the picture store gives a file: by its content. */
 export async function pictureName(file) {
   const sum = new Uint8Array(await crypto.subtle.digest('SHA-1', await file.arrayBuffer()));
   return [...sum].map(b => b.toString(16).padStart(2, '0')).join('') + '.png';
-}
-
-let table = null;
-function crc(bytes) {
-  table ??= Uint32Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
-  let c = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) c = table[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-/** A PNG file (8-bit colour with alpha) around already packed rows. */
-export function pngFile(w, h, packed) {
-  const chunk = (type, data) => {
-    const b = new Uint8Array(12 + data.length), v = new DataView(b.buffer);
-    v.setUint32(0, data.length);
-    for (let i = 0; i < 4; i++) b[4 + i] = type.charCodeAt(i);
-    b.set(data, 8);
-    v.setUint32(8 + data.length, crc(b.subarray(4, 8 + data.length)));
-    return b;
-  };
-  const head = new Uint8Array(13), v = new DataView(head.buffer);
-  v.setUint32(0, w); v.setUint32(4, h); head[8] = 8; head[9] = 6;
-  return new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', packed), chunk('IEND', new Uint8Array(0))], { type: 'image/png' });
 }

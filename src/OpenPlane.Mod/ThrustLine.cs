@@ -83,4 +83,58 @@ namespace OpenPlane.Mod
             if (push.sqrMagnitude > 1f) rb.AddTorque(Vector3.Cross(transform.up * Up, push));
         }
     }
+
+    /// <summary>Makes up what the game's propeller loses with speed beside the design's (see <see cref="OpenPlane.Core.Physics.PropBlades.Shares"/>).</summary>
+    internal sealed class PropPull : MonoBehaviour
+    {
+        [SerializeField] internal List<ConstantSpeedProp> Props = new List<ConstantSpeedProp>();
+        [SerializeField] internal float[] Shares = new float[0];
+        private Aircraft? _plane;
+
+        /// <summary>What it adds just now (N).</summary>
+        internal float MoreN { get; private set; }
+
+        private void Start() => _plane = GetComponent<Aircraft>();
+
+        private void FixedUpdate()
+        {
+            MoreN = 0f;
+            if (_plane == null || Shares.Length < 2) return;
+            foreach (var p in Props)
+            {
+                if (p == null || p.unitPart == null || p.unitPart.IsDetached() || p.unitPart.rb == null) continue;
+                float pulls = p.GetThrust(), at = Mathf.Clamp(Vector3.Dot(p.unitPart.rb.linearVelocity, p.transform.forward) / (float)OpenPlane.Core.Physics.PropBlades.ShareStepMs, 0f, Shares.Length - 1.001f);
+                if (!(pulls > 0f)) continue;        // (windmilling, or braking backwards)
+                int i = (int)at;
+                float more = pulls * (Mathf.Lerp(Shares[i], Shares[i + 1], at - i) - 1f);
+                MoreN += more;
+                if (!_plane.LocalSim || p.unitPart.rb.isKinematic) continue;
+                // At the same place as the game puts the propeller's own pull.
+                if (_plane.simplePhysics) p.unitPart.rb.AddForceAtPosition(p.transform.forward * more, p.unitPart.xform.position);
+                else p.unitPart.rb.AddForce(p.transform.forward * more);
+            }
+        }
+    }
+
+    /// <summary>Takes a part of the propellers' twist off the plane, as a wing set a little crooked against it does.</summary>
+    internal sealed class TwistTrim : MonoBehaviour
+    {
+        // Serialized, so the plane's copies (spawned from the prefab) keep their own.
+        [SerializeField] internal List<ConstantSpeedProp> Props = new List<ConstantSpeedProp>();
+        [SerializeField] internal float Out;
+        private Aircraft? _plane;
+
+        private void Start() => _plane = GetComponent<Aircraft>();
+
+        private void FixedUpdate()
+        {
+            if (_plane == null || !_plane.LocalSim) return;
+            foreach (var p in Props)
+            {
+                if (p == null || p.unitPart == null || p.unitPart.IsDetached() || p.unitPart.rb == null || p.unitPart.rb.isKinematic) continue;
+                var way = p.transform.forward;
+                p.unitPart.rb.AddTorque(-Out * Vector3.Dot(p.forceAndTorque.torque, way) * way);
+            }
+        }
+    }
 }

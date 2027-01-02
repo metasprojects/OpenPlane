@@ -11,7 +11,7 @@ namespace OpenPlane.Core.Tests
     {
         private static PlaneSpec Jet(double dryKn = 200)
         {
-            var spec = Templates.Find("strike")!.Create();
+            var spec = Templates.StrikeFighter();
             spec.Donor = DonorPicker.Auto;
             foreach (var e in spec.Engines) { e.Hover = true; e.ThrustKn = dryKn / spec.Engines.Sum(x => x.Mirror ? 2 : 1); e.AfterburnerKn = 0; e.Sizing = EngineSpec.SizingThrust; }
             return spec;
@@ -77,7 +77,7 @@ namespace OpenPlane.Core.Tests
             Assert.Equal(g.Design.HoverNozzles.Count, again.Design.HoverNozzles!.Count);
             Assert.Equal(g.Meshes.Count(m => m.Role == MeshData.Hover), again.Meshes.Count(m => m.Role == MeshData.Hover));
 
-            var plain = DesignGenerator.Generate(Templates.Find("strike")!.Create(), new List<MeshData>());
+            var plain = DesignGenerator.Generate(Templates.StrikeFighter(), new List<MeshData>());
             Assert.Null(plain.Design.HoverNozzles);
             Assert.DoesNotContain("hover", OplanePackage.ToJson(plain.Design));
         }

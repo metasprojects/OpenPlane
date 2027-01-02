@@ -146,6 +146,28 @@ namespace OpenPlane.Mod
     }
 
     /// <summary>
+    /// The game's pilot lifts the nose at 0.7 x the plane's takeoffSpeed. Propeller planes that need to be faster have that setting raised
+    /// while the pilot takes off, and put back at once: the same setting also rules landings.
+    /// </summary>
+    [HarmonyPatch(typeof(AIPilotTakeoffState), nameof(AIPilotTakeoffState.FixedUpdateState))]
+    internal static class TakeoffSpeedPatch
+    {
+        private static void Prefix(Pilot pilot, out float __state)
+        {
+            __state = 0f;
+            var def = pilot != null && pilot.aircraft != null ? pilot.aircraft.definition : null;
+            if (def == null || def.aircraftParameters == null || !PlaneBuilder.LiftsNoseAt.TryGetValue(def, out float lift)) return;
+            __state = def.aircraftParameters.takeoffSpeed;
+            def.aircraftParameters.takeoffSpeed = Mathf.Max(__state, lift / 0.7f);
+        }
+
+        private static void Finalizer(Pilot pilot, float __state)
+        {
+            if (__state > 0f) pilot.aircraft.definition.aircraftParameters.takeoffSpeed = __state;
+        }
+    }
+
+    /// <summary>
     /// Adds OpenPlane's version and plane fingerprint to the game version, so only players with the same planes see each
     /// other's lobbies. Runs before Blueprinter's postfix (which goes last and shortens long strings).
     /// </summary>

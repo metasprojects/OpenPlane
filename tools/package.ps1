@@ -6,6 +6,7 @@
 #                                     by name (releaseAssetName).
 #   Meta-OpenPlane-<version>.zip      the Thunderstore package (mod + Blueprinter, which isn't on Thunderstore)
 #   OpenPlane-starter-planes.zip      the four starter planes as a plane pack (the same ones the app adds)
+#   OpenPlane-Blender-<version>.zip   the Blender add-on (GPL-3.0-or-later, its own licence text inside)
 #   com.meta.openplane.json           the NOMNOM manifest for this release (hash filled in), for the NOMNOM pull request
 #   SHA256SUMS.txt                    checksums of the zips
 # Needs the .NET 10 SDK, and the game's DLLs in lib/game plus Blueprinter in lib/blueprinter (see README).
@@ -72,6 +73,8 @@ foreach ($need in @("OpenPlane.exe", "mod\OpenPlane\OpenPlane.Mod.dll", "mod\Ope
 }
 if (-not (Get-ChildItem (Join-Path $appDir "mod\Blueprinter") -Filter "Blueprinter*.dll")) { throw "The published app is missing Blueprinter." }
 Copy-Item LICENSE, README.md, THIRD-PARTY-NOTICES.md, CHANGELOG.md $appDir
+# The README links to these pages and pictures.
+Copy-Item docs $appDir -Recurse
 
 # Debug symbols stay on the build machine: they are not needed to run OpenPlane.
 Get-ChildItem $appDir -Recurse -File -Include *.pdb | Remove-Item -Force
@@ -119,6 +122,8 @@ Add-Licence (Join-Path $asp "LICENSE.txt") "aspnetcore-LICENSE.txt" "ASP.NET Cor
 Add-Licence (Join-Path $asp "THIRD-PARTY-NOTICES.TXT") "aspnetcore-THIRD-PARTY-NOTICES.txt" "ASP.NET Core runtime $aspVer, third-party notices"
 Add-Licence (Join-Path $nuget "newtonsoft.json\$jsonVer\LICENSE.md") "Newtonsoft.Json-LICENSE.md" "Newtonsoft.Json $jsonVer by James Newton-King (Newtonsoft.Json.dll), MIT"
 Add-Licence (Join-Path $root "src\OpenPlane.App\wwwroot\vendor\three\LICENSE") "three.js-LICENSE.txt" "three.js (wwwroot/vendor/three), MIT"
+Add-Licence (Join-Path $root "src\OpenPlane.App\wwwroot\vendor\occt\LICENSE-occt-import-js.txt") "occt-import-js-LICENSE.txt" "occt-import-js 0.0.23 by Viktor Kovacs (wwwroot/vendor/occt), LGPL-2.1, source at github.com/kovacsv/occt-import-js"
+Add-Licence (Join-Path $root "src\OpenPlane.App\wwwroot\vendor\occt\LICENSE-OpenCASCADE.txt") "OpenCASCADE-LICENSE.txt" "Open CASCADE Technology (inside occt-import-js.wasm), LGPL-2.1 with its exception"
 Add-Licence (Join-Path $root "src\OpenPlane.App\ThirdParty\Blueprinter-LICENSE.txt") "Blueprinter-LICENSE.txt" "Blueprinter by nikkorap (mod/Blueprinter), MIT"
 $index | Set-Content -Encoding utf8 (Join-Path $licenses "README.txt")
 if ($missing.Count -gt 0) {
@@ -268,8 +273,14 @@ New-Zip $tsStage $tsZip ""
 $starterZip = Join-Path $out "OpenPlane-starter-planes.zip"
 New-Zip $starterStage $starterZip ""
 Remove-Item $modStage, $tsStage, $starterStage -Recurse -Force
+# The Blender add-on: plain Python, in a folder of its own name (as Blender's "Install from Disk" wants it).
+$addon = Join-Path $root "tools\blender-addon\openplane"
+if ((Get-Content (Join-Path $addon "blender_manifest.toml") -Raw) -notmatch ('(?m)^version = "' + [regex]::Escape($version) + '"')) { throw "tools\blender-addon\openplane\blender_manifest.toml has another version than Directory.Build.props ($version)." }
+Get-ChildItem $addon -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
+$blenderZip = Join-Path $out "OpenPlane-Blender-$version.zip"
+New-Zip $addon $blenderZip "openplane"
 
-$sums = foreach ($z in @($appZip, $modZip, $nommZip, $tsZip, $starterZip)) {
+$sums = foreach ($z in @($appZip, $modZip, $nommZip, $tsZip, $starterZip, $blenderZip)) {
     $h = (Get-FileHash $z -Algorithm SHA256).Hash.ToLowerInvariant()
     "$h  $(Split-Path -Leaf $z)"
 }

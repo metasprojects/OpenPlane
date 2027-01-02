@@ -28,6 +28,7 @@ namespace OpenPlane.Core.Design
             d.Hardpoints ??= new List<HardpointDef>();
             d.Guns ??= new List<GunDef>();
             d.Munitions ??= new List<MunitionDef>();
+            d.Tanks ??= new List<FuelTankDef>();
             d.Sensors ??= new SensorSet();
             d.Handling ??= new HandlingDef();
             d.Mass ??= new MassDef();
@@ -45,10 +46,14 @@ namespace OpenPlane.Core.Design
             Count("gear", d.Gear.Count, MaxGear);
             Count("hardpoints", d.Hardpoints.Count, MaxHardpoints);
             Count("guns", d.Guns.Count, MaxGuns);
+            Count("tanks", d.Tanks.Count, FuelTanks.Max * 2);
             Count("meshes", meshes.Count, MaxMeshes);
             Count("materials", d.Materials.Count, MaxMaterials);
             Count("instruments", d.Instruments.Count, MaxInstruments);
             Count("lights", d.Lights.Count, MaxLights);
+            // The first MaxPictures pictures of the materials count; names that aren't pictures and those past the limit are dropped.
+            var pictures = new HashSet<string>(System.StringComparer.Ordinal);
+            string? Picture(string? name) => Decals.IsImageName(name) && (pictures.Contains(name!) || (pictures.Count < MaterialDef.MaxPictures && pictures.Add(name!))) ? name : null;
             for (int i = 0; i < d.Materials.Count; i++)
             {
                 var m = d.Materials[i] ?? throw Bad($"materials[{i}] is empty");
@@ -60,6 +65,7 @@ namespace OpenPlane.Core.Design
                 if (m.Kind != MaterialDef.Glass && m.Kind != MaterialDef.Light) m.Kind = MaterialDef.Paint;
                 m.Metallic = Clamp01(m.Metallic); m.Smoothness = Clamp01(m.Smoothness);
                 for (int c = 0; c < m.Color.Length; c++) m.Color[c] = Clamp01(m.Color[c]);
+                m.Picture = Picture(m.Picture); m.NormalPicture = Picture(m.NormalPicture); m.MetalPicture = Picture(m.MetalPicture); m.GlowPicture = Picture(m.GlowPicture);
             }
             for (int i = 0; i < d.Instruments.Count; i++)
             {
@@ -104,7 +110,7 @@ namespace OpenPlane.Core.Design
                 }
                 if (System.Math.Abs(w.Up[0]) + System.Math.Abs(w.Up[1]) + System.Math.Abs(w.Up[2]) < 1e-9) w.Up = new double[] { 0, 1, 0 };   // no direction: lift straight up
                 Num(w.RootTwistDeg, at + ".root_twist_deg"); Num(w.TipTwistDeg, at + ".tip_twist_deg");
-                Num(w.ThicknessRatio, at + ".thickness_ratio");
+                Num(w.ThicknessRatio, at + ".thickness_ratio"); if (w.HoldsG is double holds) { Num(holds, at + ".holds_g"); w.HoldsG = Physics.WingStrength.Clean(holds); }
                 w.Section = WingSection.Of(w.Section);
                 Nums(w.ThicknessRaw, at + ".thickness_raw");
                 if (w.Paint != null && !w.Paint.IsUsable()) w.Paint = null;
@@ -179,12 +185,17 @@ namespace OpenPlane.Core.Design
                 var g = d.Gear[i] ?? throw Bad($"gear[{i}] is empty");
                 var at = $"gear[{i}]";
                 Point(g.Position, at + ".position");
-                Num(g.StrutLength, at + ".strut_length"); Num(g.Travel, at + ".travel"); Num(g.WheelRadius, at + ".wheel_radius");
+                Num(g.StrutLength, at + ".strut_length"); Num(g.Travel, at + ".travel"); Num(g.WheelRadius, at + ".wheel_radius"); Num(g.LegInM, at + ".leg_in_m");
             }
 
             if (d.Munitions.Count > MunitionDef.Max) throw Bad($"munitions: {d.Munitions.Count} weapons; a plane can have up to {MunitionDef.Max} of its own");
             for (int i = 0; i < d.Munitions.Count; i++) (d.Munitions[i] ?? throw Bad($"munitions[{i}] is empty")).Tidy();
             if (d.Munitions.Select(m => m.Id).Distinct().Count() != d.Munitions.Count) throw Bad("munitions: two weapons share an id");
+            for (int i = 0; i < d.Tanks.Count; i++)
+            {
+                var t = d.Tanks[i] ?? throw Bad($"tanks[{i}] is empty");
+                Point(t.Position, $"tanks[{i}].position"); Num(t.Kg, $"tanks[{i}].kg"); t.Kg = System.Math.Max(0, System.Math.Min(FuelTanks.MostKg, t.Kg));
+            }
             for (int i = 0; i < d.Hardpoints.Count; i++)
             {
                 var h = d.Hardpoints[i] ?? throw Bad($"hardpoints[{i}] is empty");
@@ -198,6 +209,7 @@ namespace OpenPlane.Core.Design
             }
 
             if (d.PaintSheet != null && !Decals.IsImageName(d.PaintSheet)) d.PaintSheet = null;
+            if (d.PaintRelief != null && (d.PaintSheet == null || !Decals.IsImageName(d.PaintRelief))) d.PaintRelief = null;
             d.Decals ??= new List<DecalDef>();
             if (d.Decals.Count > Decals.MaxDecals) throw Bad($"decals: {d.Decals.Count} decals; a plane can have up to {Decals.MaxDecals}");
             if (d.Decals.Select(x => x?.Image).Distinct().Count() > Decals.MaxImages) throw Bad($"decals: more than {Decals.MaxImages} pictures");
@@ -221,6 +233,8 @@ namespace OpenPlane.Core.Design
 
             if (d.Cockpit != null) { Point(d.Cockpit.Position, "cockpit.position"); if (d.Cockpit.Eye != null) Point(d.Cockpit.Eye, "cockpit.eye"); }
             Num(d.Handling.GLimit, "handling.g_limit"); Num(d.Handling.AoaLimitDeg, "handling.aoa_limit_deg");
+            Num(d.Handling.RollRateDps ?? 0, "handling.roll_rate_dps"); Num(d.Handling.PitchAnswer ?? 0, "handling.pitch_answer"); Num(d.Handling.RollAnswer ?? 0, "handling.roll_answer");
+            Num(d.Handling.YawAnswer ?? 0, "handling.yaw_answer"); Num(d.Handling.StickSmoothingS ?? 0, "handling.stick_smoothing_s"); Num(d.Handling.Computer ?? 0, "handling.computer");
             Nums(d.Handling.FlyoutGain, "handling.flyout_gain"); Nums(d.Handling.FlyoutRateDamp, "handling.flyout_rate_damp");
             Num(d.Mass.EmptyKg, "mass.empty_kg"); Num(d.Mass.FuelKg, "mass.fuel_kg");
             if (d.Mass.CenterOfMass != null) Point(d.Mass.CenterOfMass, "mass.center_of_mass");
@@ -253,8 +267,13 @@ namespace OpenPlane.Core.Design
                     m.TriangleMaterials = new int[m.Triangles.Length / 3];
                 if (m.Materials != null && m.Materials.Length > MaxMaterials) throw Bad($"{at}.materials has too many entries");
                 if (m.Uvs != null && (d.PaintSheet == null || m.Uvs.Length != m.Vertices.Length / 3 * 2 || m.Uvs.Any(x => float.IsNaN(x) || x < -1 || x > 1))) m.Uvs = null;
-                if (m.Role != null && m.Role != MeshData.Interior && m.Role != MeshData.Hover) m.Role = null;
-                m.Motion = m.Role == MeshData.Hover ? null : MotionDef.Of(m.Motion);
+                if (m.PictureUvs != null && (!m.HasPictureUvs() || m.PictureUvs.Any(x => float.IsNaN(x) || x < -MeshData.MaxPictureUv || x > MeshData.MaxPictureUv))) m.PictureUvs = null;
+                if (m.Role != null && m.Role != MeshData.Interior && m.Role != MeshData.Hover && m.Role != MeshData.Cover) m.Role = null;
+                bool wing = m.Covers?.Wing is int wi && wi >= 0 && wi < d.Wings.Count && !(m.Covers.Surface is int si && (si < 0 || si >= d.Wings[wi].Surfaces.Count));
+                bool leg = m.Covers?.Gear is int gi && gi >= 0 && gi < d.Gear.Count;
+                if (m.Role == MeshData.Cover && !wing && !leg) m.Role = null;
+                if (m.Role != MeshData.Cover) m.Covers = null;
+                m.Motion = m.Role == MeshData.Hover || wing && m.Role == MeshData.Cover ? null : MotionDef.Of(m.Motion);
             }
             MotionDef.CheckParents(meshes);
         }

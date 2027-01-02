@@ -90,6 +90,7 @@ namespace OpenPlane.Mod
                 catch (Exception e) { Plugin.Log.LogWarning($"DumpPrefabs {key}: {e}"); }
             }
 
+            if (Plugin.SelfTest.Value) StockCheck.Take();
             PlaneReports.Reset();
             var pending = new List<Pending>();
             if (Plugin.CloneTest.Value)
@@ -108,6 +109,8 @@ namespace OpenPlane.Mod
                     var key = OplanePackage.GameKey(c.Design, c.ContentHash);
                     if (byKey.TryGetValue(key, out var first))
                     {
+                        // The very same plane twice, such as from the mod manager and by hand: nothing is missing, so nothing to warn about.
+                        if (first.ContentHash == c.ContentHash) { Plugin.Log.LogInfo($"{file} is the same plane as {first.Source}; one of them is enough."); continue; }
                         PlaneReports.For(Path.GetFileName(file), key, c.Design.Name).Skipped =
                             $"It has the same plane id as {Path.GetFileName(first.Source)}, so the game loaded only that one. Duplicate one of them in OpenPlane to give it its own id.";
                         Plugin.Log.LogWarning($"{Path.GetFileName(file)} has the same plane id as {Path.GetFileName(first.Source)} ({key}), so it was skipped. " +
@@ -139,11 +142,11 @@ namespace OpenPlane.Mod
                 var report = PlaneReports.For(Path.GetFileName(p.Source), p.Key, p.Design?.Name ?? "OpenPlane Test");
                 try
                 {
-                    // Helicopters can be designed in the builder before the mod can fly them: leave them out, clearly.
+                    // Switched off in the settings: leave them out, clearly.
                     if (p.Design != null && p.Design.IsHelicopter() && !Plugin.Helicopters.Value)
                     {
-                        Plugin.Log.LogInfo($"{p.Key}: a helicopter; this version of the mod builds planes only, so it was left out.");
-                        report.Skipped = "It's a helicopter. This version of the OpenPlane mod flies planes only; helicopters come in a later update.";
+                        Plugin.Log.LogInfo($"{p.Key}: a helicopter; helicopters are switched off in the mod's settings, so it was left out.");
+                        report.Skipped = "It's a helicopter, and helicopters are switched off in the OpenPlane mod's settings (Planes, Helicopters).";
                         continue;
                     }
                     var donorKey = p.Design?.Donor ?? Plugin.CloneTestDonor.Value;
@@ -190,6 +193,7 @@ namespace OpenPlane.Mod
                 if (PlaneBuilder.Facts.TryGetValue(p.Definition, out var facts)) { r.ThrustToWeight = System.Math.Round(facts.ThrustToWeight, 2); r.Hardpoints = facts.Hardpoints; }
                 try { r.HostBlocked = HostRules.Blocked(p); } catch { /* the report is only a help */ }
             }
+            if (Plugin.SelfTest.Value) StockCheck.Compare("after building our planes");
             PlaneReports.Write();
             Plugin.Log.LogInfo($"OpenPlane ready: {Planes.Count} plane(s), signature {Signature}.");
         }
@@ -238,6 +242,9 @@ namespace OpenPlane.Mod
                     Plugin.Log.LogWarning($"Couldn't read the planes folder \"{f}\": {e.Message}");
                 }
             }
+            // Planes that a mod manager installed one by one lie in the plugins folder.
+            try { files.AddRange(OpenPlane.Core.Design.PluginPlanes.In(BepInEx.Paths.PluginPath, Path.GetDirectoryName(typeof(Plugin).Assembly.Location))); }
+            catch (Exception e) { Plugin.Log.LogWarning("Couldn't look for planes in the plugins folder: " + e.Message); }
             return files.Distinct(StringComparer.OrdinalIgnoreCase)
                         .OrderBy(Path.GetFileName, StringComparer.Ordinal)
                         .ThenBy(p => p, StringComparer.Ordinal)

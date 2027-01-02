@@ -32,26 +32,40 @@ namespace OpenPlane.Core.Builder
 
     /// <summary>
     /// Saves and opens builder planes: a normal .oplane file (OplanePackage) with extra entries the game never reads:
-    /// builder.json, the editable <see cref="PlaneSpec"/>, and references/&lt;image&gt; for its blueprint pictures. Files
+    /// builder.json, the editable <see cref="PlaneSpec"/>, references/&lt;image&gt; for its blueprint pictures and
+    /// models/&lt;file&gt; for the model files its parts came from. Files
     /// without builder.json (converted planes, other tools) open through <see cref="SpecFromDesign"/>.
     /// </summary>
     public static class BuilderPackage
     {
         public const string SpecEntry = "builder.json";
         public const string ReferencesFolder = "references/";
+        /// <summary>The pictures of the paint's layers. They stay in a shared file: without them the paint could only be painted over.</summary>
+        public const string LayersFolder = "layers/";
+        public const string ModelsFolder = "models/";
 
         private static readonly Regex ImageName = new Regex("^[0-9a-f]{40}\\.(png|jpg|webp)$", RegexOptions.CultureInvariant);
 
         /// <summary>True for a reference picture name the builder writes: "&lt;sha1&gt;.png", ".jpg" or ".webp".</summary>
         public static bool IsImageName(string? name) => name != null && ImageName.IsMatch(name);
 
+        private static readonly Regex ModelName = new Regex("^[0-9a-f]{40}\\.(glb|gltf|obj|stl|fbx|zip)$", RegexOptions.CultureInvariant);
+
+        /// <summary>True for the name of a kept model file: "&lt;sha1&gt;.glb", ".gltf", ".obj", ".stl", ".fbx" or ".zip" (a model with its files).</summary>
+        public static bool IsModelName(string? name) => name != null && ModelName.IsMatch(name);
+
+        /// <summary>The model files a plane's parts came from.</summary>
+        public static IEnumerable<string> ModelFiles(PlaneSpec spec)
+            => (spec.Shapes ?? new List<ShapeSpec>()).Select(s => s?.ModelRef?.File).Where(IsModelName).Select(f => f!).Distinct();
+
         public sealed class Opened
         {
             public Opened(PlaneSpec spec, List<MeshData> sourceMeshes, OplanePackage.Contents contents, bool fromBuilderData, string? note,
-                Dictionary<string, byte[]>? referenceImages = null)
+                Dictionary<string, byte[]>? referenceImages = null, Dictionary<string, byte[]>? models = null)
             {
                 Spec = spec; SourceMeshes = sourceMeshes; Contents = contents; FromBuilderData = fromBuilderData; Note = note;
                 ReferenceImages = referenceImages ?? new Dictionary<string, byte[]>();
+                Models = models ?? new Dictionary<string, byte[]>();
             }
 
             public PlaneSpec Spec { get; }
@@ -62,8 +76,10 @@ namespace OpenPlane.Core.Builder
             public bool FromBuilderData { get; }
             /// <summary>Why builder data was not used, when it was present but out of date.</summary>
             public string? Note { get; }
-            /// <summary>The blueprint pictures stored in the file, by image name (empty when not asked for).</summary>
+            /// <summary>The blueprint pictures and the paint's layers stored in the file, by image name (empty when not asked for).</summary>
             public Dictionary<string, byte[]> ReferenceImages { get; }
+            /// <summary>The model files stored in the file, by name (empty when not asked for).</summary>
+            public Dictionary<string, byte[]> Models { get; }
         }
 
         /// <summary>
@@ -72,7 +88,7 @@ namespace OpenPlane.Core.Builder
         /// are pictures beyond the reading limits (<see cref="OplanePackage.Limits"/>), so the file always reopens whole.
         /// </summary>
         public static void Write(string path, PlaneSpec spec, GeneratedPlane plane, ImportReport? report = null, byte[]? thumbnailPng = null,
-            IDictionary<string, byte[]>? referenceImages = null, IDictionary<string, byte[]>? decalImages = null)
+            IDictionary<string, byte[]>? referenceImages = null, IDictionary<string, byte[]>? decalImages = null, IDictionary<string, byte[]>? models = null)
         {
             var baked = Bake(spec, plane);
             baked.Id = plane.Design.Id;
@@ -87,6 +103,18 @@ namespace OpenPlane.Core.Builder
                 total += size;
             }
             baked.References = baked.References.Where(r => r != null && kept.Contains(r.Image)).ToList();
+            // The paint's layers go in whole or not at all: the sheet they make is in the file either way.
+            var layers = LayerPictures(baked);
+            if (baked.PaintLayers != null && (baked.PaintLayers.Count == 0 || baked.PaintLayers.Count > PaintLayerSpec.Most || baked.PaintLayers.Any(l => l == null)
+                || layers.Any(x => referenceImages == null || !referenceImages.TryGetValue(x, out var bytes) || bytes.LongLength > Decals.MaxImageBytes))) { baked.PaintLayers = null; layers.Clear(); }
+            var files = new List<string>();
+            foreach (var name in ModelFiles(baked))
+            {
+                if (models == null || !models.TryGetValue(name, out var bytes) || bytes.LongLength > OplanePackage.Limits.MaxModelBytes || total + bytes.LongLength > OplanePackage.Limits.MaxReferenceTotalBytes) continue;
+                files.Add(name);
+                total += bytes.LongLength;
+            }
+            bool dense = baked.Shapes.Sum(s => s?.Faces?.Count ?? 0) > 1000;      // (line breaks and spaces are a fifth of a detailed plane's builder.json)
             var full = Path.GetFullPath(path);
             var temp = full + ".saving";
             try
@@ -96,9 +124,12 @@ namespace OpenPlane.Core.Builder
                 baked.DesignHash = BuilderJson.Sha1(OplanePackage.ToJson(plane.Design));
                 using (var zip = ZipFile.Open(temp, ZipArchiveMode.Update))
                 {
-                    WriteBytes(zip, SpecEntry, new UTF8Encoding(false).GetBytes(OplanePackage.ToJson(baked)), CompressionLevel.Optimal);
+                    WriteBytes(zip, SpecEntry, new UTF8Encoding(false).GetBytes(dense ? OplanePackage.ToDenseJson(baked) : OplanePackage.ToJson(baked)), CompressionLevel.Optimal);
                     foreach (var image in baked.References.Select(r => r.Image).Distinct())
                         WriteBytes(zip, ReferencesFolder + image, referenceImages![image], CompressionLevel.NoCompression);
+                    foreach (var image in layers) WriteBytes(zip, LayersFolder + image, referenceImages![image], CompressionLevel.NoCompression);
+                    foreach (var name in files)
+                        WriteBytes(zip, ModelsFolder + name, models![name], name.EndsWith(".zip", StringComparison.Ordinal) ? CompressionLevel.NoCompression : CompressionLevel.Fastest);
                 }
                 OplanePackage.ReplaceFile(temp, full);
             }
@@ -107,6 +138,10 @@ namespace OpenPlane.Core.Builder
                 try { if (File.Exists(temp)) File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
         }
+
+        /// <summary>The pictures of a plane's paint layers, each once.</summary>
+        public static List<string> LayerPictures(PlaneSpec spec)
+            => (spec.PaintLayers ?? new List<PaintLayerSpec>()).Select(l => l?.Picture).Where(IsImageName).Select(x => x!).Distinct().ToList();
 
         private static void WriteBytes(ZipArchive zip, string name, byte[] bytes, CompressionLevel level)
         {
@@ -173,7 +208,7 @@ namespace OpenPlane.Core.Builder
             var contents = OplanePackage.Read(s);
             s.Position = start;
             string? specText = null, designHash = null, note = null;
-            var images = new Dictionary<string, byte[]>();
+            var images = new Dictionary<string, byte[]>(); var models = new Dictionary<string, byte[]>();
             using (var zip = new ZipArchive(s, ZipArchiveMode.Read, leaveOpen: true))
             {
                 var e = zip.GetEntry(SpecEntry);
@@ -203,6 +238,20 @@ namespace OpenPlane.Core.Builder
                         }
                         catch (InvalidDataException) { /* a damaged picture is left out */ }
                     }
+                    foreach (var entry in zip.Entries.Where(x => x.FullName.StartsWith(LayersFolder, StringComparison.Ordinal)).Take(PaintLayerSpec.Most))
+                    {
+                        var name = entry.FullName.Substring(LayersFolder.Length);
+                        if (!IsImageName(name) || images.ContainsKey(name) || entry.Length > Decals.MaxImageBytes) continue;
+                        try { images[name] = OplanePackage.ReadBytes(entry, Decals.MaxImageBytes); }
+                        catch (InvalidDataException) { /* the paint then opens as the one sheet it makes */ }
+                    }
+                    foreach (var entry in zip.Entries.Where(x => x.FullName.StartsWith(ModelsFolder, StringComparison.Ordinal)).OrderBy(x => x.FullName, StringComparer.Ordinal))
+                    {
+                        var name = entry.FullName.Substring(ModelsFolder.Length);
+                        if (!IsModelName(name) || models.ContainsKey(name) || entry.Length > OplanePackage.Limits.MaxModelBytes || total + entry.Length > OplanePackage.Limits.MaxReferenceTotalBytes) continue;
+                        try { models[name] = OplanePackage.ReadBytes(entry, OplanePackage.Limits.MaxModelBytes); total += entry.Length; }
+                        catch (InvalidDataException) { /* a damaged model is left out: the parts made from it are there all the same */ }
+                    }
                 }
             }
 
@@ -221,7 +270,9 @@ namespace OpenPlane.Core.Builder
                         // The design's id is the plane's identity (builder data from older files has none).
                         spec.Id = contents.Design.Id;
                         if (includeReferences) spec.References = spec.References.Where(r => r != null && images.ContainsKey(r.Image)).ToList();
-                        return new Opened(spec, contents.Meshes, contents, true, null, images);
+                        if (spec.PaintLayers != null && (spec.PaintLayers.Count == 0 || spec.PaintLayers.Count > PaintLayerSpec.Most || spec.PaintLayers.Any(l => l == null)
+                            || (includeReferences && LayerPictures(spec).Any(x => !images.ContainsKey(x))))) spec.PaintLayers = null;
+                        return new Opened(spec, contents.Meshes, contents, true, null, images, models);
                     }
                 }
                 catch (Exception)
@@ -233,7 +284,7 @@ namespace OpenPlane.Core.Builder
         }
 
         /// <summary>
-        /// A copy of a .oplane without its reference pictures (for sharing): references/* entries are dropped and builder.json
+        /// A copy of a .oplane without its reference pictures and model files (for sharing): references/* and models/* entries are dropped and builder.json
         /// loses its "references" list; every other key is kept as written, including ones from newer builders.
         /// aircraft.json is copied byte for byte, so the builder data still matches it.
         /// </summary>
@@ -242,14 +293,15 @@ namespace OpenPlane.Core.Builder
             using (var input = new ZipArchive(new MemoryStream(oplane, writable: false), ZipArchiveMode.Read))
             {
                 OplanePackage.CheckEntries(input);
-                if (!input.Entries.Any(e => e.FullName.StartsWith(ReferencesFolder, StringComparison.Ordinal)))
+                bool Mine(ZipArchiveEntry e) => e.FullName.StartsWith(ReferencesFolder, StringComparison.Ordinal) || e.FullName.StartsWith(ModelsFolder, StringComparison.Ordinal);
+                if (!input.Entries.Any(Mine))
                     return oplane;
                 var output = new MemoryStream();
                 using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
                 {
                     foreach (var e in input.Entries)
                     {
-                        if (e.FullName.StartsWith(ReferencesFolder, StringComparison.Ordinal)) continue;
+                        if (Mine(e)) continue;
                         var bytes = OplanePackage.ReadBytes(e, LimitFor(e.FullName));
                         if (e.FullName == SpecEntry) bytes = WithoutReferenceList(bytes);
                         WriteBytes(zip, e.FullName, bytes, e.FullName == OplanePackage.ThumbnailEntry ? CompressionLevel.NoCompression : CompressionLevel.Optimal);
@@ -269,7 +321,8 @@ namespace OpenPlane.Core.Builder
                 {
                     var obj = JObject.Load(reader);
                     obj.Remove("references");
-                    return new UTF8Encoding(false).GetBytes(obj.ToString(Formatting.Indented));
+                    bool dense = Array.IndexOf(builderJson, (byte)'\n', 0, System.Math.Min(64, builderJson.Length)) < 0;      // (as it was written)
+                    return new UTF8Encoding(false).GetBytes(obj.ToString(dense ? Formatting.None : Formatting.Indented));
                 }
             }
             catch (JsonException) { return builderJson; }

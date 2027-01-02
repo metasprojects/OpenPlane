@@ -13,7 +13,7 @@ namespace OpenPlane.Mod
 
         // Plain public fields: Unity carries them over to the planes spawned from the prefab.
         public string Driver = MotionDef.None;
-        public bool Slide;
+        public bool Slide, Reverse;
         public Vector3 Axis = Vector3.right;
         public float Amount, From, To = 1f, Seconds = 0.5f;
 
@@ -42,7 +42,7 @@ namespace OpenPlane.Mod
                 // Tilts up with the propellers.
                 if (m.Driver == MotionDef.Tilt) { TiltFollower.Add(pivot, new Vector3((float)m.Pivot[0], (float)m.Pivot[1], (float)m.Pivot[2])); n++; continue; }
                 var mover = pivot.gameObject.AddComponent<PartMover>();
-                mover.Driver = m.Driver; mover.Slide = m.Slide; mover.Amount = (float)m.Amount; mover.Seconds = (float)m.Seconds;
+                mover.Driver = m.Driver; mover.Slide = m.Slide; mover.Reverse = m.Reverse; mover.Amount = (float)m.Amount; mover.Seconds = (float)m.Seconds;
                 mover.From = (float)m.From; mover.To = (float)m.To;
                 mover.Axis = new Vector3((float)m.Axis[0], (float)m.Axis[1], (float)m.Axis[2]);
                 if (m.Driver == MotionDef.Canopy) pivot.gameObject.AddComponent<CanopyBlower>();
@@ -69,6 +69,7 @@ namespace OpenPlane.Mod
             bool stick = MotionDef.IsStick(Driver);
             float read = Read(_plane);
             float want = stick ? Mathf.Clamp(read, -1f, 1f) : Mathf.Clamp01((read - From) / Mathf.Max(0.01f, To - From));
+            if (Reverse && !stick) want = 1f - want;
             float now = _started && Seconds > 0.01f ? Mathf.MoveTowards(_share, want, Time.deltaTime / Seconds) : want;
             if (_started && now == _share) return;
             _started = true; _share = now;

@@ -29,10 +29,30 @@ namespace OpenPlane.Core.Design
         public string? Finish { get; set; }
         /// <summary>Its own skin detail (see <see cref="PaintDef.Skin"/>); null for the plane's.</summary>
         public string? Skin { get; set; }
+        /// <summary>A picture laid on the parts by their own places on it (<see cref="MeshData.PictureUvs"/>), times <see cref="Color"/>. Its name, like a decal's.</summary>
+        public string? Picture { get; set; }
+        /// <summary>A picture of the surface's bumps (OpenGL kind: green is up).</summary>
+        public string? NormalPicture { get; set; }
+        /// <summary>A picture of how metallic (its blue) and how rough (its green) the surface is, times <see cref="Metallic"/> and 1 - <see cref="Smoothness"/>, as in glTF.</summary>
+        public string? MetalPicture { get; set; }
+        /// <summary>A picture of the light it gives off by itself.</summary>
+        public string? GlowPicture { get; set; }
+
+        /// <summary>The most pictures a plane's materials can have between them.</summary>
+        public const int MaxPictures = 64;
+        /// <summary>The most pixels a side the game gets; bigger pictures are made smaller when they come in.</summary>
+        public const int MaxPictureSide = 2048;
+
+        /// <summary>On a part without places of its own on them, the pictures repeat every so many metres (as the skin detail does).</summary>
+        public const double PictureM = 2;
+
+        /// <summary>The names of its pictures.</summary>
+        public IEnumerable<string> Pictures() => new[] { Picture, NormalPicture, MetalPicture, GlowPicture }.Where(p => p != null).Select(p => p!);
 
         public MaterialDef Clone() => new MaterialDef
         {
             Id = Id, Name = Name, Kind = Kind, Color = (double[])Color.Clone(), Metallic = Metallic, Smoothness = Smoothness, Finish = Finish, Skin = Skin,
+            Picture = Picture, NormalPicture = NormalPicture, MetalPicture = MetalPicture, GlowPicture = GlowPicture,
         };
 
         /// <summary>The default see-through canopy glass.</summary>
@@ -56,8 +76,10 @@ namespace OpenPlane.Core.Design
         /// <summary>What lights a warning light: a missile coming (the game's own missile warning), low fuel, a stall, the
         /// landing gear down (green), damage, or any of them (master caution).</summary>
         public static readonly string[] WarningReads = { "missile", "fuel-low", "stall", "gear", "damage", "master" };
-        /// <summary>What moves a lever: the throttle, the landing gear or the stick (pitch and roll).</summary>
-        public static readonly string[] LeverMotions = { "throttle", "gear", "stick" };
+        /// <summary>Levers that are switches the pilot works: engines, radar, navigation lights, flight assist, linked guns.</summary>
+        public static readonly string[] Switches = { "engine", "radar", "lights", "assist", "guns" };
+        /// <summary>What moves a lever: the throttle, the landing gear, the stick (pitch and roll) or what it switches (<see cref="Switches"/>).</summary>
+        public static readonly string[] LeverMotions = { "throttle", "gear", "stick", "engine", "radar", "lights", "assist", "guns" };
 
         /// <summary>True when <paramref name="reads"/> means something for an instrument of this kind.</summary>
         public static bool ReadsFits(string? kind, string? reads)
@@ -140,6 +162,7 @@ namespace OpenPlane.Core.Design
         public static string SkinOf(AircraftDesign d, MaterialDef m)
         {
             if (m.Kind != MaterialDef.Paint) return SkinTexture.Smooth;
+            if (m.Pictures().Any()) return SkinTexture.Smooth;   // (its pictures are its detail)
             if (SkinTexture.IsStyle(m.Skin)) return m.Skin!;
             if (m.Finish != null) return SkinTexture.Smooth;
             return SkinTexture.IsStyle(d.Paint?.Skin) ? d.Paint!.Skin! : DefaultSkin;
@@ -162,6 +185,20 @@ namespace OpenPlane.Core.Design
             => index.HasValue && index.Value >= 0 && d.Materials != null && index.Value < d.Materials.Count && d.Materials[index.Value] != null
                 ? d.Materials[index.Value] : PaintOf(d);
 
+        /// <summary>
+        /// Whether the plane wears the stock plane's livery in the game: when it asks for it, or when nobody ever painted it (no materials, and the base colour
+        /// every new design starts with). A plane with one colour and nothing else came out in the stock plane's grey until 1.0.0.
+        /// </summary>
+        public static bool WearsStockLivery(AircraftDesign d)
+        {
+            if (d.Paint?.StockLivery == true) return true;
+            if (d.Materials != null && d.Materials.Count > 0) return false;
+            var now = d.Paint?.BaseColor; var fresh = new PaintDef().BaseColor;
+            if (now == null || now.Length < 3) return true;
+            for (int i = 0; i < 3; i++) if (System.Math.Abs(now[i] - fresh[i]) > 0.005) return false;
+            return true;
+        }
+
         /// <summary>The plane's base paint (<see cref="PaintDef"/>) as a material.</summary>
         public static MaterialDef PaintOf(AircraftDesign d)
         {
@@ -179,13 +216,16 @@ namespace OpenPlane.Core.Design
             for (int i = 0; i < palette.Count; i++)
             {
                 var p = palette[i];
-                if (p.Kind == m.Kind && p.Finish == m.Finish && p.Skin == m.Skin && Near(p.Metallic, m.Metallic) && Near(p.Smoothness, m.Smoothness)
+                if (p.Kind == m.Kind && p.Finish == m.Finish && p.Skin == m.Skin && SamePictures(p, m) && Near(p.Metallic, m.Metallic) && Near(p.Smoothness, m.Smoothness)
                     && p.Color.Length == m.Color.Length && p.Color.Zip(m.Color, (a, b) => Near(a, b)).All(x => x))
                     return i;
             }
             palette.Add(m);
             return palette.Count - 1;
         }
+
+        public static bool SamePictures(MaterialDef a, MaterialDef b)
+            => a.Picture == b.Picture && a.NormalPicture == b.NormalPicture && a.MetalPicture == b.MetalPicture && a.GlowPicture == b.GlowPicture;
 
         private static bool Near(double a, double b) => System.Math.Abs(a - b) < 0.004;
     }

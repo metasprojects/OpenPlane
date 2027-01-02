@@ -47,7 +47,7 @@ namespace OpenPlane.Core.Tests
         [Fact]
         public void ASwingWingTurnsAboutItsPivotAndKeepsItsLength()
         {
-            var spec = Templates.Find("strike")!.Create();
+            var spec = Templates.StrikeFighter();
             var wing = spec.Wings.Find(w => !w.Vertical && w.Mirror)!;
             wing.Swing = new SwingDef { Pivot = new[] { 1.6, 0, -1 }, SweptDeg = 35 };
             foreach (var p in DesignGenerator.BuildWing(wing))
@@ -66,6 +66,18 @@ namespace OpenPlane.Core.Tests
             var s = wing.Swing;
             Assert.Equal(0, SwingWing.Fraction(s, 0.3)); Assert.Equal(1, SwingWing.Fraction(s, 1.2));
             Assert.InRange(SwingWing.Fraction(s, (s.ForwardMach + s.SweptMach) / 2), 0.4, 0.6);
+        }
+
+        /// <summary>A light trainer with 820 kW on a slow propeller rolls over by itself; a heavy plane or a small engine doesn't.</summary>
+        [Fact]
+        public void AStrongPropellerRollsALightPlaneOver()
+        {
+            double twist = 820000 / (1900 * 2 * System.Math.PI / 60);
+            double light = GameEstimates.TwistRoll(twist, 17.7, 10.1, 40), heavy = GameEstimates.TwistRoll(twist, 40, 16, 45);
+            Assert.InRange(light, 15, 30);
+            Assert.True(heavy < GameEstimates.TwistRollDegS, $"{heavy}");
+            Assert.Equal(light, GameEstimates.TwistRoll(-twist, 17.7, 10.1, 40), 6);
+            Assert.Equal(0, GameEstimates.TwistRoll(twist, 17.7, 10.1, double.PositiveInfinity));
         }
     }
 }

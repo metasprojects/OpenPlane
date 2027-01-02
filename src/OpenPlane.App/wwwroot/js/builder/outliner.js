@@ -27,10 +27,13 @@ export function renderOutliner(host, ctx) {
 
   const lofts = (s.fuselages || []).filter(f => f.kind !== 'mesh');
   const fixed = (s.fuselages || []).filter(f => f.kind === 'mesh');
+  // (a model that is the look of a working part, and a part that has one)
+  const partOf = id => [...(s.wings || []), ...(s.gear || [])].find(x => x.id === id);
+  const lookTag = sh => (sh.covers && partOf(sh.covers.part) ? `${partOf(sh.covers.part).name || 'part'}'s look` : '');
   const tags = (...t) => t.filter(Boolean).join(' ');
   const inside = it => (it.interior ? 'inside' : '');
   let bodies = lofts.map(f => row(keyOf('fuselage', f.id), f.name || 'Fuselage', 'body', tags(inside(f), twinTag(f)))).join('');
-  bodies += (s.shapes || []).map(sh => row(keyOf('shape', sh.id), sh.name || 'Shape', 'cube', tags(inside(sh), shapeMaterial(s, sh).kind === 'glass' ? 'glass' : '', twinTag(sh)))).join('');
+  bodies += (s.shapes || []).map(sh => row(keyOf('shape', sh.id), sh.name || 'Shape', 'cube', tags(lookTag(sh), inside(sh), shapeMaterial(s, sh).kind === 'glass' ? 'glass' : '', twinTag(sh)))).join('');
   const fixedRows = fixed.map(f => row(keyOf('fuselage', f.id), f.name || 'Body', 'body', tags('fixed', inside(f), f.mirror ? '×2' : ''), fixed.length > 8)).join('');
   if (fixed.length > 8) {
     const openG = fixed.some(f => ctx.selected.has(keyOf('fuselage', f.id))) || ctx.fixedOpen;
@@ -50,6 +53,7 @@ export function renderOutliner(host, ctx) {
   const decals = (s.decals || []).map(d => row(keyOf('decal', d.id), d.name || 'Decal', 'image', d.mirror ? '×2' : '')).join('');
   const KIND_TAG = { glass: 'glass', hole: 'hole' };
   const openings = (s.openings || []).map(o => row(keyOf('opening', o.id), o.name || 'Window', 'window', tags(KIND_TAG[o.kind], +o.count > 1 ? `row of ${o.count}` : '', pointTag(o)))).join('');
+  const tanks = (s.tanks || []).map(t => row(keyOf('tank', t.id), t.name || 'Fuel tank', KIND_ICON.tank, tags(`${Math.round(+t.kg || 0).toLocaleString('en-US')} kg`, pointTag(t)))).join('');
   const refs = (s.references || []).map(r => {
     const key = keyOf('reference', r.id);
     return row(key, r.name || 'Reference', 'image', r.view || 'top');
@@ -59,7 +63,7 @@ export function renderOutliner(host, ctx) {
     ${sec('Bodies', 'bodies', bodies)}${sec('Wings and tails', 'wings', wings)}${sec('Engines', 'engines', engines)}
     ${sec('Landing gear', 'gear', gear)}${sec('Weapons', 'weapons', weapons)}${sec('Cockpit', s.cockpit ? '' : 'cockpit', cockpit)}
     ${sec('Instruments', 'instruments', instruments)}${sec('Lights', 'lights', lights)}
-    ${sec('Windows and holes', 'openings', openings)}${sec('Decals', 'decals', decals)}${sec('Reference images', 'references', refs)}</div>`;
+    ${sec('Windows and holes', 'openings', openings)}${sec('Fuel tanks', 'tanks', tanks)}${sec('Decals', 'decals', decals)}${sec('Reference images', 'references', refs)}</div>`;
   host.scrollTop = scroll;
 
   // Reference images use their own "visible" and "locked" flags; show them on the toggles.

@@ -56,6 +56,9 @@ namespace OpenPlane.Core.Skin
         private readonly double _spanLen, _tc, _tcTip;
         private readonly WingSection? _section;
         private readonly bool _freeTip;
+        /// <summary>Where the next panel leans another way: the direction both share at the joint, so their skins meet. Null elsewhere.</summary>
+        private readonly Vec3? _rootUp, _tipUp;
+        private readonly double _camber, _camberTip;
         private readonly List<(double s0, double s1, double f0, double f1)> _lead = new List<(double, double, double, double)>();
         private readonly List<(double s0, double s1, double f0, double f1)> _trail = new List<(double, double, double, double)>();
         private readonly Vec3 _uvO, _uvU, _uvV;
@@ -63,15 +66,16 @@ namespace OpenPlane.Core.Skin
         /// <summary>Points closer than this to a section's nose or end count as on it.</summary>
         private const double NoseTol = 0.012, EndTol = 0.985;
 
-        public WingShape(WingPanel w, bool freeTip)
+        public WingShape(WingPanel w, bool freeTip, Vec3? rootUp = null, Vec3? tipUp = null)
         {
-            _w = w;
+            _w = w; _rootUp = rootUp; _tipUp = tipUp;
             _rl = Vec3.FromArray(w.RootLeading); _rt = Vec3.FromArray(w.RootTrailing); _tl = Vec3.FromArray(w.TipLeading); _tt = Vec3.FromArray(w.TipTrailing);
             var up = Vec3.FromArray(w.Up);
             _up = up.LengthSquared > 1e-9 ? up.Normalized : new Vec3(0, 1, 0);
             _tc = w.ThicknessRatio > 0 ? System.Math.Max(0.02, System.Math.Min(0.3, w.ThicknessRatio)) : 0.1;
             _section = WingSection.Of(w.Section);
             _tcTip = _section?.TipThickness ?? _tc;
+            _camber = _section?.Camber ?? 0; _camberTip = _section?.TipCamber ?? _camber;
             _freeTip = freeTip;
             _rootMid = (_rl + _rt) / 2;
             var span = (_tl + _tt) / 2 - _rootMid;
@@ -267,9 +271,11 @@ namespace OpenPlane.Core.Skin
             var chord = b - a;
             double len = chord.Length;
             var c = len > 1e-9 ? chord / len : new Vec3(0, 0, -1);
-            var up = _up - c * Vec3.Dot(_up, c);
+            double along = Clamp01(SpanOf((a + b) / 2)); var lean = _rootUp == null && _tipUp == null ? _up : Vec3.Lerp(_rootUp ?? _up, _tipUp ?? _up, along).Normalized;
+            var up = lean - c * Vec3.Dot(lean, c);
             up = up.LengthSquared > 1e-9 ? up.Normalized : _up;
-            double tc = _tcTip == _tc ? _tc : _tc + (_tcTip - _tc) * Clamp01(SpanOf((a + b) / 2));
+            double camber = _camber + (_camberTip - _camber) * along;
+            double tc = _tcTip == _tc ? _tc : _tc + (_tcTip - _tc) * along;
             bool sharp = _section?.Sharp == true;
             double Half(double u)
             {
@@ -278,9 +284,9 @@ namespace OpenPlane.Core.Skin
                 return System.Math.Max(min, HalfThickness(x, sharp) * tc * full);
             }
             // The camber: how far the middle line stands over the chord, and how steeply it rises towards the end.
-            Vec3 Rise(double u) => _section == null ? Vec3.Zero : up * (_section.Line(xa + (xb - xa) * u) * (ca + (cb - ca) * u));
-            double Lean(double u) => _section == null ? 0 : _section.Slope(xa + (xb - xa) * u);
-            var mid = new List<Vec3>(); var half = new List<double>(); var slope = new List<double>(); var lean = new List<double>();
+            Vec3 Rise(double u) => _section == null ? Vec3.Zero : up * (_section.Line(xa + (xb - xa) * u, camber) * (ca + (cb - ca) * u));
+            double Lean(double u) => _section == null ? 0 : _section.Slope(xa + (xb - xa) * u, camber);
+            var mid = new List<Vec3>(); var half = new List<double>(); var slope = new List<double>(); var rises = new List<double>();
             if (rounded)
             {
                 // The rounded front: a half circle about the hinge line, turning inside the wing.
@@ -289,7 +295,7 @@ namespace OpenPlane.Core.Skin
                 {
                     double r = deg * System.Math.PI / 180;
                     mid.Add(a - c * (h0 * System.Math.Sin(r)) + Rise(0));
-                    lean.Add(Lean(0));
+                    rises.Add(Lean(0));
                     half.Add(h0 * System.Math.Cos(r));
                     slope.Add(deg >= 90 ? 1e6 : System.Math.Tan(r));
                 }
@@ -298,7 +304,7 @@ namespace OpenPlane.Core.Skin
             {
                 double u = us[i];
                 mid.Add(Vec3.Lerp(a, b, u) + Rise(u));
-                lean.Add(Lean(u));
+                rises.Add(Lean(u));
                 half.Add(Half(u));
                 double x = xa + (xb - xa) * u;
                 if (x <= 1e-6 && xa <= 1e-6 && !sharp) { slope.Add(1e6); continue; }
@@ -306,7 +312,7 @@ namespace OpenPlane.Core.Skin
                 double u0 = System.Math.Max(0, u - d), u1 = System.Math.Min(1, u + d);
                 slope.Add(len > 1e-9 ? (Half(u1) - Half(u0)) / ((u1 - u0) * len) : 0);
             }
-            return new Row { Mid = mid.ToArray(), Half = half.ToArray(), Slope = slope.ToArray(), Lean = lean.ToArray(), Up = up, Chord = c, Rounded = rounded };
+            return new Row { Mid = mid.ToArray(), Half = half.ToArray(), Slope = slope.ToArray(), Lean = rises.ToArray(), Up = up, Chord = c, Rounded = rounded };
         }
 
         private (double u, double v) Uv(Vec3 p, int side)
@@ -388,9 +394,27 @@ namespace OpenPlane.Core.Skin
                 bool joined = false;
                 for (int j = 0; j < mids.Count && !joined; j++)
                     if (j != i) joined = (mids[j].root - mids[i].tip).Length < near || (mids[j].tip - mids[i].tip).Length < near;
-                list.Add(new WingShape(design.Wings[i], !joined));
+                Vec3? rootUp = null, tipUp = null;
+                for (int j = 0; j < design.Wings.Count; j++)
+                {
+                    if (j == i) continue;
+                    if (rootUp == null) rootUp = Shared(design.Wings[j], design.Wings[i]);
+                    if (tipUp == null) tipUp = Shared(design.Wings[i], design.Wings[j]);
+                }
+                list.Add(new WingShape(design.Wings[i], !joined, rootUp, tipUp));
             }
             return list;
+        }
+
+        /// <summary>The direction halfway between two panels that carry on from each other and lean differently; null for any others.</summary>
+        private static Vec3? Shared(WingPanel inner, WingPanel outer)
+        {
+            bool Meet(double[] a, double[] b) => System.Math.Abs(a[0] - b[0]) < 0.002 && System.Math.Abs(a[1] - b[1]) < 0.002 && System.Math.Abs(a[2] - b[2]) < 0.002;
+            if (!Meet(inner.TipLeading, outer.RootLeading) || !Meet(inner.TipTrailing, outer.RootTrailing)) return null;
+            Vec3 a = Vec3.FromArray(inner.Up), b = Vec3.FromArray(outer.Up);
+            if (a.LengthSquared < 1e-9 || b.LengthSquared < 1e-9) return null;
+            a = a.Normalized; b = b.Normalized; double same = Vec3.Dot(a, b);
+            return same > 0.999999 || same < -0.2 ? (Vec3?)null : (a + b).Normalized;
         }
     }
 }

@@ -1,6 +1,6 @@
 // Parts that stand on the skin (vents, aerials, sensors, gear doors, light strips): how the skin runs under them, and how to lay them on it again
 // after the body changed shape. And what belongs to an engine, so it can move along with it.
-import { vec, quatRotate, eulerToQuat, hasTwin } from './geometry.js';
+import { vec, quatRotate, eulerToQuat, hasTwin, buildWing } from './geometry.js';
 import { getItem, parseKey, LISTS, applyToPart, itemName } from './parts.js';
 import { buildElements } from './editmode.js';
 import { footOf, turnBetween } from './snap.js';
@@ -70,9 +70,55 @@ export function layOn(vp, spec, keys, sourceMeshes) {
 
 export const canLie = (spec, key) => !!footprint(spec, key);
 
+// ---- lights, pylons and guns on a wing: where they sit on it, so they can go along when its outline changes
+const MOUNTS = { light: 'lights', hardpoint: 'hardpoints', gun: 'guns' };
+
+/** A wing's right half as stretches from root to tip, each with how far along the wing (0..1) it begins and ends. */
+export function stretches(w) {
+  const all = buildWing({ ...w, mirror: false, fold: null, swing: null, tilt_from: null, surfaces: w.kind === 'panels' ? w.surfaces : [] });
+  // (the whole panel, control surfaces included)
+  const whole = all.map(p => { const lead = (p.surfaces || []).filter(s => s.edge === 'leading'), last = (p.surfaces || []).filter(s => s.edge !== 'leading'); return { ...p, a0: lead[0]?.root_leading || p.root_leading, a1: lead[lead.length - 1]?.tip_leading || p.tip_leading, b0: last[0]?.root_trailing || p.root_trailing, b1: last[last.length - 1]?.tip_trailing || p.tip_trailing }; });
+  const long = whole.map(p => Math.hypot(p.a1[0] - p.a0[0], p.a1[1] - p.a0[1])), sum = long.reduce((t, v) => t + v, 0) || 1; let at = 0;
+  return whole.map((p, i) => ({ ...p, from: at / sum, to: (at += long[i]) / sum }));
+}
+
+const onStretch = (p, t, f, h) => { const a = vec.lerp(p.a0, p.a1, t), b = vec.lerp(p.b0, p.b1, t); return vec.add(vec.lerp(a, b, f), vec.mul(vec.norm(p.up), h)); };
+
+/** Where on its wing a point sits: { wing, along, f, h, left }, or null when no wing carries it. */
+export function wingSpot(spec, at) {
+  let best = null;
+  for (const w of spec.wings || []) {
+    const left = !!w.mirror && at[0] < 0, p = left ? [-at[0], at[1], at[2]] : at, all = stretches(w);
+    all.forEach((s, i) => {
+      const out = vec.sub(vec.lerp(s.a1, s.b1, 0.5), vec.lerp(s.a0, s.b0, 0.5)); out[2] = 0;
+      const t = vec.dot([p[0] - s.a0[0], p[1] - s.a0[1], 0], out) / Math.max(1e-6, vec.dot(out, out));
+      if (t < (i ? 0 : -0.02) || t > (i + 1 < all.length ? 1 : 1.08)) return;
+      const a = vec.lerp(s.a0, s.a1, t), b = vec.lerp(s.b0, s.b1, t), chord = vec.sub(b, a), f = vec.dot(vec.sub(p, a), chord) / Math.max(1e-6, vec.dot(chord, chord)), h = vec.dot(vec.sub(p, vec.lerp(a, b, f)), vec.norm(s.up));
+      const far = Math.max(0, Math.abs(h) - 0.02) + Math.max(0, -f, f - 1) * vec.len(chord);
+      if (f < -0.6 || f > 1.3 || Math.abs(h) > 0.7 || (best && best.far <= far)) return;
+      best = { wing: w.id, along: s.from + (s.to - s.from) * t, f, h, left, far };
+    });
+  }
+  return best;
+}
+
+/** The place in the plane of a spot on a wing as the wing is now. */
+function spotPlace(spec, spot) {
+  const w = (spec.wings || []).find(x => x.id === spot.wing), all = w ? stretches(w) : []; if (!all.length) return null;
+  const s = all.find(x => spot.along <= x.to) || all[all.length - 1], p = onStretch(s, (spot.along - s.from) / Math.max(1e-6, s.to - s.from), spot.f, spot.h);
+  return spot.left ? [-p[0], p[1], p[2]] : p;
+}
+
+/** What sits on the wings and where: Map key -> { spot, of }. */
+function mounted(spec) {
+  const out = new Map();
+  for (const [kind, list] of Object.entries(MOUNTS)) for (const it of spec[list] || []) { const spot = wingSpot(spec, it.position || [0, 0, 0]); if (spot) out.set(`${kind}:${it.id}`, { spot, of: JSON.stringify(it.position) }); }
+  return out;
+}
+
 /** How every part that stands on a skin stands on it now: Map key -> { h, normal, of }. `of`: the part itself, to tell when the player moved it. */
 export function standing(vp, spec, sourceMeshes) {
-  const out = new Map();
+  const out = mounted(spec);
   for (const s of spec.shapes || []) {
     const key = `shape:${s.id}`;
     const p = !s.interior && footprint(spec, key);
@@ -91,6 +137,7 @@ export function adrift(vp, spec, was, sourceMeshes) {
   const out = [];
   for (const [key, w] of was) {
     const it = getItem(spec, key);
+    if (it && w.spot) { const to = JSON.stringify(it.position) === w.of ? spotPlace(spec, w.spot) : null, d = to && vec.sub(to, it.position); if (d && vec.len(d) > 0.01) out.push({ key, d }); continue; }
     if (!it || placeOf(it) !== w.of) continue;
     const now = feel(vp, spec, key, skinsFor(spec, [key]), sourceMeshes);
     if (now && (Math.abs(now.h - w.h) > NOTICED.m || degrees(now.normal, w.normal) > NOTICED.deg)) out.push({ key, h: w.h, normal: w.normal, now });
@@ -101,7 +148,7 @@ export function adrift(vp, spec, was, sourceMeshes) {
 /** Puts drifted parts back as they stood: as deep or as high, and at the same angle to the skin. */
 export function follow(spec, list, sourceMeshes) {
   let n = 0;
-  for (const { key, h, normal, now } of list) if (getItem(spec, key) && move(spec, key, now.at, turnBetween(normal, now.normal), vec.mul(now.up, now.h - h), sourceMeshes)) n++;
+  for (const { key, h, normal, now, d } of list) if (d) { const it = getItem(spec, key); if (it) { it.position = vec.add(it.position, d).map(v => Math.round(v * 1e4) / 1e4); n++; } } else if (getItem(spec, key) && move(spec, key, now.at, turnBetween(normal, now.normal), vec.mul(now.up, now.h - h), sourceMeshes)) n++;
   return n;
 }
 

@@ -159,7 +159,7 @@ namespace OpenPlane.Core.Builder
                 if (IsPoint(r)) local.Add((Enumerable.Repeat(c, n).ToArray(), true));
                 else local.Add((RingLocalPoints(r, n), false));
             }
-            if (smooth > 0 && local.Count >= 2) local = SmoothRings(local, smooth);
+            if (smooth > 0 && local.Count >= 2) local = SmoothRings(local, smooth, rings, spec.Fair);
 
             var q = Rotation(spec.RotationDeg);
             var p0 = Vec3.FromArray(pos);
@@ -177,8 +177,11 @@ namespace OpenPlane.Core.Builder
             return result;
         }
 
-        /// <summary>Inserts 2^level - 1 Catmull-Rom rings in every gap (uniform, end rings repeated as tangents).</summary>
-        public static List<(Vec3[] pts, bool point)> SmoothRings(List<(Vec3[] pts, bool point)> rings, int level)
+        /// <summary>
+        /// Inserts 2^level - 1 rings in every gap: Catmull-Rom (uniform, end rings repeated as tangents), or <see cref="FairCurve"/> when
+        /// <paramref name="fair"/>. A ring marked sharp ends the curve on both its sides. <paramref name="made"/>: the rings they came from.
+        /// </summary>
+        public static List<(Vec3[] pts, bool point)> SmoothRings(List<(Vec3[] pts, bool point)> rings, int level, IList<FuselageRing>? made = null, bool fair = false)
         {
             int steps = 1 << level;
             int m = rings.Count;
@@ -187,18 +190,56 @@ namespace OpenPlane.Core.Builder
             {
                 result.Add(rings[i]);
                 if (i == m - 1) break;
-                var a = rings[i > 0 ? i - 1 : i].pts; var b = rings[i].pts; var c = rings[i + 1].pts; var d = rings[i + 2 < m ? i + 2 : i + 1].pts;
+                bool before = i > 0 && !(made != null && made[i].Sharp), after = i + 2 < m && !(made != null && made[i + 1].Sharp);
+                var a = rings[before ? i - 1 : i].pts; var b = rings[i].pts; var c = rings[i + 1].pts; var d = rings[after ? i + 2 : i + 1].pts;
                 int n = b.Length;
+                fair &= made != null;
+                double h0 = fair && before ? made![i - 1].Z - made[i].Z : 0, h1 = fair ? made![i].Z - made[i + 1].Z : 0, h2 = fair && after ? made![i + 1].Z - made[i + 2].Z : 0;
                 for (int j = 1; j < steps; j++)
                 {
                     double t = (double)j / steps;
                     var pts = new Vec3[n];
-                    for (int k = 0; k < n; k++) pts[k] = CatmullRom(a[k], b[k], c[k], d[k], t);
+                    for (int k = 0; k < n; k++)
+                        pts[k] = fair
+                            ? new Vec3(FairCurve(a[k].X, b[k].X, c[k].X, d[k].X, h0, h1, h2, t), FairCurve(a[k].Y, b[k].Y, c[k].Y, d[k].Y, h0, h1, h2, t), FairCurve(a[k].Z, b[k].Z, c[k].Z, d[k].Z, h0, h1, h2, t))
+                            : CatmullRom(a[k], b[k], c[k], d[k], t);
                     double minX = pts.Min(p => p.X), maxX = pts.Max(p => p.X), minY = pts.Min(p => p.Y), maxY = pts.Max(p => p.Y);
                     result.Add((pts, maxX - minX < PointSize && maxY - minY < PointSize));
                 }
             }
             return result;
+        }
+
+        private const double NoGap = 1e-6;
+
+        /// <summary>
+        /// The curve from p1 to p2 through the values before and after them, h0, h1 and h2 metres apart (0: nothing there). It never leaves the
+        /// space between the two values it joins (monotone cubic, Fritsch and Butland), so a straight tube stays straight up to where it narrows.
+        /// </summary>
+        public static double FairCurve(double p0, double p1, double p2, double p3, double h0, double h1, double h2, double t)
+        {
+            if (h1 < NoGap) return p1 + (p2 - p1) * t;
+            double d1 = (p2 - p1) / h1;
+            bool before = h0 >= NoGap, after = h2 >= NoGap;
+            double d0 = before ? (p1 - p0) / h0 : 0, d2 = after ? (p3 - p2) / h2 : 0;
+            double m1 = before ? Slope(d0, d1, h0, h1) : after ? EndSlope(d1, d2, h1, h2) : d1;
+            double m2 = after ? Slope(d1, d2, h1, h2) : before ? EndSlope(d1, d0, h1, h0) : d1;
+            double t2 = t * t, t3 = t2 * t;
+            return (2 * t3 - 3 * t2 + 1) * p1 + (t3 - 2 * t2 + t) * h1 * m1 + (3 * t2 - 2 * t3) * p2 + (t3 - t2) * h1 * m2;
+        }
+
+        private static double Slope(double a, double b, double ha, double hb)
+        {
+            if (a * b <= 0) return 0;
+            double wa = 2 * hb + ha, wb = hb + 2 * ha;
+            return (wa + wb) / (wa / a + wb / b);
+        }
+
+        private static double EndSlope(double near, double next, double h, double hNext)
+        {
+            double m = ((2 * h + hNext) * near - h * next) / (h + hNext);
+            if (m * near <= 0) return 0;
+            return near * next <= 0 && System.Math.Abs(m) > 3 * System.Math.Abs(near) ? 3 * near : m;
         }
 
         public static Vec3 CatmullRom(Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3, double t)
@@ -425,7 +466,7 @@ namespace OpenPlane.Core.Builder
             for (int i = 0; i < v.Length; i += 3) v[i] = -v[i];
             var t = (int[])m.Triangles.Clone();
             for (int i = 0; i + 2 < t.Length; i += 3) { int tmp = t[i + 1]; t[i + 1] = t[i + 2]; t[i + 2] = tmp; }
-            return new MeshData { Name = name, Vertices = v, Triangles = t, TriangleMaterials = (int[])m.TriangleMaterials.Clone(), Materials = (int[]?)m.Materials?.Clone(), Role = m.Role, Uvs = m.Uvs };
+            return new MeshData { Name = name, Vertices = v, Triangles = t, TriangleMaterials = (int[])m.TriangleMaterials.Clone(), Materials = (int[]?)m.Materials?.Clone(), Role = m.Role, Uvs = m.Uvs, PictureUvs = m.PictureUvs };
         }
 
         /// <summary>A copy of a mesh scaled about a pivot and moved.</summary>
@@ -441,7 +482,7 @@ namespace OpenPlane.Core.Builder
             {
                 Name = name, Vertices = v, Triangles = (int[])m.Triangles.Clone(),
                 TriangleMaterials = m.TriangleMaterials.Length == m.Triangles.Length / 3 ? (int[])m.TriangleMaterials.Clone() : new int[m.Triangles.Length / 3],
-                Materials = (int[]?)m.Materials?.Clone(), Role = m.Role, Uvs = m.Uvs,
+                Materials = (int[]?)m.Materials?.Clone(), Role = m.Role, Uvs = m.Uvs, PictureUvs = m.PictureUvs,
             };
         }
 
@@ -458,7 +499,7 @@ namespace OpenPlane.Core.Builder
             {
                 Name = name, Vertices = v, Triangles = (int[])m.Triangles.Clone(),
                 TriangleMaterials = m.TriangleMaterials.Length == m.Triangles.Length / 3 ? (int[])m.TriangleMaterials.Clone() : new int[m.Triangles.Length / 3],
-                Materials = (int[]?)m.Materials?.Clone(), Role = m.Role, Uvs = m.Uvs,
+                Materials = (int[]?)m.Materials?.Clone(), Role = m.Role, Uvs = m.Uvs, PictureUvs = m.PictureUvs,
             };
         }
 

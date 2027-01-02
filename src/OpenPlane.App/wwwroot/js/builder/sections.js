@@ -189,6 +189,20 @@ export function withWidth(ring, width, sides) {
   return { ...withPose({ ...ring, points: ring.points.map(p => { const q = [...p]; q[0] = pose.x + (q[0] - pose.x) * k; return q; }) }, pose, sides), width };
 }
 
+/** How big a ring is and where: its top, bottom and whole width in the body's own space. */
+export function ringSize(ring, sides) {
+  if (!ring.points?.length) { const y = +ring.y || 0, h = Math.max(0, +ring.height || 0) / 2; return { top: y + h, bottom: y - h, wide: Math.max(0, +ring.width || 0) }; }
+  const { b, a, cy } = boxOf(ring, sides), y = (+ring.y || 0) + cy; return { top: y + b, bottom: y - b, wide: 2 * a };
+}
+
+/** The same ring between another top and bottom; a drawn cross-section is stretched with it and leans as it did. */
+export function withHeights(ring, top, bottom, sides) {
+  const tall = Math.max(0, top - bottom), mid = (top + bottom) / 2;
+  if (!ring.points?.length) return { ...ring, y: R5(mid), height: R5(tall) };
+  const { b, cy } = boxOf(ring, sides), k = Math.max(0.005, tall) / (2 * b), pose = poseOf(ring, sides);
+  return { ...withPose({ ...ring, points: ring.points.map(p => { const q = [...p]; q[1] = R5(q[1] * k); return q; }) }, pose, sides), y: R5(mid - cy * k), height: R5(tall) };
+}
+
 /** The rings between two others (places in nose-to-tail order) go from the one's shape to the other's, in the sizes they have. */
 export function blendSections(f, from, to) {
   const order = orderedRings(f), n = clampSides(f.sides), first = Math.min(from, to), last = Math.max(from, to);
@@ -260,8 +274,8 @@ export function withEnd(f, nose, id, { shoulder = null, length = null, rise = nu
 
 // ---- little pictures of them
 
-const svg = (d, extra = '') => `<svg viewBox="-1.15 -1.15 2.3 2.3" class="section-pic" aria-hidden="true"><path d="${d}"/>${extra}</svg>`;
-const line = pts => pts.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(3)} ${(-p[1]).toFixed(3)}`).join('') + 'Z';
+export const svg = (d, extra = '') => `<svg viewBox="-1.15 -1.15 2.3 2.3" class="section-pic" aria-hidden="true"><path d="${d}"/>${extra}</svg>`;
+export const line = pts => pts.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(3)} ${(-p[1]).toFixed(3)}`).join('') + 'Z';
 const PLAIN = { circle: { width: 2, height: 2, roundness: 1 }, oval: { width: 2, height: 1.3, roundness: 1 }, square: { width: 2, height: 2, roundness: 0.2 } };
 export const sectionPicture = section => svg(line(Array.isArray(section) ? section : PLAIN[section] ? ringOffsets(PLAIN[section], 32) : sectionPoints(section, 32)));
 export function endPicture(id, nose = true) {

@@ -20,11 +20,11 @@ namespace OpenPlane.Mod
         private static bool Positive(double v) => v > 0 && !double.IsInfinity(v);
 
         /// <summary>The afterburners of every nozzle (a private class of the game's).</summary>
-        private static List<object> Burners(GameObject prefab)
+        internal static List<object> Burners(GameObject prefab)
             => prefab.GetComponentsInChildren<JetNozzle>(true).SelectMany(BurnersOf).ToList();
         internal static IEnumerable<object> BurnersOf(JetNozzle n)
             => PlaneSystems.Get(n, "afterburners") is Array a ? a.Cast<object>().Where(b => b != null) : Enumerable.Empty<object>();
-        private static float F(object o, string name) => (float)PlaneSystems.Get(o, name)!;
+        internal static float F(object o, string name) => (float)PlaneSystems.Get(o, name)!;
 
         internal static void Scale(GameObject prefab, AircraftDesign design, FlightReport flight, float massRatio, List<string> notes, Action<string> change, Action<string> warn)
         {
@@ -44,13 +44,24 @@ namespace OpenPlane.Mod
                 heatDry = heatReheat = f;
                 notes.Add($"jet thrust {stockJet / 1000:0} -> {designJet / 1000:0} kN, fuel burn with it");
                 heatReheat = Afterburners(prefab, ours, designJet - ram, flight, notes, change, warn, f);
-                if (ram > 0)
+                var designed = DesignedJets.Of(ours, booster);
+                if (booster > 0 && designed != null) change($"It has only ramjets, which give nothing standing still, so a {booster / 1000:0} kN booster takes it to Mach 1.");
+                if (ram > 0 && designed == null)
                 {
                     var speed = prefab.AddComponent<RamjetThrust>();
                     speed.RamShare = (float)(ram / designJet); speed.BoosterShare = (float)(booster / designJet);
                     notes.Add($"ramjets: {ram / 1000:0} kN by speed{(booster > 0 ? $", a {booster / 1000:0} kN booster until Mach 1.6" : "")}");
                     if (booster > 0) change($"It has only ramjets, which give nothing standing still, so a {booster / 1000:0} kN booster takes it to Mach 1.");
                 }
+                if (designed is { } made)
+                {
+                    prefab.AddComponent<DesignedThrust>().BoosterN = (float)booster;
+                    // The game's engine speed goes from its least to its most; the time for that is the design's.
+                    foreach (var j in jets) SpoolIn(j, made.SpoolS);
+                    foreach (var j in fans) SpoolIn(j, made.SpoolS);
+                    notes.Add($"engines from the engine builder: thrust and fuel by speed and height from their own table (Mach 0.9 at sea level {100 * made.Dry(0.9, 0):0} %, Mach 1.6 at 11 km {100 * made.Dry(1.6, 11000):0} %), {made.SpoolS:0.0} s to full power");
+                }
+                EngineVoice.Fit(prefab, ours, stockJet, notes);
                 // The stock jets fade out past a speed of their own, whatever the plane; a faster design keeps its thrust up to its own top speed.
                 double top = flight.Performance?.TopSpeedMs ?? 0;
                 foreach (var j in jets)
@@ -68,6 +79,18 @@ namespace OpenPlane.Mod
                 foreach (var t in turbines) { t.maxPower *= f; PlaneSystems.Scale(t, "maxFuelConsumption", f); }
                 notes.Add($"engine power {stockPower / 1000:0} -> {designPower / 1000:0} kW, fuel burn with it");
                 Propellers(prefab, design, flight, stockPower, designPower, massRatio, notes, change);
+                if (EngineCurves.PowerByHeight(design, Munitions.Density) is { } high)
+                {
+                    var c = new AnimationCurve(high.Select(p => new Keyframe((float)p.Km, (float)p.Factor)).ToArray());
+                    for (int i = 0; i < c.length; i++) c.SmoothTangents(i, 0f);
+                    double fuel = EngineCurves.DesignedFuel(design), theirs = design.Engines.Where(e => e.PropDesign != null).Sum(e => (e.PowerKw ?? 0) * 1000);
+                    foreach (var t in turbines)
+                    {
+                        PlaneSystems.Set(t, "powerAltitudeCurve", c);
+                        if (theirs > 0.99 * designPower && fuel > 0) PlaneSystems.Set(t, "maxFuelConsumption", (float)(fuel * t.maxPower / designPower));
+                    }
+                    notes.Add($"engines from the engine builder: power by height from their own design (at 6 km {100 * high[6].Factor * Munitions.Density(6000) / Munitions.Density(0):0} % of take-off), {fuel * 60:0.0} kg of fuel a minute at full power");
+                }
                 // Electric motors: thin air doesn't weaken them, they are nearly cold, and the fuel is their battery, which empties faster.
                 double electric = design.Engines.Where(EngineCurves.IsElectric).Sum(e => (e.PowerKw ?? 0) * 1000) / designPower;
                 if (electric > 0.5)
@@ -143,9 +166,37 @@ namespace OpenPlane.Mod
                 // Tilted up they steer by the blades' angle: as much for its weight as on the stock plane.
                 if (bite > 0) p.differentialControlFactors *= Mathf.Clamp(massRatio / bite, 0.2f, 5f);
             }
+            // The game's own propeller sound, as often as the design's blades come round.
+            if (design.Engines.FirstOrDefault(e => e.PropDesign != null) is { } made)
+                foreach (var p in props)
+                    if (EngineVoice.Of(p, "propAudio") is { } hum && EngineTone.Prop(made, p.rpmLimit / 60.0, p.blades.Count) is var by && Math.Abs(by - 1) > 0.02)
+                    {
+                        (prefab.GetComponent<EngineVoice>() ?? prefab.AddComponent<EngineVoice>()).Add(hum, (float)by, false);
+                        notes.Add($"propeller sound {by:0.00} times as high");
+                    }
             var full = stock.Select(b => b.For(shared, (want + help) / props.Count, ours).Full(ours)).ToList();
             notes.Add($"propeller thrust standing still {gave / 1000:0.0} -> {full.Sum(x => x.thrustN) / 1000:0.0} kN (the design's {want / 1000:0.0}{(help > 0 ? $" + {help / 1000:0.0} to take off" : "")}), " +
                       $"blades {stock[0].Efficiency:0.###} -> {props[0].bladeEfficiency:0.###} at {stock[0].TargetAoaDeg:0.#} -> {props[0].targetAOA:0.#} degrees");
+            if (TiltRotors.Any(design)) return;
+            var pull = prefab.GetComponent<PropPull>() ?? prefab.AddComponent<PropPull>();
+            pull.Props = props;
+            pull.Shares = PropBlades.Shares(stock.Select(b => b.For(shared, (want + help) / props.Count, ours)).ToList(), ours,
+                                            design.Engines.Where(e => (e.Type ?? "").EndsWith("prop", StringComparison.Ordinal)), help).Select(x => (float)x).ToArray();
+            notes.Add("the design's propeller pulls " + string.Join(", ", new[] { 3, 5, 8 }.Select(i => $"{pull.Shares[i]:0.00} times the game's at {i * PropBlades.ShareStepMs * 3.6:0} km/h")));
+            Twist(prefab, props, ours, flight, notes, change);
+        }
+
+        /// <summary>A strong propeller twists a light plane over as soon as its wheels leave the ground. Builders set the wing and fin a little crooked
+        /// against that; <see cref="TwistTrim"/> does it here, so far that <see cref="GameEstimates.TwistRollDegS"/> is left.</summary>
+        private static void Twist(GameObject prefab, List<ConstantSpeedProp> props, double powerEach, FlightReport flight, List<string> notes, Action<string> change)
+        {
+            double twist = props.Where(p => p.rpmLimit > 1f).Sum(p => (float)p.turnDirection * powerEach / (p.rpmLimit * 2 * Math.PI / 60));
+            double rolls = GameEstimates.TwistRoll(twist, flight.WingAreaM2, flight.SpanM, flight.StallSpeedMs);
+            if (!(rolls > GameEstimates.TwistRollDegS)) { notes.Add($"propeller twist {twist / 1000:0.0} kNm rolls it {rolls:0} degrees a second"); return; }
+            var trim = prefab.GetComponent<TwistTrim>() ?? prefab.AddComponent<TwistTrim>();
+            trim.Props = props; trim.Out = (float)(1 - GameEstimates.TwistRollDegS / rolls);
+            notes.Add($"propeller twist {twist / 1000:0.0} kNm rolls it {rolls:0} degrees a second: {100 * trim.Out:0} % trimmed out");
+            if (rolls > 2 * GameEstimates.TwistRollDegS) change($"Its propeller would twist it over at {rolls:0} degrees a second after take-off, so the game trims most of that out.");
         }
 
         /// <summary>The A-19's ducted propellers get their thrust from the power and the size of the disc: the disc is set so it is the design's.</summary>
@@ -160,6 +211,13 @@ namespace OpenPlane.Mod
             float by = (float)Math.Pow(want / gave, 3);
             foreach (var f in fans) PlaneSystems.Scale(f, "area", by);
             notes.Add($"propfan thrust standing still {gave / 1000:0.0} -> {want / 1000:0.0} kN");
+        }
+
+        /// <summary>From idle to full power in this many seconds.</summary>
+        private static void SpoolIn(Component engine, double seconds)
+        {
+            float range = F(engine, "maxRPM") - F(engine, "minRPM");
+            if (seconds > 0.2 && range > 0f) PlaneSystems.Set(engine, "spoolRate", (float)(range / seconds));
         }
 
         private static void Burn(Component engine, float f)
@@ -181,7 +239,7 @@ namespace OpenPlane.Mod
             double stock = burners.Sum(b => (double)F(b, "thrust"));
             if (burners.Count == 0 || !Positive(stock))
             {
-                if (Positive(want)) warn("The stock plane it's built on has no afterburner, so its engines give their dry thrust only. Pick another stock plane in the builder to use the afterburner.");
+                if (Positive(want)) warn("The nozzles of the stock plane it's built on hold it up in a hover, and OpenPlane doesn't put an afterburner on those yet, so its engines give their dry thrust only. Set the stock plane to automatic in the builder.");
                 return dryScale;
             }
             string why = "";
@@ -441,6 +499,65 @@ namespace OpenPlane.Mod
                 if (i < _jets.Length) { if (_jets[i] != null) { _jets[i].maxThrust = _full[i] * share; JetBurn(_jets[i]) = _burn[i] * share; } }
                 else if (_fans[i - _jets.Length] is Turbofan f && f != null) { f.staticThrust = _full[i] * share; FanBurn(f) = _burn[i] * share; }
             }
+        }
+    }
+
+    /// <summary>
+    /// Engines from the engine builder: thrust and fuel at every speed and height come from the design's own table. The game has one curve for height and one
+    /// for speed on each engine; what they would take off is given back first.
+    /// </summary>
+    internal sealed class DesignedThrust : MonoBehaviour
+    {
+        private static readonly AccessTools.FieldRef<Turbojet, float> JetBurn = AccessTools.FieldRefAccess<Turbojet, float>("fuelConsumptionMax"), JetTop = AccessTools.FieldRefAccess<Turbojet, float>("maxSpeed");
+        private static readonly AccessTools.FieldRef<Turbojet, AnimationCurve> JetHeight = AccessTools.FieldRefAccess<Turbojet, AnimationCurve>("altitudeThrust");
+        private static readonly AccessTools.FieldRef<Turbofan, float> FanBurn = AccessTools.FieldRefAccess<Turbofan, float>("fuelConsumptionMax"), FanNow = AccessTools.FieldRefAccess<Turbofan, float>("dynamicThrustFactorSmoothed");
+        private Turbojet[] _jets = new Turbojet[0];
+        private Turbofan[] _fans = new Turbofan[0];
+        private object[] _burners = new object[0];
+        private float[] _full = new float[0], _burn = new float[0], _extra = new float[0], _extraBurn = new float[0];
+        private Aircraft? _plane;
+        /// <summary>The booster of a plane with nothing but ramjets (N).</summary>
+        public float BoosterN;
+        private DesignedJets? _made;
+        private float _next;
+
+        private void Awake()
+        {
+            _plane = GetComponent<Aircraft>();
+            _jets = GetComponentsInChildren<Turbojet>(true); _fans = GetComponentsInChildren<Turbofan>(true);
+            _full = _jets.Select(j => j.maxThrust).Concat(_fans.Select(j => j.staticThrust)).ToArray();
+            _burn = _jets.Select(j => JetBurn(j)).Concat(_fans.Select(j => FanBurn(j))).ToArray();
+            _burners = PlaneEngines.Burners(gameObject).ToArray();
+            _extra = _burners.Select(b => PlaneEngines.F(b, "thrust")).ToArray(); _extraBurn = _burners.Select(b => PlaneEngines.F(b, "fuelConsumption")).ToArray();
+        }
+
+        private void Start()
+        {
+            var design = _plane != null && _plane.definition != null ? Registry.Find(_plane.definition)?.Design : null;
+            if (design != null) _made = DesignedJets.Of(design.Engines.Where(EngineExits.IsJet), BoosterN);
+        }
+
+        private void FixedUpdate()
+        {
+            // Speed and height change slowly beside the physics step: ten times a second is plenty.
+            if (_plane == null || _made == null || Time.time < _next) return;
+            _next = Time.time + 0.1f;
+            float height = Mathf.Max(0f, _plane.GlobalPosition().y), mach = _plane.speed / Mathf.Max(200f, LevelInfo.GetSpeedOfSound(height));
+            float dry = (float)_made.Dry(mach, height), fuel = (float)_made.Fuel(mach, height), extra = (float)_made.Extra(mach, height), extraFuel = (float)_made.ExtraFuel(mach, height);
+            for (int i = 0; i < _jets.Length; i++)
+            {
+                var j = _jets[i]; if (j == null) continue;
+                float top = JetTop(j), theirs = JetHeight(j)?.Evaluate(height) ?? 1f;
+                if (_plane.speed > top) theirs *= Mathf.Max(0f, 1f - 5f * (_plane.speed - top) / top);
+                j.maxThrust = Mathf.Max(1f, _full[i] * dry / Mathf.Max(0.05f, theirs)); JetBurn(j) = _burn[i] * fuel;
+            }
+            for (int i = 0; i < _fans.Length; i++)
+            {
+                var f = _fans[i]; if (f == null) continue; int k = _jets.Length + i;
+                f.staticThrust = Mathf.Max(1f, _full[k] * dry / Mathf.Max(0.05f, FanNow(f))); FanBurn(f) = _burn[k] * fuel;
+            }
+            float air = Mathf.Clamp(_plane.airDensity, 0.4f, 1f);
+            for (int i = 0; i < _burners.Length; i++) { PlaneSystems.Set(_burners[i], "thrust", _extra[i] * extra / air); PlaneSystems.Set(_burners[i], "fuelConsumption", _extraBurn[i] * extraFuel); }
         }
     }
 

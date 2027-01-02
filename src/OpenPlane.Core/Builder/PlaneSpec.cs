@@ -43,6 +43,8 @@ namespace OpenPlane.Core.Builder
         public CockpitDef? Cockpit { get; set; }
         public SensorSet Sensors { get; set; } = new SensorSet();
         public StealthDef? Stealth { get; set; }
+        public BayDoorsDef? BayDoors { get; set; }
+        public bool ShouldSerializeBayDoors() => BayDoors != null && BayDoors.Any();
         public bool ShouldSerializeStealth() => Stealth != null && Stealth.Any();
         public ProtectionDef? Protection { get; set; }
         public bool ShouldSerializeProtection() => Protection != null && Protection.Any();
@@ -55,6 +57,9 @@ namespace OpenPlane.Core.Builder
         public bool ShouldSerializeLoadout() => Loadout != null && Loadout.HasRules();
         /// <summary>The plane's own missiles and bombs; a hardpoint carries one by its id.</summary>
         public List<MunitionDef> Munitions { get; set; } = new List<MunitionDef>();
+        /// <summary>Fuel tanks placed by hand; none when the app puts the fuel into the wings.</summary>
+        public List<TankSpec> Tanks { get; set; } = new List<TankSpec>();
+        public bool ShouldSerializeTanks() => Tanks != null && Tanks.Count > 0;
         public bool ShouldSerializeMunitions() => Munitions != null && Munitions.Count > 0;
         public List<DecalSpec> Decals { get; set; } = new List<DecalSpec>();
         public bool ShouldSerializeDecals() => Decals != null && Decals.Count > 0;
@@ -63,6 +68,10 @@ namespace OpenPlane.Core.Builder
         public bool ShouldSerializeOpenings() => Openings != null && Openings.Count > 0;
         /// <summary>The picture with what was painted on the bodies (<see cref="AircraftDesign.PaintSheet"/>).</summary>
         public string? PaintSheet { get; set; }
+        /// <summary>The bumps and the shine of the paint (<see cref="AircraftDesign.PaintRelief"/>).</summary>
+        public string? PaintRelief { get; set; }
+        /// <summary>What the paint sheet was put together from, the lowest first; null for a sheet that is one layer. Builder-only.</summary>
+        public List<PaintLayerSpec>? PaintLayers { get; set; }
         /// <summary>The plane's palette: paints, glass and lights. Parts pick one by its id.</summary>
         public List<MaterialDef> Materials { get; set; } = new List<MaterialDef>();
         public List<InstrumentDef> Instruments { get; set; } = new List<InstrumentDef>();
@@ -91,6 +100,7 @@ namespace OpenPlane.Core.Builder
             s.Hardpoints ??= new List<HardpointSpec>();
             s.Guns ??= new List<GunSpec>();
             s.Munitions ??= new List<MunitionDef>();
+            s.Tanks ??= new List<TankSpec>();
             s.Shapes ??= new List<ShapeSpec>();
             s.References ??= new List<ReferenceImageSpec>();
             s.Editor ??= new EditorState();
@@ -137,6 +147,12 @@ namespace OpenPlane.Core.Builder
         public double[] RotationDeg { get; set; } = new double[3];
         /// <summary>Loft only: smoothing along the body (0 to 3). Each level doubles the rings along a Catmull-Rom curve.</summary>
         public int Smooth { get; set; }
+        /// <summary>
+        /// Loft only: the smoothing goes by the real distances between the rings and never swells past them (a straight tube stays straight).
+        /// False is the plain curve of planes made before 0.6.
+        /// </summary>
+        public bool Fair { get; set; }
+        public bool ShouldSerializeFair() => Fair;
         /// <summary>Loft only: how far (m) the nose end is open, for an air intake; 0 is closed.</summary>
         public double OpenNose { get; set; }
         /// <summary>Loft only: how far (m) the tail end is open, for a jet's nozzle; 0 is closed.</summary>
@@ -185,6 +201,22 @@ namespace OpenPlane.Core.Builder
         public List<double[]>? Points { get; set; }
         /// <summary>The numbers <see cref="Points"/> were made from when the section has blended shoulders (sections.js); null for any other.</summary>
         public RingShoulders? Shoulders { get; set; }
+        /// <summary>The edge the builder gave the body's tail end (openends.js); <see cref="Points"/> hold it already. Null: cut straight.</summary>
+        public RingEdge? Edge { get; set; }
+        public bool ShouldSerializeEdge() => Edge != null;
+        /// <summary>The smoothing along the body stops here and starts anew: an edge you can see, such as a nozzle's rim or a step.</summary>
+        public bool Sharp { get; set; }
+        public bool ShouldSerializeSharp() => Sharp;
+    }
+
+    /// <summary>A tail end that runs out to a point or into teeth, as on a flat nozzle. Only the builder reads it.</summary>
+    public sealed class RingEdge
+    {
+        /// <summary>"pointed" or "saw".</summary>
+        public string Kind { get; set; } = "pointed";
+        /// <summary>How far the points reach back, metres.</summary>
+        public double Deep { get; set; }
+        public int Teeth { get; set; } = 3;
     }
 
     /// <summary>A body that runs out into a thin edge on both sides. The builder makes the ring's points from it; the game reads only those.</summary>
@@ -229,6 +261,12 @@ namespace OpenPlane.Core.Builder
         public WingSection? Section { get; set; }
         /// <summary>Twist of the tip against the root (degrees; positive turns the tip nose-up, negative is washout).</summary>
         public double TwistDeg { get; set; }
+        /// <summary>Wing kind: points along the span with their own depth, sweep, height, twist and section; null for one straight line from root to tip.</summary>
+        public List<WingStation>? Stations { get; set; }
+        public bool ShouldSerializeStations() => Stations != null && Stations.Count > 0;
+        /// <summary>With <see cref="Stations"/>: the edges run through the points in a curve instead of straight from one to the next.</summary>
+        public bool Curved { get; set; }
+        public bool ShouldSerializeCurved() => Curved;
         public List<SurfaceSpec> Surfaces { get; set; } = new List<SurfaceSpec>();
         /// <summary>A swing wing (variable sweep); its pivot is on the right side, in aircraft space. Null for a fixed wing.</summary>
         public SwingDef? Swing { get; set; }
@@ -245,6 +283,9 @@ namespace OpenPlane.Core.Builder
         /// </summary>
         public SurfaceSpec? Moving { get; set; }
         public bool ShouldSerializeMoving() => Moving != null;
+        /// <summary>The g it takes before it breaks off; null for the usual joints, which no pull breaks.</summary>
+        public double? HoldsG { get; set; }
+        public bool ShouldSerializeHoldsG() => HoldsG.HasValue;
         /// <summary>Palette material id; null is the plane's paint.</summary>
         public string? MaterialId { get; set; }
 
@@ -262,6 +303,8 @@ namespace OpenPlane.Core.Builder
     /// <summary>A control surface strip along a wing's trailing (or leading) edge.</summary>
     public sealed class SurfaceSpec
     {
+        /// <summary>Only when a model part is its look (<see cref="CoversSpec.Surface"/>).</summary>
+        public string? Id { get; set; }
         /// <summary>aileron, flap, elevator, rudder, elevon, flaperon, ruddervator, airbrake, slat, split-rudder or none.</summary>
         public string Type { get; set; } = "aileron";
         /// <summary>"trailing" or "leading" (slats are always on the leading edge).</summary>
@@ -303,6 +346,20 @@ namespace OpenPlane.Core.Builder
         public string Sizing { get; set; } = SizingThrust;
         /// <summary>Designed jets: turbine inlet temperature (K).</summary>
         public double TurbineTempK { get; set; } = 1400;
+        /// <summary>Jets made in the engine builder: what they are made from. Thrust and size then follow from it (<see cref="Engines.JetEngine"/>).</summary>
+        public Engines.JetDesign? Design { get; set; }
+        /// <summary>The easy answers that design came from; null once a part was changed by hand.</summary>
+        public Engines.JetAsk? DesignAsk { get; set; }
+        /// <summary>Propeller engines made in the engine builder: what they and their propeller are made from. Power, size and thrust then follow from it (<see cref="Engines.PropEngine"/>).</summary>
+        public Engines.PropDesign? PropDesign { get; set; }
+        /// <summary>The easy answers that design came from; null once a part was changed by hand.</summary>
+        public Engines.PropAsk? PropAsk { get; set; }
+        /// <summary>Ramjets and rockets made in the engine builder (<see cref="Engines.RamEngine"/>, <see cref="Engines.RocketEngine"/>).</summary>
+        public Engines.RamDesign? RamDesign { get; set; }
+        public Engines.RocketDesign? RocketDesign { get; set; }
+        /// <summary>The easy answers they came from; null once changed part by part.</summary>
+        public Engines.RamAsk? RamAsk { get; set; }
+        public Engines.RocketAsk? RocketAsk { get; set; }
         /// <summary>Designed jets: has an afterburner (55 % more thrust).</summary>
         public bool Afterburner { get; set; }
         public string? Title { get; set; }
@@ -345,6 +402,12 @@ namespace OpenPlane.Core.Builder
         public double StrutLength { get; set; } = 1;
         public double WheelRadius { get; set; } = 0.3;
         public double Travel { get; set; } = 0.2;
+        /// <summary>How much nearer to the plane's middle the leg's top sits than its wheel (m): a leg that leans out of the body. The wheel stays under Position.</summary>
+        public double LegInM { get; set; }
+        public bool ShouldSerializeLegInM() => LegInM != 0;
+        /// <summary>How many wheels the leg stands on: 1, 2 side by side, 4 or 6 in pairs on a beam. 0: as its size asks for (a big nose leg has two).</summary>
+        public int Wheels { get; set; }
+        public bool ShouldSerializeWheels() => Wheels > 0;
         public bool Steerable { get; set; }
         public bool Brakes { get; set; } = true;
         public bool Retractable { get; set; } = true;
@@ -375,8 +438,23 @@ namespace OpenPlane.Core.Builder
         public string Direction { get; set; } = "ccw";
         public double CollectiveMaxDeg { get; set; } = 14;
         public double CyclicDeg { get; set; } = 10;
-        /// <summary>Palette material for the blades; null uses the plane's paint.</summary>
+        /// <summary>Palette material for the blades; null: nearly black, or the look's own colour.</summary>
         public string? Material { get; set; }
+        /// <summary>How its head and blades look; null: what fits the rotor.</summary>
+        public RotorLook? Look { get; set; }
+        public bool ShouldSerializeLook() => Look != null;
+    }
+
+    /// <summary>A fuel tank: <see cref="Kg"/> on each side when it is mirrored.</summary>
+    public sealed class TankSpec
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "Fuel tank";
+        public double[] Position { get; set; } = new double[3];
+        public bool Mirror { get; set; }
+        public double Kg { get; set; } = 500;
+        /// <summary>How it is drawn: block, long (along the body) or flat (in a wing). Its size follows from the fuel.</summary>
+        public string Form { get; set; } = "block";
     }
 
     public sealed class HardpointSpec
@@ -446,10 +524,16 @@ namespace OpenPlane.Core.Builder
         public double Taper { get; set; }
         /// <summary>Its top leaning to its right (above 0, up to 1: 45 degrees) or left.</summary>
         public double Lean { get; set; }
+        /// <summary>Its top and bottom run out to a point in the middle, so deep (m) and within its height: a stealth jet's wheel doors. 0: straight.</summary>
+        public double PointM { get; set; }
         /// <summary>How wide the raised frame round it is (m); 0 has none.</summary>
         public double FrameM { get; set; } = 0.025;
         /// <summary>A hole's depth (m). Glass: how far behind it a dark wall closes it off; 0 looks into the plane.</summary>
         public double DepthM { get; set; }
+        /// <summary>A hole's floor and walls carry ribs, as a wheel well's do.</summary>
+        public bool Ribs { get; set; }
+        /// <summary>A hole's doors, cut from the skin over it: 0 none, 1 or 2. They open with the landing gear (<see cref="Skin.SkinOpenings.Leaves"/>).</summary>
+        public int Doors { get; set; }
         /// <summary>How many in a row, and how far apart their middles are (m).</summary>
         public int Count { get; set; } = 1;
         public double SpacingM { get; set; } = 0.5;
@@ -461,7 +545,10 @@ namespace OpenPlane.Core.Builder
         public string? FrameMaterialId { get; set; }
         public bool ShouldSerializeTaper() => Taper != 0;
         public bool ShouldSerializeLean() => Lean != 0;
+        public bool ShouldSerializePointM() => PointM != 0;
         public bool ShouldSerializeDepthM() => DepthM != 0;
+        public bool ShouldSerializeRibs() => Ribs;
+        public bool ShouldSerializeDoors() => Doors != 0;
         public bool ShouldSerializeCount() => Count != 1;
         public bool ShouldSerializeSpacingM() => Count != 1;
     }
@@ -521,6 +608,59 @@ namespace OpenPlane.Core.Builder
         public int? SourcePartId { get; set; }
         /// <summary>How the corners and faces were made (rounded edges, copies, a pipe along points), so the builder can change it later. Null for an ordinary shape.</summary>
         public ShapeRecipe? Recipe { get; set; }
+        /// <summary>For a part with more than one material or with pictures: the palette materials its faces use (null: the plane's paint).
+        /// <see cref="MaterialId"/> wins over them all.</summary>
+        public List<string?>? MaterialIds { get; set; }
+        /// <summary>Per face, which of <see cref="MaterialIds"/>.</summary>
+        public List<int>? FaceMaterials { get; set; }
+        /// <summary>Per face, where its corners lie on the material's pictures (two numbers a corner, up from the bottom left); null for a face without.</summary>
+        public List<double[]?>? FaceUvs { get; set; }
+        /// <summary>The model file it came from, which the plane file keeps whole.</summary>
+        public ModelRef? ModelRef { get; set; }
+        /// <summary>The working part this shape is the look of; null for a shape of its own (and as good as null once that part is gone).</summary>
+        public CoversSpec? Covers { get; set; }
+
+        /// <summary>A copy that shares the lists.</summary>
+        public ShapeSpec Copy() => (ShapeSpec)MemberwiseClone();
+    }
+
+    /// <summary>
+    /// What a model part is the look of: a wing, tail or fin (cut where it folds and around its control surfaces), one control surface
+    /// of it, or a landing gear leg. That part does the flying and isn't drawn itself; the shape adds no weight and no drag.
+    /// </summary>
+    public sealed class CoversSpec
+    {
+        /// <summary>The wing's or the leg's id.</summary>
+        public string Part { get; set; } = "";
+        /// <summary>A control surface of that wing (<see cref="SurfaceSpec.Id"/>), for a flap or rudder that is a model part of its own.</summary>
+        public string? Surface { get; set; }
+    }
+
+    /// <summary>A part of a model file kept in the plane file (models/&lt;file&gt;), at its full detail.</summary>
+    public sealed class ModelRef
+    {
+        /// <summary>&lt;40 hex digits&gt;.glb, .gltf, .obj, .stl, .fbx or .zip (a model with its files).</summary>
+        public string File { get; set; } = "";
+        /// <summary>The part in the file; -1 for the whole model as one.</summary>
+        public int Node { get; set; } = -1;
+        /// <summary>How the file was read: its units, which way is up and where its nose points.</summary>
+        public string Units { get; set; } = "auto";
+        public string Up { get; set; } = "auto";
+        public string Forward { get; set; } = "auto";
+        /// <summary>The model file's own name, for the player.</summary>
+        public string? Name { get; set; }
+        /// <summary>Metres to one unit of the file, as it came in, and the point of the model that is the plane's middle (null: the file's own).</summary>
+        public double? Scale { get; set; }
+        public double[]? Middle { get; set; }
+        /// <summary>The kinds of faults that were mended on the way in.</summary>
+        public List<string>? Fix { get; set; }
+        /// <summary>For parts that came in as one: the file's parts in it.</summary>
+        public List<int>? Nodes { get; set; }
+        /// <summary>The most triangles it was given, when it had more.</summary>
+        public int? Limit { get; set; }
+        /// <summary>Where it came in, and a mark of its corners and faces then: what is different now, the player did.</summary>
+        public double[]? At { get; set; }
+        public string? Print { get; set; }
     }
 
     /// <summary>
@@ -532,6 +672,9 @@ namespace OpenPlane.Core.Builder
         /// <summary>The piece before the other steps, in the shape's own space; null for a pipe.</summary>
         public List<double[]>? Vertices { get; set; }
         public List<int[]>? Faces { get; set; }
+        /// <summary>The piece's faces' materials and places on their pictures, as on the shape itself.</summary>
+        public List<int>? FaceMaterials { get; set; }
+        public List<double[]?>? FaceUvs { get; set; }
         public PipeStep? Pipe { get; set; }
         public RoundStep? Round { get; set; }
         public CopiesStep? Copies { get; set; }
@@ -579,6 +722,25 @@ namespace OpenPlane.Core.Builder
         public List<double[]>? Places { get; set; }
     }
 
+    /// <summary>One layer of the paint: its picture has the paint sheet's own layout, so every layer fits the plane.</summary>
+    public sealed class PaintLayerSpec
+    {
+        public const int Most = 10;
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "Paint";
+        /// <summary>"paint" covers what is under it, "shade" makes it darker or lighter (200 leaves it as it is), "lines" shades with its red and cuts into the skin as deep as its blue.</summary>
+        public string Kind { get; set; } = "paint";
+        /// <summary>Which of the app's own drawings it is: "lines", "wear", "chips", "letters"; null for the player's own.</summary>
+        public string? Made { get; set; }
+        /// <summary>"metal": what is painted on it shines like bare metal.</summary>
+        public string? Finish { get; set; }
+        public double Opacity { get; set; } = 1;
+        public bool Hidden { get; set; }
+        public bool ShouldSerializeHidden() => Hidden;
+        /// <summary>layers/&lt;sha1&gt;.png in the .oplane; null while nothing is on it.</summary>
+        public string? Picture { get; set; }
+    }
+
     /// <summary>A blueprint picture placed behind one of the flat views (builder-only, never in the game).</summary>
     public sealed class ReferenceImageSpec
     {
@@ -603,6 +765,8 @@ namespace OpenPlane.Core.Builder
     {
         public List<string> Hidden { get; set; } = new List<string>();
         public List<string> Locked { get; set; } = new List<string>();
+        /// <summary>The guide "Your first plane" while it runs: its step and what was picked, so a plane closed halfway goes on where it was. Null: no guide.</summary>
+        public Dictionary<string, string>? Guide { get; set; }
     }
 
     /// <summary>Something the builder wants the player to know about a part (not a flight check).</summary>
@@ -613,5 +777,15 @@ namespace OpenPlane.Core.Builder
         public string Message { get; set; } = "";
         /// <summary>The part the note is about, when there is one.</summary>
         public string? ItemId { get; set; }
+        /// <summary>What the builder's "Fix it" does about it, when it can, and by how much.</summary>
+        public string? Fix { get; set; }
+        public double? By { get; set; }
+        public const string WiderIntakes = "intakes";
+        /// <summary>Fixes of <see cref="PartChecks"/>: move <see cref="Items"/> by <see cref="Move"/>; put an engine <see cref="By"/> m wide, or a gun, at <see cref="At"/>; give the part <see cref="Motion"/>; let a station carry something.</summary>
+        public const string MoveTo = "move", AddEngine = "engine", AddGun = "gun", Hinge = "hinge", AllowWeapons = "allow";
+        public List<string>? Items { get; set; }
+        public double[]? Move { get; set; }
+        public double[]? At { get; set; }
+        public MotionDef? Motion { get; set; }
     }
 }

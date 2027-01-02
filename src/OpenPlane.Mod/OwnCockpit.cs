@@ -19,9 +19,10 @@ namespace OpenPlane.Mod
 
         /// <summary>
         /// Sits the stock plane's pilots in the design's cockpit, the first one's eyes where the design's eye is. They are hit, leave
-        /// by ejection seat and climb out from there, and in an open cockpit they show from outside.
+        /// by ejection seat and climb out from there, and in an open cockpit they show from outside. The second one of a stock two-seater
+        /// shows only where the design's canopy has room for a second head.
         /// </summary>
-        private static void SeatPilots(Aircraft aircraft, AircraftDesign design, Vector3 eye, List<string> notes)
+        private static void SeatPilots(Aircraft aircraft, AircraftDesign design, Vector3 eye, System.Func<Vector3, bool> underGlass, List<string> notes)
         {
             _seated.Clear();
             var pilots = (aircraft.pilots ?? new Pilot[0]).Where(p => p != null).ToList();
@@ -30,6 +31,14 @@ namespace OpenPlane.Mod
             var by = eye - head.position;
             // A second pilot stays as far behind the first as in the stock plane.
             foreach (var t in PilotRoots(aircraft)) t.position += by;
+            // ... unless the design has a seat of its own for them.
+            if (design.Cockpit?.RearEye() is { } rear && pilots.Count > 1 && !pilots[1].transform.IsChildOf(pilots[0].transform))
+            {
+                var front = design.Cockpit.EyeOrDefault(); var plane = aircraft.transform;
+                var seat = eye + plane.right * (float)(rear[0] - front[0]) + plane.up * (float)(rear[1] - front[1]) + plane.forward * (float)(rear[2] - front[2]);
+                var head2 = pilots[1].GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name == "head");
+                if (head2 != null) pilots[1].transform.position += seat - head2.position;
+            }
             foreach (var p in pilots)
             {
                 if (p.escapePoint != null && !p.escapePoint.IsChildOf(p.transform)) p.escapePoint.position += by;
@@ -41,7 +50,20 @@ namespace OpenPlane.Mod
                     if (r is SkinnedMeshRenderer) _seated.Add(r);
                 aircraft.exteriorRenderers = (aircraft.exteriorRenderers ?? new Renderer[0]).Concat(_seated).Distinct().ToArray();
             }
-            notes.Add($"pilot moved {by.magnitude:0.00} m to the design's seat{(shown ? $", drawn from outside ({_seated.Count} pieces)" : "")}{(pilots.Count > 1 ? $", {pilots.Count} pilots" : "")}");
+            int unseen = 0;
+            foreach (var p in pilots.Skip(1))
+            {
+                // (The head's top: a hand above the bone it turns on.)
+                var bone = p.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name == "head");
+                if (underGlass((bone != null ? bone.position : p.transform.position + aircraft.transform.up) + aircraft.transform.up * 0.2f)) continue;
+                unseen++;
+                foreach (var r in p.GetComponentsInChildren<Renderer>(true))
+                {
+                    if (r.GetComponentInParent<Pilot>(true) != p) continue;
+                    if (r is SkinnedMeshRenderer s) s.sharedMesh = Empty; else if (r.GetComponent<MeshFilter>() is MeshFilter f && f != null) f.sharedMesh = Empty;
+                }
+            }
+            notes.Add($"pilot moved {by.magnitude:0.00} m to the design's seat{(shown ? $", drawn from outside ({_seated.Count} pieces)" : "")}{(pilots.Count > 1 ? $", {pilots.Count} pilots{(unseen > 0 ? $", {unseen} not drawn (no room under the canopy)" : "")}" : "")}");
         }
     }
 

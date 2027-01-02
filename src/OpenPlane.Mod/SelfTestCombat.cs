@@ -73,7 +73,8 @@ namespace OpenPlane.Mod
                 }
                 catch (Exception e) { Line($"  {t.Label}: spawn failed: {e.Message}"); continue; }
                 t.Start = Time.time;
-                bool airborne = true, touched = false, shotFinal = false, shotDown = false;
+                int planeId = t.Plane.GetInstanceID();
+                bool airborne = true, touched = false, shotFinal = false, shotDown = false, filmedDown = false;
                 float touchSpeed = 0, touchSink = 0, touchAt = 0, stoppedFor = 0, prevAlt = t.Plane.transform.position.GlobalY(), prevTime = Time.time, taxiFrom = -1f;
                 int brokenBefore = SelfTestHooks.WheelsBroken.Count;
                 string result = "";
@@ -83,6 +84,7 @@ namespace OpenPlane.Mod
                     Sample(t);
                     // An AI pilot that has landed taxis to its parking spot and gets out: the plane is put away, which is the end of
                     // a good flight, not a loss.
+                    if (SelfTestHooks.GaveUp.Contains(planeId) && touched) { result = "TIPPED OVER or damaged on the ground after touchdown, the pilot gave up"; break; }
                     if (t.Lost && touched && !airborne && t.LastSpeed < 3f) { result = "LANDED, taxied in and parked (the pilot got out)"; landed++; break; }
                     if (t.Lost) { result = "LOST " + t.Note; break; }
                     var a = t.Plane!;
@@ -95,6 +97,12 @@ namespace OpenPlane.Mod
                         yield return StartCoroutine(Shot(a, def.unitName, "a final approach", View.Side));
                         if (_film != null)
                             _film.Add(new SelfTestFilm.Request { Plane = a, Label = def.unitName, Kind = SelfTestFilm.Kind.Flyby, Seconds = 9f, Priority = 2, Deadline = Time.time + 6f });
+                    }
+                    // (The camera beside the runway stops before the wheels are down: a second one follows the plane from there onto the runway.)
+                    if (_film != null && shotFinal && !filmedDown && a.radarAlt < 15f)
+                    {
+                        filmedDown = true;
+                        _film.Add(new SelfTestFilm.Request { Plane = a, Label = def.unitName + " touchdown", Kind = SelfTestFilm.Kind.Chase, Seconds = 14f, Priority = 2, Deadline = Time.time + 4f });
                     }
                     if (airborne && a.radarAlt < 1.5f && t.MaxAlt > 0)
                     {
@@ -243,6 +251,9 @@ namespace OpenPlane.Mod
                 ?? all.FirstOrDefault(v => v.roleIdentity.antiAir <= 0.05f);
         }
 
+        /// <summary>How fast a test lets it go in the air (m/s): a helicopter at its cruise. At a jet's speed they broke up before they could do anything.</summary>
+        private static float StartSpeed(AircraftDefinition def, float plane) => PlaneBuilder.IsHelicopterDonor(def) ? 45f : plane;
+
         private IEnumerator WeaponsPhase(FactionHQ? hq, List<Airbase> ours)
         {
             var enemy = FactionRegistry.HQLookup.Values.FirstOrDefault(h => h != null && h != hq);
@@ -254,10 +265,12 @@ namespace OpenPlane.Mod
             Line($"weapons: enemy side {enemy.name}; targets: plane {targetPlane?.unitName ?? "none"}, vehicle {armor?.unitName ?? "none"}, radar {radarVehicle?.unitName ?? "none"}");
             int fired = 0, sorties = 0, kills = 0;
             int baseIndex = 0;
-            foreach (var p in Selected("weapons"))
+            // The stock helicopter flies the same sorties first: how the game's pilot handles ours means nothing without how it handles its own.
+            foreach (var def in Selected("weapons").SelectMany(p => p.Donor != null && PlaneBuilder.IsHelicopterDonor(p.Definition) ? new[] { p.Donor, p.Definition } : new[] { p.Definition }).Distinct())
             {
-                var def = p.Definition;
                 var list = Sorties(def);
+                // The stock one is only there to compare with: one sortie.
+                if (!Registry.IsOurs(def) && list.Count > 1) list = list.Take(1).ToList();
                 Line($"  {def.unitName}: {list.Count} sorties: " + string.Join("; ", list.Select(s => $"{s.Name} ({s.Targets}, {s.Stations} stations)")));
                 foreach (var sortie in list)
                 {
@@ -302,8 +315,9 @@ namespace OpenPlane.Mod
                         targetsAt = land.Value;
                         var to = Vector3.ProjectOnPlane(targetsAt - at.transform.position, Vector3.up);
                         if (to.sqrMagnitude > 1f) { forward = to.normalized; right = Vector3.Cross(Vector3.up, forward); }
-                        start = targetsAt - forward * sortie.From;
-                        start.y = Mathf.Max(targetsAt.y, at.transform.position.y) + (sortie.Turrets ? 700f : 2500f);
+                        bool rotor = PlaneBuilder.IsHelicopterDonor(def);
+                        start = targetsAt - forward * (rotor ? Mathf.Min(sortie.From, 5000f) : sortie.From);
+                        start.y = Mathf.Max(targetsAt.y, at.transform.position.y) + (rotor ? 300f : sortie.Turrets ? 700f : 2500f);
                     }
                     var spawned = new List<Unit>();
                     try
@@ -343,10 +357,12 @@ namespace OpenPlane.Mod
                     try
                     {
                         plane = NetworkSceneSingleton<Spawner>.i.SpawnAircraft(null, def.unitPrefab, sortie.Loadout, 0.7f, default, start.ToGlobalPosition(),
-                            Quaternion.LookRotation(forward, Vector3.up), forward * 220f, null, hq, "OP arms " + def.unitName, 1f, 1f);
+                            Quaternion.LookRotation(forward, Vector3.up), forward * StartSpeed(def, 220f), null, hq, "OP arms " + def.unitName, 1f, 1f);
                     }
                     catch (Exception e) { Line($"    {sortie.Name}: plane spawn failed: {e.Message}"); }
                     if (plane == null) { foreach (var u in spawned) RemoveUnit(u); continue; }
+                    // A helicopter and the stock one it stands on leave the same lines in the log, second by second.
+                    if (PlaneBuilder.IsHelicopterDonor(def)) { OwnAirframeDiagnostics.Attach(plane.gameObject); SelfTestHooks.LogAero(plane); }
                     SelfTestHooks.Shielded.Add(plane);
                     int hitsBefore = SelfTestHooks.ShieldedHits;
 

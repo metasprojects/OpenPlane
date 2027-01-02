@@ -1,0 +1,70 @@
+/* The guide "Your first plane" (js/builder/guide.js): a panel in place of the builder's tools. */
+.builder.guided .b-side, .builder.guided .toolshelf, .builder.guided .vp-header, .builder.guided .readout-bar, .builder.guided .statusbar, .builder.guided .vp-stats, .builder.guided #save-state, .builder.guided .vp-viewname, .builder.guided .vp-legend,
+.builder.guided .b-top .btn, .builder.guided .b-top .icon-btn:not([data-a="back"]), .builder.guided .b-top .sep { display: none !important; }
+.builder.guided .b-body { grid-template-columns: 348px minmax(0, 1fr); }
+.builder.guided .b-vpcol { grid-template-rows: minmax(0, 1fr); }
+.builder.guided .vp-area { grid-template-columns: minmax(0, 1fr); }
+.gd { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; font-size: 14px; }
+.gd-in { padding: 16px 20px 12px; overflow: auto; flex: 1; }
+.gd h2 { font-size: 23px; margin: 10px 0 4px; font-weight: 600; letter-spacing: 0; text-transform: none; outline: none; }
+.gd p { margin: 0 0 12px; color: var(--muted); line-height: 1.4; font-size: 13.5px; }
+.gd-kept { color: var(--muted); font-size: 13px; }
+.gd-steps { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; }
+.gd-steps i { height: 4px; border-radius: 2px; background: var(--line-strong); }
+.gd-steps i.on { background: var(--red); }
+.gd-steps i.done { background: var(--text); }
+.gd-now { display: flex; justify-content: space-between; margin-top: 9px; color: var(--muted); font-size: 13px; }
+.gd-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.gd-cards.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.gd-card { display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; background: var(--field); border: 1px solid var(--line); border-radius: 6px; padding: 7px 8px 7px; text-align: left; color: var(--text); font: inherit; cursor: pointer; min-width: 0; }
+.gd-card:hover:not(:disabled) { border-color: var(--line-strong); }
+.gd-card[aria-pressed="true"] { border-color: var(--red); box-shadow: 0 0 0 1px var(--red); }
+.gd-card:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.gd-card:disabled { cursor: default; }
+.gd-card svg { display: block; width: 100%; height: 48px; margin-bottom: 4px; }
+.gd-cards.two .gd-card svg { height: 66px; }
+.gd-card .wg { fill: color-mix(in srgb, var(--text) 42%, var(--field)); }
+.gd-card .bd { fill: color-mix(in srgb, var(--text) 22%, var(--field)); }
+.gd-card .sc { fill: color-mix(in srgb, var(--text) 62%, var(--field)); }
+.gd-card[aria-pressed="true"] .wg { fill: var(--red); }
+.gd-card b { display: block; font-weight: 600; font-size: 13.5px; line-height: 1.25; }
+.gd-card span { color: var(--muted); font-size: 12px; line-height: 1.3; display: block; margin-top: 2px; }
+.gd-card img, .gd-card .gd-own { display: grid; place-items: center; width: 100%; height: 42px; object-fit: cover; border-radius: 3px; margin-bottom: 6px; }
+.gd-card .gd-own { border: 1px dashed var(--line-strong); color: var(--muted); }
+.gd-card .gd-own svg { width: 24px; height: 24px; margin: 0; }
+.gd-size { margin: 12px 0 0; }
+.gd-size label { display: block; font-weight: 600; font-size: 13.5px; }
+.gd-size input { display: block; width: 100%; margin: 4px 0 2px; accent-color: var(--red); }
+.gd-size div { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--muted); }
+.gd-m { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 11px; display: grid; gap: 7px; }
+.gd-m > div { display: grid; grid-template-columns: 88px 1fr 92px; align-items: center; gap: 10px; font-size: 13.5px; }
+.gd-m .br { height: 8px; border-radius: 4px; background: var(--field); position: relative; }
+.gd-m .br u { position: absolute; inset: 0 auto 0 0; border-radius: 4px; background: var(--text); transition: width .25s ease-out; }
+.gd-m .br s { position: absolute; top: -4px; width: 2px; height: 16px; margin-left: -1px; background: var(--red); }
+.gd-m em { font-style: normal; text-align: right; color: var(--muted); font-size: 12.5px; }
+.gd-m > p { margin: 0; color: var(--muted); font-size: 12.5px; }
+.gd-see { display: flex; gap: 8px; margin-top: 14px; }
+.gd-see .btn { flex: 1; justify-content: center; min-height: 34px; }
+.gd-see .btn[aria-pressed="true"] { border-color: var(--red); }
+.gd-say { color: var(--muted); font-size: 13px; }
+.gd-say:not(:empty) { margin-top: 12px; }
+.gd-ft { border-top: 1px solid var(--line); padding: 12px 20px; display: flex; gap: 10px; align-items: center; }
+.builder .gd-ft .btn { min-height: 40px; padding: 0 16px; font-size: 15px; }
+.builder .gd-ft .icon-btn { width: 40px; height: 40px; }
+.gd-ft .grow { flex: 1; }
+.builder .gd-out { position: absolute; right: 16px; bottom: 16px; z-index: 5; min-height: 34px; padding: 0 14px; font-size: 13.5px; }
+.gd-sum { display: grid; margin-bottom: 16px; }
+.gd-sum div { display: flex; justify-content: space-between; gap: 14px; border-top: 1px solid var(--line); padding: 7px 0; }
+.gd-sum span { color: var(--muted); }
+.gd-sum b { font-weight: 600; text-align: right; }
+.gd-sum .ok { color: var(--ok); }
+.gd-fly { display: grid; gap: 9px; margin-bottom: 14px; }
+.builder .gd-fly .btn { min-height: 44px; font-size: 16px; justify-content: center; }
+.gd-game:not(:empty) { margin-bottom: 14px; } .gd-game p { margin: 0 0 9px; }
+@media (prefers-reduced-motion: reduce) { .gd-m .br u { transition: none; } }
+/* The ways in: the start screen and the page with the starting planes. */
+.gd-start { display: flex; align-items: center; gap: 16px; width: 100%; text-align: left; padding: 16px 18px; margin: 0 0 12px; background: var(--panel); border: 1px solid var(--red); border-radius: 4px; color: var(--text); font: inherit; cursor: pointer; }
+.gd-start:hover { background: var(--hover); }
+.gd-start .badge { width: 42px; height: 42px; border-radius: 3px; display: grid; place-items: center; background: var(--red); color: var(--red-ink); flex: none; }
+.gd-start strong { display: block; font-size: 17px; font-weight: 600; margin-bottom: 2px; }
+.gd-start strong + span { font-size: 13.5px; color: var(--muted); }

@@ -25,6 +25,7 @@ namespace OpenPlane.Mod
             Hook(harmony, typeof(LandingGear), "BreakWheel", Type.EmptyTypes, nameof(OnBreakWheel));
             Hook(harmony, typeof(Pilot), "TakeGForceDamage", new[] { typeof(float) }, nameof(OnGForce));
             Hook(harmony, typeof(UnitPart), "TakeDamage", null, nameof(OnPartDamage));
+            Hook(harmony, typeof(AeroPart), "OnCollisionEnter", new[] { typeof(Collision) }, nameof(OnStrike));
             // Why a taxiing AI pilot stops and ejects: the 5-second tilt check, or any damage to the plane's main part.
             Hook(harmony, typeof(AIPilotTaxiState), "EjectCheck", Type.EmptyTypes, nameof(OnTaxiTiltCheck));
             Hook(harmony, typeof(AIPilotTaxiState), "Taxi_OnTakeDamage", null, nameof(OnTaxiDamage));
@@ -33,6 +34,18 @@ namespace OpenPlane.Mod
             // Once a second while an OpenPlane plane taxis: speed, the 0.34 speed it would keep, inputs, lean, slide, each leg.
             try { harmony.Patch(AccessTools.Method(typeof(AIPilotTaxiState), nameof(AIPilotTaxiState.FixedUpdateState)), postfix: new HarmonyMethod(typeof(SelfTestHooks), nameof(OnTaxiStep))); }
             catch (Exception e) { Plugin.Log.LogWarning("[SelfTest] couldn't hook the taxi trace: " + e.Message); }
+        }
+
+        /// <summary>What a plane struck, and with which of its hit boxes: a plane that is damaged standing still has touched something.</summary>
+        private static void OnStrike(AeroPart __instance, Collision collision)
+        {
+            try
+            {
+                if (!(__instance.parentUnit is Aircraft a) || !Due(a.GetInstanceID() + ":strike", 0.5f) || collision.contactCount == 0) return;
+                var at = collision.GetContact(0); var p = a.transform.InverseTransformPoint(at.point);
+                Log(a, $"strikes {(collision.transform != null ? collision.transform.root.name + "/" : "")}{at.otherCollider?.name} with {at.thisCollider?.name} at ({p.x:0.0},{p.y:0.0},{p.z:0.0}), {collision.relativeVelocity.magnitude:0.0} m/s");
+            }
+            catch { }
         }
 
         private static readonly Dictionary<Aircraft, List<LandingGear>> LegsOf = new Dictionary<Aircraft, List<LandingGear>>();
@@ -90,6 +103,25 @@ namespace OpenPlane.Mod
             catch { return true; }
         }
 
+        /// <summary>One line with every piece of the aircraft the air gets hold of: where it is, how big, which way it faces. To compare ours with a stock one.</summary>
+        internal static void LogAero(Aircraft a)
+        {
+            try
+            {
+                var com = a.rb != null ? a.transform.InverseTransformPoint(a.rb.worldCenterOfMass) : Vector3.zero;
+                var parts = a.GetComponentsInChildren<AeroPart>(true).Where(p => p != null && (p.wingArea > 0.01f || p.dragArea > 0.05f)).Select(p =>
+                {
+                    var at = a.transform.InverseTransformPoint(p.transform.position) - com; var up = a.transform.InverseTransformDirection(p.transform.up);
+                    return $"{p.name}@({at.x:0.0},{at.y:0.0},{at.z:0.0}) wing {p.wingArea:0.00} drag {p.dragArea:0.00} up ({up.x:0.0},{up.y:0.0},{up.z:0.0})";
+                });
+                Plugin.Log.LogInfo($"[OwnDiag] {a.definition.unitName} air: {a.rb?.mass ?? 0:0} kg, from the balance point: {string.Join("; ", parts)}");
+            }
+            catch (System.Exception e) { Plugin.Log.LogInfo("[OwnDiag] air: " + e.Message); }
+        }
+
+        /// <summary>Planes whose pilot gave up on the ground (tipped over or damaged): landed, but not well.</summary>
+        internal static readonly System.Collections.Generic.HashSet<int> GaveUp = new System.Collections.Generic.HashSet<int>();
+
         private static Aircraft? TaxiAircraft(AIPilotTaxiState state)
         {
             try { return Ours(Traverse.Create(state).Field("aircraft").GetValue<Aircraft>()); } catch { return null; }
@@ -106,6 +138,7 @@ namespace OpenPlane.Mod
                 float pitch = Mathf.Asin(Mathf.Clamp(Vector3.Dot(a.transform.forward, Vector3.up), -1f, 1f)) * Mathf.Rad2Deg;
                 float lean = Mathf.Abs(Vector3.Dot(c.right, Vector3.up));
                 bool gameWould = lean > 0.05f, givesUp = TaxiTiltPatch.GivesUp(lean, a.speed);
+                if (givesUp) GaveUp.Add(a.GetInstanceID());
                 if (gameWould || Due(a.GetInstanceID() + ":tilt", 10f))
                     Log(a, $"taxi tilt check {(givesUp ? "GIVES UP (the pilot will stop and eject)" : gameWould ? "leaning, allowed for OpenPlane planes" : "ok")}: cockpit rolled {cockpitRoll:0.0} deg, airframe rolled {bodyRoll:0.0} deg, pitched {pitch:0.0} deg");
             }
@@ -114,7 +147,7 @@ namespace OpenPlane.Mod
 
         private static void OnTaxiDamage(AIPilotTaxiState __instance)
         {
-            try { if (TaxiAircraft(__instance) is Aircraft a) Log(a, "damaged while taxiing (the pilot will stop and eject)"); } catch { }
+            try { if (TaxiAircraft(__instance) is Aircraft a) { GaveUp.Add(a.GetInstanceID()); Log(a, "damaged while taxiing (the pilot will stop and eject)"); } } catch { }
         }
 
         private static void OnApplyDamage(UnitPart __instance, float netPierceDamage, float netBlastDamage, float netFireDamage, float netImpactDamage)

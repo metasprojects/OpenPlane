@@ -28,7 +28,9 @@ namespace OpenPlane.Core.Physics
         /// <summary>Fastest turn for a moment (the wing's lift or the g limit), near the ground, at the corner speed.</summary>
         public double InstantTurnDegS { get; set; }
         public double CornerSpeedMs { get; set; }
-        /// <summary>How far it flies on 95 % of its fuel at its best speed and height, unarmed (km); and that speed and height.</summary>
+        /// <summary>The share of the fuel that is left for flying far: some goes into starting and climbing, some is kept for the landing.</summary>
+        public const double FuelForCruise = 0.85;
+        /// <summary>How far it flies on that fuel at its best speed and height, unarmed (km); and that speed and height.</summary>
         public double RangeKm { get; set; }
         public double RangeSpeedMs { get; set; }
         public double RangeAltitudeM { get; set; }
@@ -80,11 +82,41 @@ namespace OpenPlane.Core.Physics
             return total;
         }
 
+        /// <summary>The fuel (kg/s) a jet burns at full throttle, with its afterburner or without.</summary>
+        public static double FullFuel(EngineDef e, double mach, double h, bool afterburner)
+        {
+            bool wet = afterburner && e.AfterburnerThrustN > e.MaxThrustN;
+            if (e.Made() is { } made) return made.Table.Fuel(mach, h, wet) * (e.MaxThrustN / made.Ground.ThrustN);
+            if (e.MadeProp() is { } prop) return prop.At(h, mach * Atmosphere(h).a).Fuel * (e.PowerKw!.Value / prop.PowerKw);
+            if (e.MadeRam() is { } ram) return ram.Run(mach, h).FuelKgS * (e.MaxThrustN / ram.BestN);
+            if (e.MadeRocket() is { } rocket) return rocket.FlowKgS * (e.MaxThrustN / rocket.ThrustN(0));
+            return ThrustOf(e, mach * Atmosphere(h).a, h, wet) * EngineCurves.Burn(e.Type, mach, wet, e.AfterburnerThrustN > e.MaxThrustN);
+        }
+
+        /// <summary>The fuel (kg/s) an engine burns for a share of its thrust (<paramref name="full"/>, N, without the afterburner) at a speed and height.</summary>
+        public static double FuelOf(EngineDef e, double full, double v, double h, double share)
+        {
+            double a = Atmosphere(h).a;
+            if (e.Made() is { } made) return made.Table.Fuel(v / a, h, false) * (e.MaxThrustN / made.Ground.ThrustN) * made.Table.Part(share);
+            if (e.MadeProp() is { } prop) return prop.At(h, v).Fuel * (e.PowerKw!.Value / prop.PowerKw) * (0.12 + 0.88 * System.Math.Max(0, System.Math.Min(1, share)));
+            if (e.MadeRam() != null || e.MadeRocket() != null) return FullFuel(e, v / a, h, false) * System.Math.Max(0, System.Math.Min(1, share));
+            return full * EngineCurves.Burn(e.Type, v / a, false, e.AfterburnerThrustN > e.MaxThrustN) * (IsProp(e) ? v / 0.8 : 1) * share;
+        }
+
         /// <summary>One engine's thrust at a speed and height.</summary>
         public static double ThrustOf(EngineDef e, double v, double h, bool afterburner)
         {
             var (rho, a) = Atmosphere(h);
             double sigma = rho / Rho0;
+            if (e.Made() is { } made)
+            {
+                bool wet = afterburner && e.AfterburnerThrustN > e.MaxThrustN;
+                // (scaled when the plane has another thrust than its engine's design)
+                return made.Table.Thrust(v / a, h, wet) * (wet && made.GroundWet != null ? e.AfterburnerThrustN / made.GroundWet.ThrustN : e.MaxThrustN / made.Ground.ThrustN);
+            }
+            if (e.MadeProp() is { } prop) return prop.Thrust(h, v) * (e.PowerKw!.Value / prop.PowerKw);
+            if (e.MadeRam() is { } ram) return ram.Run(v / a, h).ThrustN * (e.MaxThrustN / ram.BestN);
+            if (e.MadeRocket() is { } rocket) return rocket.ThrustN(h) * (e.MaxThrustN / rocket.ThrustN(0));
             {
                 if (IsProp(e) && e.PowerKw is > 0)
                 {
@@ -93,8 +125,14 @@ namespace OpenPlane.Core.Physics
                     double p = e.PowerKw.Value * 1000 * lapse;
                     double d = e.PropDiameterM is > 0 ? e.PropDiameterM.Value : 2.5;
                     double disc = System.Math.PI * d * d / 4;
-                    double staticThrust = 0.85 * System.Math.Pow(p * p * 2 * rho * disc, 1.0 / 3);
-                    return System.Math.Min(staticThrust, 0.8 * p / System.Math.Max(v, 1));
+                    // The propeller moves the air behind it w m/s faster: useful power = thrust * (v + w), thrust = 2 * density * disc * (v + w) * w. Standing
+                    // still that is the engine's stated thrust, flying fast about 80 % of the power, and it fades smoothly in between. (Newton's way from above.)
+                    v = System.Math.Max(0, v);
+                    double useful = p * (0.75 + 0.07 * System.Math.Min(1, v / 60)), k = useful / (2 * rho * disc);
+                    if (!(k > 0)) return 0;
+                    double w = System.Math.Pow(k, 1.0 / 3);
+                    for (int i = 0; i < 7; i++) w -= ((v + w) * (v + w) * w - k) / ((v + w) * (v + 3 * w));
+                    return useful / (v + w);
                 }
                 else
                 {
@@ -205,21 +243,18 @@ namespace OpenPlane.Core.Physics
             // Cruise: the speed and height that take a kilogram of fuel furthest, and the ones that make it last longest.
             if (r.FuelMassKg > 0)
             {
-                double furthest = 0, longest = 0, fuel = 0.95 * r.FuelMassKg;
+                var gives = new double[engines.Count];
+                double furthest = 0, longest = 0, fuel = PerformanceEstimate.FuelForCruise * r.FuelMassKg;
                 for (double h = 0; h <= p.CeilingM; h += 1000)
                 {
                     double top = TopSpeed(h, false), a = Atmosphere(h).a;
                     for (double v = 1.15 * StallSpeed(h); v <= top; v += 3)
                     {
-                        double need = Drag(v, h, 1), have = 0, burn = 0;
-                        foreach (var e2 in engines)
-                        {
-                            double t = ThrustOf(e2, v, h, false);
-                            have += t;
-                            burn += t * EngineCurves.Burn(e2.Type, v / a, false) * (IsProp(e2) ? v / 0.8 : 1);
-                        }
-                        if (have < need || !(burn > 0)) continue;
-                        double flow = burn * need / have;
+                        double need = Drag(v, h, 1), have = 0, flow = 0;
+                        for (int i = 0; i < engines.Count; i++) have += gives[i] = ThrustOf(engines[i], v, h, false);
+                        if (have < need) continue;
+                        for (int i = 0; i < engines.Count; i++) flow += FuelOf(engines[i], gives[i], v, h, need / have);
+                        if (!(flow > 0)) continue;
                         if (v / flow > furthest) { furthest = v / flow; p.RangeSpeedMs = System.Math.Round(v, 1); p.RangeAltitudeM = h; }
                         longest = System.Math.Max(longest, 1 / flow);
                     }
@@ -235,7 +270,7 @@ namespace OpenPlane.Core.Physics
                 for (double v = 1.05 * vs; v <= top; v += 1)
                 {
                     double q = 0.5 * rho * v * v;
-                    double nLift = q * s * r.MostLift / w;
+                    double nLift = q * s * r.ReachLift / w;
                     double spare = Thrust(engines, v, 0, hasAb) / (q * s) - cd0 - shock * ShockShare(v / Atmosphere(0).a);
                     double nThrust = spare > 0 ? (q * s / w) * System.Math.Sqrt(spare / k) : 0;
                     double nSustained = System.Math.Min(System.Math.Min(nLift, nThrust), gLimit);

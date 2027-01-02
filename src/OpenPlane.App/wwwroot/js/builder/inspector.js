@@ -1,18 +1,33 @@
 // Properties: the settings of whatever is selected (or of the plane), plus Edit-mode tools for the part being edited.
 // Number boxes scrub like Blender's: drag sideways on one to change it, click to type.
-import { screenHigh } from './instruments.js';
+import { screenHigh, SWITCHES } from './instruments.js';
+import { SWITCH_NAMES, missing, addSwitches } from './switches.js';
 import { wingSection, camberLine } from './wingsection.js';
+import { OUTLINES, addStation, canHaveStations, wingCuts } from './wingstations.js';
+import { wingOutline, pickedStation, pickStation } from './wingoutline.js';
+import { newId } from './defaults.js';
+import { reachDrawing } from './reach.js';
+import { usualHold, holdsOf, limitOf, weightOf, bendTest } from './strength.js';
+import { FORMS, tankSize, litres, fuelOf, firstTanks, balanceBar } from './tanks.js';
+import { FEELS, feelOf, withFeel, feelDrawing } from './stickfeel.js';
+import { whatIf } from './whatif.js';
+import { bodyOutline, pickedRing, pickRing, addRingAt, widestGap, evenOut, takeOutDents, onCurve, dent, DENT } from './bodyoutline.js';
+import { COMBINE } from './combineparts.js';
 import { halfThickness } from './wingshape.js';
 import { SKIN_STYLES, WEAR_LEVELS } from './skin.js';
 import { html, esc, fmt, fmtKg, donorLabel, donorName, DONORS, HELI_DONORS, STOCK_COCKPITS } from '../ui.js';
 import { icon } from '../icons.js';
-import { buildWing, quadArea, isPropEngine, propThrustN, hasTwin, engineThrust, shapeFaces, triangulate, eulerToQuat, quatToEuler, quatRotate, quatConj, vec, faceAlong } from './geometry.js';
+import { buildWing, planform, quadArea, isPropEngine, propThrustN, hasTwin, engineThrust, shapeFaces, triangulate, eulerToQuat, quatToEuler, quatRotate, quatConj, vec, faceAlong, orderedRings, isPointRing } from './geometry.js';
+import { HEADS, TIPS, FAIRINGS, LOOK, inStep } from './rotors.js';
 import { KIND_LABEL, parseKey, getItem, paletteOf, newMaterialId, eyeOf } from './parts.js';
 import { MODE_LABEL, countOf } from './editmode.js';
 import { MAX_COPIES, pieceOf, isFullRing } from './recipes.js';
-import { SECTIONS as RING_SECTIONS, ENDS, sectionPicture, endPicture, shouldersOf, poseOf, withPose } from './sections.js';
+import { SECTIONS as RING_SECTIONS, ENDS, sectionPicture, endPicture, shouldersOf, poseOf, withPose, ringSize, withWidth, withHeights } from './sections.js';
+import { widenIntakes } from './tips.js';
+import { EDGES, edgeOf, withEdge, edgePicture, tailRing, mostTeeth, slantOf, withSlant } from './openends.js';
 import { DRIVERS, MOTION_PRESETS, driverOf, isStick, amountOf, suggestMotion } from './motion.js';
-import { MUNITION_KINDS, stationKind, isPowered, munitionOf } from './munitions.js';
+import { PARTS, CONTROLS, modelsOf, partUnder, moveWithModels } from './covers.js';
+import { MUNITION_KINDS, STORES, stationKind, isPowered, munitionOf } from './munitions.js';
 import { INSTRUMENT_KINDS, LIGHT_KINDS, LIGHT_COLORS } from './defaults.js';
 import { KINDS as OPENING_KINDS, READY as READY_OPENINGS, MAX_IN_ROW } from './openings.js';
 import { LAYOUTS, MAX_READOUTS, USUAL_SIZE, SMALLEST, BIGGEST, linedUp, spanOf, readoutsOf, readingsFor, readoutLabel, isSymbol, isNumber, canBar, drawReadouts, sightOnGlass } from './readouts.js';
@@ -54,7 +69,9 @@ const SCREEN_HELP = {
   own: 'Drag what you want to see to where you want it.',
   nav: 'A heading needle with the heading, the height above the ground (feet) and the climb rate (feet a minute).',
 };
-const LEVER_MOTIONS = [['', 'Nothing (it stays still)'], ['throttle', 'The throttle (forward for more power)'], ['gear', 'The landing gear (down with the gear)'], ['stick', 'The stick (pitch and roll)']];
+const LEVER_MOTIONS = [['', 'Nothing (it stays still)'], ['throttle', 'The throttle (forward for more power)'], ['gear', 'The landing gear (down with the gear)'], ['stick', 'The stick (pitch and roll)'],
+  ['engine', 'Switch: engines on and off'], ['radar', 'Switch: radar on and off'], ['lights', 'Switch: navigation lights'], ['assist', 'Switch: flight assist'], ['guns', 'Switch: guns linked or split']];
+const LEVER_NAMES = ['Lever', 'Throttle', 'Gear lever', 'Stick', ...Object.values(SWITCH_NAMES)];
 const INSTRUMENT_HELP = {
   attitude: 'Shows the horizon: blue sky over brown ground, tilting and rolling with the plane.',
   compass: 'Its needle shows which way the plane is heading.',
@@ -250,6 +267,7 @@ export function renderInspector(host, ctx) {
     case 'engine': engineFields(host, ctx, item, set, nameField); break;
     case 'rotor': rotorFields(host, ctx, item, set, nameField); break;
     case 'gear': gearFields(host, ctx, item, set, nameField); break;
+    case 'tank': tankFields(host, ctx, item, set, nameField); break;
     case 'hardpoint': hardpointFields(host, ctx, item, set, nameField); break;
     case 'gun': gunFields(host, ctx, item, set, nameField); break;
     case 'reference': referenceFields(host, ctx, item, set, nameField); break;
@@ -274,6 +292,9 @@ function multiFields(host, ctx) {
     button('Delete', 'trash', () => ctx.run('delete'), { keys: 'X' }), ctx.actions.canLayFlat?.() ? button('Lay on the skin', 'magnet', () => ctx.run('layOn'), { keys: 'Alt+G', title: LAY }) : '');
   g.append(grid);
   host.append(g);
+  if (ctx.actions.combinable?.()) host.append(group('Join or cut', btnRow(...Object.entries(COMBINE).map(([op, o]) => button(o.label, { join: 'merge', cut: 'cut', overlap: 'inset' }[op], () => ctx.run(`combine-${op}`), { title: o.hint }))),
+    check('Keep the parts I cut with', !!ctx.view?.keepCutters, v => ctx.actions.keepCutters(v), '(to cut something else too)'), html(`<span class="faint small">The active part, <b>${esc(ctx.activeName || 'the last you clicked')}</b>, is the one that stays.</span>`)));
+  if (ctx.actions.makeable?.() === ctx.count) host.append(makeGroup(ctx));
   if (ctx.actions.instrumentsSelected?.() > 1) host.append(group('Instruments',
     btnRow(button('Line up', '', () => ctx.actions.arrange?.('row'), { title: 'All at the height and depth of the active one' }), button('Space evenly', '', () => ctx.actions.arrange?.('space'), { title: 'Equal gaps between the outer two' }),
       button('Same size', '', () => ctx.actions.arrange?.('size'), { title: 'The size of the active one' }), button('Face the pilot', 'cockpit', () => ctx.actions.arrange?.('face')))));
@@ -372,17 +393,30 @@ function planeFields(host, ctx, set) {
 
   host.append(group('Weight',
     row2(num('Empty weight', s.mass?.empty_kg || 0, (v, f) => set(p => { p.mass = { ...(p.mass || {}), empty_kg: v }; }, f, { inspector: false }), { unit: 'kg', step: 50, min: 0, digits: 0 }),
-      num((s.engines || []).length && s.engines.every(e => e.variant === 'electric') ? 'Battery' : 'Fuel', s.mass?.fuel_kg || 0, (v, f) => set(p => { p.mass = { ...(p.mass || {}), fuel_kg: v }; }, f, { inspector: false }), { unit: 'kg', step: 50, min: 0, digits: 0 })),
+      (s.tanks || []).length ? html(`<div class="numfield"><span class="label">Fuel</span><span>${Math.round(fuelOf(s)).toLocaleString('en-US')} kg in ${s.tanks.length === 1 ? 'its tank' : 'its tanks'}</span></div>`) : num((s.engines || []).length && s.engines.every(e => e.variant === 'electric') ? 'Battery' : 'Fuel', s.mass?.fuel_kg || 0, (v, f) => set(p => { p.mass = { ...(p.mass || {}), fuel_kg: v }; }, f, { inspector: false }), { unit: 'kg', step: 50, min: 0, digits: 0 })),
     live(ctx, x => html(`<span class="faint small">0 means "work it out from the shape"${x?.flight ? ` (now ${fmtKg(x.flight.empty_mass_kg)} empty, ${fmtKg(x.flight.fuel_mass_kg)} fuel)` : ''}.</span>`))));
+  host.append(tanksGroup(ctx, s, set));
   host.append(balanceGroup(ctx, s, set));
 
-  host.append(group('Fly-by-wire',
+  const h = s.handling || {}, hand = (k, v, f, o) => set(p => { const n = { ...(p.handling || {}) }; if (v == null) delete n[k]; else n[k] = v; p.handling = n; }, f, o);
+  const answer = (k, label, title) => num(label, h[k] ?? 1, (v, f) => hand(k, v === 1 ? null : v, f, f ? undefined : { inspector: false }), { unit: '×', step: 0.1, min: 0.4, max: 2.5, digits: 2, title });
+  const flies = 1 - (h.computer ?? 1);
+  host.append(group('How it answers the stick',
+    select('Feel', feelOf(h), [...FEELS.map(([k, t]) => [k, t]), ...(feelOf(h) === 'own' ? [['own', 'Your own settings']] : [])], v => { if (v !== 'own') set(p => { p.handling = withFeel(p.handling, v); }); }),
+    feelDrawing(ctx),
+    row3(answer('pitch_answer', 'Nose', 'How quickly the nose comes up and stops: 2 is twice as quick'), answer('roll_answer', 'Roll', 'How quickly a roll starts and stops'), answer('yaw_answer', 'Rudder', 'How quickly the nose swings left and right')),
+    row2(num('Fastest roll', h.roll_rate_dps || 0, (v, f) => hand('roll_rate_dps', v > 0 ? Math.max(20, v) : null, f, f ? undefined : { inspector: false }), { unit: '°/s', step: 10, min: 0, max: 720, digits: 0, title: 'Stick all the way over; 0 is what suits its G limit' }),
+      num('Stick smoothing', h.stick_smoothing_s || 0, (v, f) => hand('stick_smoothing_s', v > 0 ? v : null, f, f ? undefined : { inspector: false }), { unit: 's', step: 0.05, min: 0, max: 1, digits: 2, title: 'Spreads quick stick movements over this long' })),
+    slider('You move the elevator yourself', flies, (v, f) => hand('computer', v > 0 ? Math.round((1 - v) * 100) / 100 : null, f, f ? undefined : { inspector: false }), 'At 0% the flight computer flies: it holds the limits and keeps the plane steady. At 100% the stick moves the surfaces, as in an old plane'),
+    btnRow(button('Fly it now', 'play', () => ctx.flyNow(), { title: 'Fly in the app and feel it' }))));
+
+  host.append(group('Limits the computer keeps',
     row2(num('G limit', s.handling?.g_limit || 0, (v, f) => set(p => { p.handling = { ...(p.handling || {}), g_limit: v }; }, f, { inspector: false }), { unit: 'g', step: 0.5, min: 0, max: 20, digits: 1 }),
       num('Angle-of-attack limit', s.handling?.aoa_limit_deg || 0, (v, f) => set(p => { p.handling = { ...(p.handling || {}), aoa_limit_deg: v }; }, f, { inspector: false }), { unit: '°', step: 1, min: 0, max: 90, digits: 0 })),
     html(`<span class="faint small">0 uses the stock plane's limits. The game's fly-by-wire keeps to both: the G limit (4 to 12 g) and the angle-of-attack limit (10 to 60°).</span>`)));
 
   const sensors = s.sensors || {};
-  const setSensor = (k, v, f = true, o) => set(p => { p.sensors = { ...(p.sensors || {}), [k]: v }; }, f, o);
+  const setSensor = (k, v, f = true, o) => { set(p => { p.sensors = { ...(p.sensors || {}), [k]: v }; }, f, o); if (['own', 'radar', 'targeting_pod', 'radar_warning'].includes(k)) ctx.actions.cockpitPages?.(); };
   const sensorBox = group('Radar and sensors',
     select('Sensors in the game', sensors.own ? 'own' : 'stock', [['stock', 'The stock plane\'s'], ['own', 'This plane\'s own']], v => setSensor('own', v === 'own' ? true : undefined)));
   if (sensors.own) {
@@ -408,8 +442,9 @@ function planeFields(host, ctx, set) {
   const setPr = (k, v) => set(p => { p.protection = { ...(p.protection || {}), [k]: v || undefined }; }, true);
   host.append(group('Protection',
     select('Armour', pr.armor || 'stock', [['stock', 'As on the stock plane'], ['none', 'None: bare airframe'], ['light', 'Light: rifle rounds'], ['medium', 'Medium: heavy machine guns'], ['heavy', 'Heavy: a ground attack plane\'s']], v => setPr('armor', v === 'stock' ? null : v)),
+    ...[['cockpit', 'Round the cockpit'], ['engines', 'Round the engines'], ['wings', 'On the wings']].map(([k, label]) => select(label, pr[k] || '', [['', 'As the plane'], ['none', 'None'], ['light', 'Light'], ['medium', 'Medium'], ['heavy', 'Heavy']], v => setPr(k, v))),
     check('Self-sealing tanks', pr.self_sealing, v => setPr('self_sealing', v), 'leak a fifth as fast, catch fire half as easily'),
-    html(`<span class="faint small">Plate goes round the cockpit, engines and body, half as thick on the wings. Its weight is in the weight list.</span>`)));
+    html(`<span class="faint small">"Armour" goes round the cockpit, engines and body, half as thick on the wings, unless a place has its own. A tub round the cockpit alone weighs a sixth of plating everything. Its weight is in the weight list.</span>`), s.wings?.length && !heli ? whatIf(ctx, button) : null));
 
   const st = s.stealth || {};
   const setStealth = (k, v) => set(p => { p.stealth = { ...(p.stealth || {}), [k]: v || undefined }; }, true);
@@ -622,6 +657,19 @@ function materialEditor(ctx, m, i) {
 // ---------------------------------------------------------------- bodies
 
 /** Where the plane balances: worked out from its parts, or put somewhere by the builder, as a designer does by moving fuel and equipment. */
+/** The fuel: in the wings by itself, or in tanks the player puts where they want. */
+function tanksGroup(ctx, s, set) {
+  const mine = s.tanks || [], g = group('Fuel tanks');
+  if (!mine.length) {
+    g.append(html('<span class="faint small">The fuel is in the wings by itself. Place tanks to decide where it weighs.</span>'), live(ctx, x => balanceBar(x?.flight)),
+      btnRow(button('Place the tanks myself', 'drop', () => set(p => { p.tanks = firstTanks(ctx.analysis?.flight, () => newId('tank')); }, true, { outline: true }), { title: 'Puts the same fuel into two tanks in the body and one in each wing, for you to move' })));
+    return g;
+  }
+  mine.forEach(t => { const b = button(`${t.name || 'Fuel tank'}: ${Math.round(+t.kg || 0).toLocaleString('en-US')} kg${t.mirror ? ' ×2' : ''}`, 'drop', () => ctx.select(`tank:${t.id}`)); b.classList.add('wide'); g.append(b); });
+  g.append(live(ctx, x => balanceBar(x?.flight)), btnRow(button('Put the fuel back into the wings', 'undo', () => set(p => { p.mass = { ...(p.mass || {}), fuel_kg: Math.round(fuelOf(p)) }; delete p.tanks; }, true, { outline: true }), { title: 'Takes the tanks out and keeps the amount of fuel' })));
+  return g;
+}
+
 function balanceGroup(ctx, s, set) {
   const own = s.mass?.center_of_mass, now = ctx.analysis?.flight, R = v => Math.round(v * 100) / 100;
   const put = v => set(p => { p.mass = { ...(p.mass || {}), center_of_mass: v }; }, true);
@@ -717,6 +765,30 @@ function endsGroup(ctx, f) {
   return g;
 }
 
+/** The intake's slant: how far its lower lip, and on a duct beside the body its outer lip, stands back. */
+function slantFields(f, set) {
+  const now = slantOf(f), el = html('<div class="insp-sub"></div>'), beside = f.mirror || Math.abs(f.position?.[0] || 0) > 0.05;
+  const one = (label, k, title) => {
+    const id = fid(), v = Math.round(now[k]), row = html(`<label class="slider-field" for="${id}" title="${esc(title)}"><span>${esc(label)}</span><span class="mono">${v}°</span><input type="range" id="${id}" min="-60" max="60" value="${v}"></label>`), r = row.querySelector('input');
+    const put = fin => { row.querySelector('.mono').textContent = `${r.value}°`; set(it => { it.rings = withSlant(it, { [k]: +r.value }).rings; }, fin); };
+    r.addEventListener('input', () => put(false)); r.addEventListener('change', () => put(true));
+    return row;
+  };
+  el.append(one('Intake slant: lower lip back', 'lower', 'Left of the middle the upper lip stands back instead'));
+  if (beside) el.append(one('Intake slant: outer lip back', 'outer', 'Sweeps the mouth like the wing, as on a stealth jet'));
+  return el;
+}
+
+/** The edge of the body's tail end: straight, pointed or saw-toothed, with its depth and teeth. */
+function edgeFields(f, set) {
+  const e = edgeOf(f), to = want => (v, fin) => set(it => { it.rings = withEdge(it, want(v)).rings; }, fin), el = html('<div class="insp-sub"><span class="faint small">Edge of the tail end, seen from above</span></div>');
+  el.append(pictures(EDGES.map(k => [k.id, k.label, edgePicture(k.id)]), id => to(kind => ({ kind }))(id, true), e.kind));
+  if (e.kind === 'straight') return el;
+  const deep = num(e.kind === 'saw' ? 'Teeth reach back' : 'Point reaches back', e.deep, to(deep => ({ deep })), { unit: 'm', step: 0.05, min: 0.02, title: 'How far the edge runs out behind the end' });
+  el.append(e.kind === 'saw' ? row2(num('Teeth', e.teeth, to(teeth => ({ teeth })), { step: 1, min: 2, max: mostTeeth(f), digits: 0, title: 'More sides around the body allow more teeth' }), deep) : deep);
+  return el;
+}
+
 function loftFields(host, ctx, f, set, nameField) {
   host.append(group('', nameField(), mirrorField(f, set, 'body (for twin booms or pods)')));
   host.append(group('Look', materialField(ctx, 'Material', materialValue(ctx.spec, f.material_id), v => set((it, spec) => { it.material_id = pickMaterial(spec, v); }, true)),
@@ -728,9 +800,11 @@ function loftFields(host, ctx, f, set, nameField) {
   sideOptions.sort((a, b) => +a[0] - +b[0]);
   host.append(group('Surface',
     row2(select('Sides around', sides, sideOptions, v => ctx.actions.setSides(parseInt(v, 10))),
-      select('Smooth along the body', String(f.smooth || 0), [['0', 'Off'], ['1', 'Smooth (×2 rings)'], ['2', 'Smoother (×4)'], ['3', 'Smoothest (×8)']], v => set(it => { it.smooth = parseInt(v, 10); }, true))),
+      select('Smooth along the body', String(f.smooth || 0), [['0', 'Off'], ['1', 'Smooth (×2 rings)'], ['2', 'Smoother (×4)'], ['3', 'Smoothest (×8)']], v => set(it => { if (!(+it.smooth > 0) && !it.fair) it.fair = true; it.smooth = parseInt(v, 10); }, true))),
+    ...(+f.smooth > 0 ? [check('Straight parts stay straight', !!f.fair, v => set(it => { if (v) it.fair = true; else delete it.fair; }, true), '(no swelling between the rings)')] : []),
     html(`<span class="faint small">Smoothing curves the body through its rings (in the game too). Press <kbd>Tab</kbd> to edit the rings and their vertices.</span>`)));
 
+  host.append(curveGroup(ctx, f, set));
   if (!ctx.edit) host.append(group('', sectionPicker(ctx, 'Cross-section of the whole body', false)));
   host.append(endsGroup(ctx, f));
 
@@ -738,7 +812,8 @@ function loftFields(host, ctx, f, set, nameField) {
   host.append(group('Open ends',
     row2(num('Open nose, depth', f.open_nose || 0, (v, fin) => set(it => { it.open_nose = Math.max(0, v); }, fin), { unit: 'm', step: 0.1, min: 0 }),
       num('Open tail, depth', f.open_tail || 0, (v, fin) => set(it => { it.open_tail = Math.max(0, v); }, fin), { unit: 'm', step: 0.1, min: 0 })),
-    html(`<span class="faint small">Hollows the body out from its end: an air intake at the nose, a jet's nozzle at the tail. 0 keeps it closed.</span>`)));
+    html(`<span class="faint small">Hollows the body out from its end: an air intake at the nose, a jet's nozzle at the tail. 0 keeps it closed.</span>`),
+    +f.open_nose > 0 && slantOf(f) ? slantFields(f, set) : '', tailRing(f) ? edgeFields(f, set) : ''));
 
   const list = html(`<div class="insp-group"><span class="label-caps">Rings (nose to tail)</span><div class="ring-list"></div>
       <div class="btn-row"><button type="button" class="btn small" data-add="nose">${icon('plus', 'sm')}Ring at nose</button><button type="button" class="btn small" data-add="tail">${icon('plus', 'sm')}Ring at tail</button></div></div>`);
@@ -778,6 +853,37 @@ function loftFields(host, ctx, f, set, nameField) {
   host.append(list);
 }
 
+/** The body's outline from the side and from above: a drawing to pull, dents marked, and the picked ring's own numbers. */
+function curveGroup(ctx, f, set) {
+  const order = orderedRings(f), sel = pickedRing(f), r = f.rings[sel], again = i => { pickRing(f, i); ctx.actions.showAgain(); };
+  const g = group('Outline', bodyOutline(f, (fn, done) => set(it => fn(it), done), () => ctx.actions.showAgain()),
+    html('<span class="faint small">Drag the dots. Double-click the body to add a ring there. <kbd>Shift</kbd>: small steps.</span>'));
+  const dents = f.rings.map((_, i) => i).filter(i => dent(f, i) > DENT), gap = widestGap(f);
+  const row = html(`<div class="btn-row"><button type="button" class="btn small" data-add${gap == null ? ' disabled' : ''} title="In the widest gap, on the curve">${icon('plus', 'sm')}Add a ring</button>
+    <button type="button" class="btn small" data-even title="${dents.length ? 'Puts the orange rings on the curve through the others' : 'Pulls every ring a little towards the curve through its neighbours. Ends and sharp rings stay.'}">${icon('smooth', 'sm')}${dents.length ? 'Take out dents' : 'Even out'}</button></div>`);
+  row.querySelector('[data-add]').onclick = () => set(it => { const i = addRingAt(it, gap); if (i >= 0) pickRing(it, i); }, true);
+  row.querySelector('[data-even]').onclick = () => set(it => { if (dents.length) takeOutDents(it); else evenOut(it, it.rings.map((_, i) => i), 0.2); }, true);
+  g.append(row);
+  if (dents.length) g.append(html(`<span class="faint small">${dents.length === 1 ? 'One ring makes' : `${dents.length} rings make`} a dent or a bump (orange). Take it out, or tick "Sharp edge here" if you want it.</span>`));
+  if (!r) return g;
+  const k = order.indexOf(r), size = ringSize(r, f.sides), tip = isPointRing(r), end = k === 0 || k === order.length - 1, put = (fn, fin) => set(it => { it.rings[sel] = fn(it.rings[sel], it) || it.rings[sel]; }, fin);
+  const card = html(`<div class="surf-row sel"><div class="surf-head"><span class="grow">Ring ${k + 1} of ${order.length}</span>
+    <button type="button" class="icon-btn" data-a="prev" title="The ring before it" aria-label="The ring before it"${k > 0 ? '' : ' disabled'}>${icon('back', 'sm')}</button><button type="button" class="icon-btn" data-a="next" title="The next ring" aria-label="The next ring"${k + 1 < order.length ? '' : ' disabled'}>${icon('chevron', 'sm')}</button>
+    <button type="button" class="icon-btn danger" data-a="rm" title="Remove this ring" aria-label="Remove this ring"${order.length <= 2 ? ' disabled' : ''}>${icon('trash', 'sm')}</button></div></div>`);
+  card.querySelector('[data-a=prev]').onclick = () => again(f.rings.indexOf(order[k - 1])); card.querySelector('[data-a=next]').onclick = () => again(f.rings.indexOf(order[k + 1]));
+  card.querySelector('[data-a=rm]').onclick = () => set(it => { it.rings.splice(sel, 1); pickRing(it, it.rings.indexOf(orderedRings(it)[Math.max(0, k - 1)])); }, true);
+  card.append(row2(num('Station', r.z, (v, fin) => put(x => ({ ...x, z: v }), fin), { unit: 'm', step: 0.05, title: 'Along the body; forward is more' }),
+    num('Width', size.wide, (v, fin) => put((x, it) => withWidth(x, v, it.sides), fin), { unit: 'm', step: 0.02, min: 0 })));
+  if (!tip) card.append(row2(num('Top at', size.top, (v, fin) => put((x, it) => withHeights(x, Math.max(v, size.bottom), size.bottom, it.sides), fin), { unit: 'm', step: 0.02 }),
+    num('Bottom at', size.bottom, (v, fin) => put((x, it) => withHeights(x, size.top, Math.min(v, size.top), it.sides), fin), { unit: 'm', step: 0.02 })));
+  if (!end && !tip) {
+    card.append(check('Sharp edge here', !!r.sharp, v => put(x => { const y = { ...x }; if (v) y.sharp = true; else delete y.sharp; return y; }, true), '(the smoothing starts anew)'));
+    if (onCurve(f, sel)) card.append(btnRow(button('Put it on the curve', 'smooth', () => set(it => { evenOut(it, [sel], 1); }, true), { title: 'As the rings before and after it would have it' })));
+  }
+  g.append(card);
+  return g;
+}
+
 function meshFields(host, ctx, f, set, nameField) {
   host.append(group('', nameField(), mirrorField(f, set, 'body')));
   host.append(note('This body keeps its exact shape from the original plane. Move, rotate or scale it here, or make it editable to change its vertices like any shape.'));
@@ -791,6 +897,7 @@ function meshFields(host, ctx, f, set, nameField) {
 function shapeFields(host, ctx, s, set, nameField) {
   host.append(group('', nameField(), mirrorField(s, set, 'shape')));
   host.append(transformGroup(s, set, { scale: 'vec' }));
+  host.append(makeGroup(ctx, s));
   if (!s.interior && ctx.actions.canLayFlat?.()) host.append(group('', btnRow(button('Lay on the skin', 'magnet', () => ctx.run('layOn'), { keys: 'Alt+G', title: LAY }))));
   recipeGroups(host, ctx, s);
   const faces = shapeFaces(s);
@@ -809,8 +916,53 @@ function shapeFields(host, ctx, s, set, nameField) {
     select('Subdivision', String(level), [['0', 'Off'], ['1', 'Level 1'], ['2', 'Level 2'], ['3', 'Level 3']], v => set(it => { it.subdivision = parseInt(v, 10); }, true)),
     html(`<dl class="kv"><dt>Vertices</dt><dd>${(s.vertices || []).length}</dd><dt>Faces</dt><dd>${faces.length}</dd><dt>Triangles in game</dt><dd>${(tris * Math.pow(4, level)).toLocaleString()}</dd></dl>`),
     html(`<span class="faint small">Subdivision smooths the shape in the game too. Shapes count as body (weight, drag and balance) unless they are interior pieces.</span>`)));
-  host.append(motionGroup(ctx, s, set));
+  host.append(fileGroup(ctx, s), motionGroup(ctx, s, set));
   host.append(group('', html(`<span class="faint small">${s.recipe?.pipe ? 'Press <kbd>Tab</kbd> to move its points, add some or take some out.' : 'Press <kbd>Tab</kbd> to edit vertices, edges and faces: extrude, inset, loop cut, merge.'}</span>`)));
+}
+
+/** Parts of a model become working parts, and keep their look. */
+function makeGroup(ctx, s = null) {
+  const make = ctx.actions.makePart, on = s && partUnder(ctx.spec, s);
+  if (!make || s?.interior) return html('<span hidden></span>');
+  if (on) {
+    const part = getItem(ctx.spec, on), what = s.covers.surface ? (part.surfaces || []).find(x => x.id === s.covers.surface)?.type : null;
+    return group('Works as', html(`<span class="small">This is the look of ${what ? `the ${esc(what)} of ` : ''}<b>${esc(part.name || 'the part')}</b>. They move together.</span>`),
+      btnRow(button('Select it', 'select', () => ctx.select(on)), button('Take it off again', '', () => ctx.actions.letGo(ctx.key), { title: 'The shape is an ordinary part of the body again; the working part stays, with a look of its own' })));
+  }
+  const g = group('Make it work as'), parts = html('<div class="preset-row"></div>'), controls = html('<div class="preset-row"></div>');
+  for (const [id, label] of PARTS) parts.append(button(label, '', () => make(id)));
+  for (const [id, label] of CONTROLS.slice(0, 4)) controls.append(button(label, '', () => make(id)));
+  g.append(html(`<span class="faint small">OpenPlane measures ${s ? 'it' : 'them'} and fits a part that really flies. ${s ? 'It keeps its' : 'They keep their'} look; flaps and ailerons are cut out of a wing by themselves.</span>`), parts,
+    html('<span class="faint small">A flap or aileron that is a part of its own (make its wing first):</span>'), controls,
+    select('Another one', '', [['', 'Choose…'], ...CONTROLS.slice(4)], v => v && make(v)), btnRow(button('A body made of rings', 'body', () => make('body'), { title: 'A fuselage you can shape, in the place of this model' })));
+  return g;
+}
+
+/** Where a part of a model came from, and its newest state. */
+function fileGroup(ctx, s) {
+  const from = s.model_ref;
+  if (!from?.file || !ctx.actions.refreshModel) return html('<span hidden></span>');
+  return group('From a file', html(`<span class="small">${from.name ? `From <b>${esc(from.name)}</b>.` : 'From a 3D model.'} Changed it in the program it was made in? Refresh brings that in and keeps what you set here.</span>`),
+    btnRow(button('Refresh', 'refresh', () => ctx.actions.refreshModel(from.file), { title: 'Brings all parts from this file up to date' }), button('Another file…', '', () => ctx.actions.refreshModel(from.file, true), { title: 'The model is in another file now' })));
+}
+
+/** What a wing or leg with a model says about it. */
+function modelGroup(ctx, it) {
+  const models = modelsOf(ctx.spec, it.id);
+  if (!models.length) return html('<span hidden></span>');
+  const wing = !!it.root;
+  return group('Its look', html(`<span class="small">${models.length === 1 ? `Your model "${esc(models[0].name || 'Shape')}"` : `Your model, in ${models.length} parts`}. ${wing ? 'The numbers here are what it flies with: the blue lines in the view.' : 'The numbers here are where it stands on the ground.'}</span>`),
+    btnRow(button(models.length === 1 ? 'Select the model' : 'Select the first', 'select', () => ctx.select(`shape:${models[0].id}`)), wing ? button('Fit to it again', 'magic', () => ctx.actions.fitAgain(it.id), { title: 'Measures the model again and sets the numbers to it' }) : null));
+}
+
+const TRY_LABEL = { roll: ['roll', 'Stick left and right'], pitch: ['pitch', 'Stick forward and back'], yaw: ['yaw', 'Pedals'], flaps: ['gear', 'Flaps'], brake: ['airbrake', 'Airbrake'] };
+/** Sliders that move a wing's control surfaces in the view. */
+function tryControls(ctx, w) {
+  const inputs = new Set(buildWing(w).flatMap(p => [...(p.inputs || []), ...(p.surfaces || []).flatMap(s => s.inputs || [])]).map(i => i.axis).filter(a => TRY_LABEL[a]));
+  if (!inputs.size || !ctx.actions.tryMotion) return html('<span hidden></span>');
+  const g = group('Try the controls');
+  for (const a of Object.keys(TRY_LABEL)) if (inputs.has(a)) g.append(trySlider(ctx, TRY_LABEL[a][0], TRY_LABEL[a][1], isStick(TRY_LABEL[a][0])));
+  return g;
 }
 
 /** How big a shape's piece is, in metres, along its own three axes. */
@@ -877,7 +1029,7 @@ function motionGroup(ctx, s, set) {
   g.append(select('Moved by', m.driver, DRIVERS.map(([id, label]) => [id, label]), v => put({ driver: v, ...(v === 'spin' ? { amount: 30, slide: undefined } : m.driver === 'spin' ? { amount: 90 } : {}), ...(v === 'speed' ? { from: 1, to: 2 } : m.driver === 'speed' ? { from: 0, to: 1 } : {}) })),
     html(`<span class="faint small">${esc(driverOf(m.driver)[2])}</span>`));
   if (!none) {
-    const stick = isStick(m.driver), t = +ctx.actions.motionTry?.(m.driver) || 0;
+    const stick = isStick(m.driver), t = +(ctx.actions.motionTry?.(m.driver) ?? (m.reverse ? 1 : 0)) || 0;
     const id = fid(), el = html(`<label class="slider-field" for="${id}" title="Only looks: nothing is saved"><span>Try it</span><span class="mono">${Math.round(t * 100)}%</span><input type="range" id="${id}" min="${stick ? -100 : 0}" max="100" value="${Math.round(t * 100)}"></label>`);
     el.querySelector('input').addEventListener('input', e => { el.querySelector('.mono').textContent = `${e.target.value}%`; ctx.actions.tryMotion?.(m.driver, e.target.value / 100); });
     g.append(el);
@@ -891,6 +1043,7 @@ function motionGroup(ctx, s, set) {
     if (m.driver === 'speed') g.append(row2(num('Starts at', m.from ?? 1, (v, f) => live({ from: v }, f), { unit: 'Mach', step: 0.05, min: 0, max: 5, digits: 2 }), num('All the way at', m.to ?? 2, (v, f) => live({ to: v }, f), { unit: 'Mach', step: 0.05, min: 0.01, max: 6, digits: 2 })));
     if (!slide) g.append(html(`<span class="faint small">The blue line is the hinge. To put it on an edge: <kbd>Tab</kbd>, select that edge, then Hinge here.</span>`));
   }
+  if (['gear', 'airbrake', 'canopy', 'bay', 'throttle', 'speed'].includes(m.driver)) g.append(check('Drawn at the far end of its way', !!m.reverse, v => put({ reverse: v || undefined }), '(like a leg with its wheels down)'));
   const others = (ctx.spec.shapes || []).filter(x => x.id !== s.id && x.motion && !hangsOn(ctx.spec, x, s.id));
   if (others.length || m.attached_to) g.append(select('Hangs on', m.attached_to || '', [['', 'The plane'], ...others.map(x => [x.id, x.name || 'Shape'])], v => put({ attached_to: v || undefined })));
   g.append(html(`<span class="faint small">It moves in the game too. Drag and lift don't change with it, and decals don't stick to it (paint does).</span>`),
@@ -917,6 +1070,18 @@ function wingStats(w) {
   return { area, width: maxX - minX, panels: panels.length };
 }
 
+/** How many g the wing takes, what that weighs, and a bend test. */
+function strengthGroup(ctx, w, set, area) {
+  const h = ctx.spec.handling, usual = Math.round(usualHold(h) * 10) / 10, own = holdsOf(w), limit = limitOf(h), share = Math.round((weightOf(own, h) - 1) * 100), g = group('Strength');
+  g.append(check('It can break', own != null, v => set(it => { if (v) it.holds_g = usual; else delete it.holds_g; }, true), 'pulled too hard, the wing comes off'));
+  if (own != null) g.append(num('Holds', own, (v, f) => set(it => { it.holds_g = v; }, f), { unit: 'g', step: 0.5, min: 2, max: 30, digits: 1, title: `Real wings hold half as much again as the plane may pull: ${usual} g here` }));
+  g.append(live(ctx, x => bendTest(w, h, x?.flight, area)));
+  if (own != null && own <= limit) g.append(html(`<div class="notice warn"><div>The plane may pull ${limit} g and this wing breaks before that. Make it stronger, or lower the g limit in the plane's settings.</div></div>`));
+  g.append(html(`<span class="faint small">${own == null ? 'As it is, no pull breaks this wing in the game. With a number of its own a lighter wing is possible, and pulling too hard costs you it.'
+    : share ? `It weighs ${Math.abs(share)}% ${share > 0 ? 'more' : 'less'} than a wing made for ${usual} g. It breaks in the app's flight and in the game.` : 'Made like a real one: half as much again as the plane may pull. It breaks in the app\'s flight and in the game.'} The bending is only drawn here.</span>`));
+  return g;
+}
+
 function wingFields(host, ctx, w, set, nameField) {
   const st = wingStats(w);
   host.append(group('', nameField(), html(`<dl class="kv"><dt>Area</dt><dd>${fmt(st.area, 2)} m²${st.panels > 1 ? ' (both sides)' : ''}</dd><dt>${w.vertical ? 'Width' : 'Tip to tip'}</dt><dd>${fmt(st.width, 2)} m</dd></dl>`),
@@ -926,7 +1091,8 @@ function wingFields(host, ctx, w, set, nameField) {
       it.surfaces = (it.surfaces || []).map(s => ({ ...s, type: v && (s.type === 'aileron' || s.type === 'elevator') ? 'rudder' : !v && s.type === 'rudder' ? 'elevator' : s.type }));
     }, true, { outline: true })), mirrorField(w, set, w.vertical ? 'fin' : 'wing'),
     materialField(ctx, 'Material', materialValue(ctx.spec, w.material_id), v => set((it, spec) => { it.material_id = pickMaterial(spec, v); }, true))));
-  host.append(group('Placement', vec3('Root, leading edge', w.root, (v, f) => set(it => { it.root = v; }, f))));
+  host.append(modelGroup(ctx, w));
+  host.append(group('Placement', vec3('Root, leading edge', w.root, (v, f) => set((it, spec) => moveWithModels(spec, it, 'root', v), f))));
   host.append(group('Shape',
     row2(num(w.vertical ? 'Height' : 'Span (one side)', w.span, (v, f) => set(it => { it.span = v; }, f), { unit: 'm', step: 0.05, min: 0.05 }),
       num('Sweep', w.sweep_deg, (v, f) => set(it => { it.sweep_deg = v; }, f), { unit: '°', step: 0.5, min: -60, max: 75, digits: 1 })),
@@ -937,12 +1103,49 @@ function wingFields(host, ctx, w, set, nameField) {
     row2(num('Tip twist', w.twist_deg || 0, (v, f) => set(it => { it.twist_deg = v; }, f), { unit: '°', step: 0.25, min: -30, max: 30, digits: 2, title: 'Washout: a negative twist turns the tip nose-down so it stalls last' }),
       num('Thickness', (w.thickness_ratio ?? 0.12) * 100, (v, f) => set(it => { it.thickness_ratio = v / 100; }, f), { unit: '%', step: 1, min: 2, max: 30, digits: 0 })),
     html(`<span class="faint small">Press <kbd>Tab</kbd> to drag the four corners in the view.</span>`)));
+  host.append(outlineGroup(ctx, w, set));
   host.append(sectionGroup(w, set));
+  if (!w.vertical && w.kind !== 'panels') host.append(strengthGroup(ctx, w, set, st.area));
   if (!w.vertical && w.kind !== 'panels' && !w.swing && !w.fold && !(w.moving && w.moving.type) && (w.tilt_from != null || tiltingEngines(ctx.spec))) host.append(tiltGroup(ctx, w, set));
   if (!w.vertical && w.kind !== 'panels') host.append(swingGroup(w, set));
   if (!w.vertical && w.kind !== 'panels' && !w.swing && !(w.moving && w.moving.type)) host.append(foldGroup(w, set));
   host.append(movingGroup(w, set));
   host.append(surfaceList(ctx, w, set));
+  host.append(tryControls(ctx, w));
+}
+
+/** The wing's outline: a drawing to pull, ready-made ones to start from, and the points along it with their own numbers. */
+function outlineGroup(ctx, w, set) {
+  const able = canHaveStations(w), list = able ? w.stations || [] : [], sel = pickedStation(w), p = able ? list[sel] : null, plan = planform(w);
+  const g = group('Outline', wingOutline(able ? w : { ...w, stations: undefined }, (fn, done) => set(it => fn(it), done), () => ctx.actions.showAgain()));
+  if (!able) { g.append(html('<span class="faint small">Drag the dots. A wing that turns or tilts as a whole has straight edges from root to tip.</span>')); return g; }
+  g.append(html('<span class="faint small">Drag the dots. Hold <kbd>Shift</kbd> for small steps.</span>'),
+    select('Start from', '', [['', list.length ? 'Another outline…' : 'Straight from root to tip'], ...(list.length ? [['none', 'Straight from root to tip']] : []), ...Object.entries(OUTLINES).map(([k, v]) => [k, v[0]])], v => {
+      if (!v) return; pickStation(w, 0); set(it => { it.stations = undefined; it.curved = undefined; if (v !== 'none') OUTLINES[v][1](it); for (const s of it.stations || []) for (const k of ['back', 'rise']) if (!s[k]) delete s[k]; }, true);
+    }));
+  const row = html(`<div class="btn-row"><button type="button" class="btn small" data-add>${icon('plus', 'sm')}Add a point</button></div>`);
+  row.querySelector('[data-add]').onclick = () => set(it => { pickStation(it, addStation(it, planform(it))); }, true);
+  if (list.length >= 12) row.querySelector('[data-add]').disabled = true;
+  g.append(row);
+  if (!p) return g;
+  g.append(check('Rounded edges', !!w.curved, v => set(it => { it.curved = v || undefined; }, true), '(a curve through the points)'));
+  const c = wingCuts({ ...w, curved: false, fold: null }, plan).find(x => x.station === sel), at = (fn, f) => set(it => fn(it.stations[sel]), f);
+  const card = html(`<div class="surf-row sel"><div class="surf-head"><span class="grow">Point ${sel + 1} of ${list.length}</span>
+    <button type="button" class="icon-btn" data-a="prev" title="The point before it" aria-label="The point before it"${sel > 0 ? '' : ' disabled'}>${icon('back', 'sm')}</button><button type="button" class="icon-btn" data-a="next" title="The next point" aria-label="The next point"${sel + 1 < list.length ? '' : ' disabled'}>${icon('chevron', 'sm')}</button>
+    <button type="button" class="icon-btn danger" data-a="rm" title="Remove this point" aria-label="Remove this point">${icon('trash', 'sm')}</button></div></div>`);
+  const go = i => { pickStation(w, i); ctx.actions.showAgain(); };
+  card.querySelector('[data-a=prev]').onclick = () => go(sel - 1); card.querySelector('[data-a=next]').onclick = () => go(sel + 1);
+  card.querySelector('[data-a=rm]').onclick = () => set(it => { it.stations.splice(sel, 1); if (!it.stations.length) { it.stations = undefined; it.curved = undefined; } pickStation(it, Math.max(0, sel - 1)); }, true);
+  const lo = sel > 0 ? +list[sel - 1].at_pct + 0.6 : 1, hi = sel + 1 < list.length ? +list[sel + 1].at_pct - 0.6 : 99;
+  card.append(row2(num('Along the span', p.at_pct, (v, f) => at(x => { x.at_pct = v; }, f), { unit: '%', step: 1, min: lo, max: hi, digits: 1, title: '0 at the root, 100 at the tip' }),
+      num('Depth', p.chord ?? (c ? Math.hypot(...c.trail.map((v, i) => v - c.lead[i])) : 1), (v, f) => at(x => { x.chord = v; }, f), { unit: 'm', step: 0.05, min: 0.02, max: 60, title: 'From the front edge to the back edge' })),
+    row2(num('Front edge back by', p.back || 0, (v, f) => at(x => { x.back = v || undefined; }, f), { unit: 'm', step: 0.05, min: -30, max: 30, title: 'Behind the straight line from root to tip; negative is ahead of it' }),
+      num(w.vertical ? 'Out by' : 'Up by', p.rise || 0, (v, f) => at(x => { x.rise = v || undefined; }, f), { unit: 'm', step: 0.02, min: -30, max: 30, title: w.vertical ? 'Sideways from the straight line' : 'Above the straight line from root to tip' })),
+    row2(num('Twist', p.twist_deg ?? c?.twist ?? 0, (v, f) => at(x => { x.twist_deg = v; }, f), { unit: '°', step: 0.25, min: -30, max: 30, digits: 2, title: 'Against the root; negative turns the nose down, so that part stalls later' }),
+      num('Thickness', (p.thickness_ratio ?? c?.thick ?? 0.12) * 100, (v, f) => at(x => { x.thickness_ratio = v / 100; }, f), { unit: '%', step: 1, min: 2, max: 30, digits: 1 })),
+    row2(num('Camber', (p.camber ?? c?.camber ?? 0) * 100, (v, f) => at(x => { x.camber = v / 100; }, f), { unit: '%', step: 0.5, min: -9, max: 9, digits: 1, title: 'How far the middle of the section is curved up there: more lift at the same angle' })));
+  g.append(card);
+  return g;
 }
 
 /** Wing sections to start from: [name, thickness, section]. */
@@ -992,13 +1195,16 @@ function sectionGroup(w, set) {
 /** Whether the plane has propellers that tilt up to hover. */
 const tiltingEngines = spec => (spec.engines || []).some(e => e.hover && isPropEngine(e));
 
+/** Shows the wheels up, down or on the way, with the doors of their wells; only looks. */
+const wheelSlider = ctx => trySlider(ctx, 'gear', 'Wheels down', false, 1);
+
 /** Shows everything that tilts part of the way up; only looks. */
 const tiltSlider = ctx => trySlider(ctx, 'tilt', 'Tilt it up');
 
 /** Moves what a movement drives part of the way; only looks. */
-function trySlider(ctx, driver, label) {
-  const id = fid(), t = +ctx.actions.motionTry?.(driver) || 0;
-  const el = html(`<label class="slider-field" for="${id}" title="Only looks: nothing is saved"><span>${label}</span><span class="mono">${Math.round(t * 100)}%</span><input type="range" id="${id}" min="0" max="100" step="1" value="${t * 100}"></label>`);
+function trySlider(ctx, driver, label, both = false, drawn = 0) {
+  const id = fid(), t = +(ctx.actions.motionTry?.(driver) ?? drawn) || 0;
+  const el = html(`<label class="slider-field" for="${id}" title="Only looks: nothing is saved"><span>${label}</span><span class="mono">${Math.round(t * 100)}%</span><input type="range" id="${id}" min="${both ? -100 : 0}" max="100" step="1" value="${t * 100}"></label>`);
   el.querySelector('input').addEventListener('input', e => { el.querySelector('.mono').textContent = `${e.target.value}%`; ctx.actions.tryMotion?.(driver, e.target.value / 100); });
   return el;
 }
@@ -1148,13 +1354,20 @@ function engineFields(host, ctx, e, set, nameField) {
   host.append(group('', nameField(), mirrorField(e, set, 'engine')));
   const variant = e.variant || (e.type === 'prop' ? 'piston' : e.type === 'shaft' ? 'turboshaft' : 'turbojet');
   const prop = variant === 'piston' || variant === 'turboprop' || variant === 'electric';
-  const kind = select('Kind', variant, [['turbojet', 'Turbojet'], ['turbofan', 'Turbofan'], ['ramjet', 'Ramjet (fast planes only)'], ['piston', 'Piston + propeller'], ['turboprop', 'Turboprop + propeller'], ['turboshaft', 'Turboshaft (drives helicopter rotors)'], ['electric', 'Electric motor + propeller']],
-    v => set(it => { it.variant = v; it.type = v === 'piston' || v === 'turboprop' || v === 'electric' ? 'prop' : v === 'turboshaft' ? 'shaft' : 'jet'; it.source_type = null; if (v === 'turboshaft') it.power_kw ||= 1000; }, true, { outline: true }));
+  const kind = select('Kind', variant, [['turbojet', 'Turbojet'], ['turbofan', 'Turbofan'], ['ramjet', 'Ramjet (fast planes only)'], ['rocket', 'Rocket'], ['piston', 'Piston + propeller'], ['turboprop', 'Turboprop + propeller'], ['turboshaft', 'Turboshaft (drives helicopter rotors)'], ['electric', 'Electric motor + propeller']],
+    v => set(it => { it.variant = v; it.type = v === 'piston' || v === 'turboprop' || v === 'electric' ? 'prop' : v === 'turboshaft' ? 'shaft' : 'jet'; it.source_type = null; if (v !== 'turbojet' && v !== 'turbofan') { delete it.design; delete it.design_ask; } for (const k of ['prop', 'ram', 'rocket']) { delete it[`${k}_design`]; delete it[`${k}_ask`]; } if (v === 'rocket') it.rocket_design = { mix: 'peroxide-kerosene', pressure_bar: 30, throat_m: 0.07, bell: 4, chambers: 1, year: 1957 }, Object.assign(it, { thrust_kn: 16.3, diameter_m: 0.224, afterburner_kn: 0, sizing: 'thrust' }); if (v === 'turboshaft') it.power_kw ||= 1000; }, true, { outline: true }));
   const g = group('Engine', kind);
   if (variant === 'turboshaft') {
     g.append(num('Shaft power', e.power_kw, (v, f) => set(it => { it.power_kw = v; it.estimated = false; }, f), { unit: 'kW', step: 10, min: 10, digits: 0 }));
     g.append(html(`<span class="faint small">Drives the rotors through the gearbox; it gives no thrust of its own. A light helicopter has about 300 kW, a utility one two engines of 1,000 to 1,500 kW.</span>`));
+  } else if (prop && e.prop_design) {
+    const d = e.prop_design;
+    g.append(html(`<dl class="kv"><dt>Power</dt><dd>${fmt(e.power_kw, 0)} kW</dd><dt>Pull standing still</dt><dd>${fmt(engineThrust(e).dry / 1000, 1)} kN</dd><dt>Propeller</dt><dd>${fmt(d.prop_m, 2)} m, ${d.blades} blades</dd></dl>`), btnRow(button('Open the engine builder', 'engine', () => ctx.actions.buildEngine(e.id), { title: 'Change its cylinders, blower, gearbox and propeller, and run it on the test stand' })),
+      btnRow(button('Type the power in instead', 'x', () => set(it => { delete it.prop_design; delete it.prop_ask; }, true), { title: 'Keeps today\'s power and size as plain numbers' })),
+      check('Tilts up to hover', e.hover, v => set((it, spec) => { it.hover = v || undefined; if (v) spec.donor = 'auto'; }, true, { outline: true }), '(vertical takeoff: the plane is then built on the game\'s tilt-wing, with its hover controls)'));
+    if (e.hover) g.append(tiltSlider(ctx));
   } else if (prop) {
+    g.append(btnRow(button('Design this engine', 'engine', () => ctx.actions.buildEngine(e.id), { title: 'Opens the engine builder: pistons, turboprop or electric, by easy questions or part by part' })));
     g.append(row2(num(variant === 'electric' ? 'Motor power' : 'Engine power', e.power_kw, (v, f) => set(it => { it.power_kw = v; it.estimated = false; }, f), { unit: 'kW', step: 10, min: 1, digits: 0 }),
       num('Propeller diameter', e.prop_diameter_m, (v, f) => set(it => { it.prop_diameter_m = v; }, f), { unit: 'm', step: 0.05, min: 0.3, max: 12 })));
     g.append(html(`<dl class="kv"><dt>Static thrust</dt><dd>${fmt(propThrustN(e.power_kw, e.prop_diameter_m) / 1000, 1)} kN</dd></dl>`));
@@ -1163,7 +1376,17 @@ function engineFields(host, ctx, e, set, nameField) {
         '(vertical takeoff: the plane is then built on the game\'s tilt-wing, with its hover controls)'));
     if (e.hover) g.append(tiltSlider(ctx), html('<span class="faint small">It turns on the wing it sits on. Its nacelle turns with it when you tick "Tilts up with the propellers" on that body; a wing can tilt too.</span>'));
     if (variant === 'electric') g.append(live(ctx, x => html(`<span class="faint small">Thin air doesn't weaken a motor and it is nearly cold to heat seekers. The plane's fuel weight is its battery (0.25 kWh a kilogram), so it doesn't last long: ${fmt((x?.flight?.fuel_mass_kg || 0) * 0.225 * 60 / Math.max(1, (ctx.spec.engines || []).reduce((t, o) => t + (+o.power_kw || 0) * (o.mirror ? 2 : 1), 0)), 0)} minutes at full power now.</span>`)));
+  } else if (variant === 'rocket' || variant === 'ramjet' && e.ram_design) {
+    const rocket = variant === 'rocket';
+    g.append(html(`<dl class="kv"><dt>${rocket ? 'Thrust on the ground' : `Thrust at Mach ${fmt(e.ram_design.best_mach, 1)}`}</dt><dd>${fmt(engineThrust(e).dry / 1000, 1)} kN</dd><dt>Widest place</dt><dd>${fmt(e.diameter_m, 2)} m</dd></dl>`),
+      btnRow(button('Open the engine builder', 'engine', () => ctx.actions.buildEngine(e.id), { title: rocket ? 'Change what it burns, its chamber and its bell, and run it on the test stand' : 'Change its mouth, burner and best speed, and run it on the test stand' })));
+    g.append(note(rocket ? 'It pushes at any height and speed, but drinks the plane\'s fuel in minutes: fuel and oxygen come out of the same tanks. Give it plenty, or put a jet beside it.' : 'It gives nothing standing still. Put a jet or a rocket beside it to take off and speed up; a plane with nothing but ramjets gets a booster until Mach 1.6.'));
+  } else if (e.design && variant !== 'ramjet') {
+    g.append(html(`<dl class="kv"><dt>Thrust</dt><dd>${fmt(e.thrust_kn, 1)} kN</dd>${e.afterburner_kn > e.thrust_kn ? `<dt>With afterburner</dt><dd>${fmt(e.afterburner_kn, 1)} kN</dd>` : ''}<dt>Widest place</dt><dd>${fmt(e.diameter_m, 2)} m</dd></dl>`),
+      btnRow(button('Open the engine builder', 'engine', () => ctx.actions.buildEngine(e.id), { title: 'Change its fan, compressor, burner, turbine, afterburner and nozzle, and run it on the test stand' })),
+      btnRow(button('Type the thrust in instead', 'x', () => set(it => { delete it.design; delete it.design_ask; it.sizing = 'thrust'; }, true), { title: 'Keeps today\'s thrust and size as plain numbers' })));
   } else {
+    g.append(btnRow(button('Design this engine', 'engine', () => ctx.actions.buildEngine(e.id), { title: 'Opens the engine builder: say what it is for, or set every part by hand' })));
     const sizing = e.sizing === 'designed' ? 'designed' : 'thrust';
     g.append(select('Thrust', sizing, [['thrust', 'I know the thrust'], ['designed', 'Work it out from size and turbine temperature']], v => set(it => { it.sizing = v; if (v === 'designed') { it.turbine_temp_k ||= 1400; it.afterburner = (+it.afterburner_kn || 0) > (+it.thrust_kn || 0); } }, true)));
     if (sizing === 'designed') {
@@ -1192,6 +1415,7 @@ function engineFields(host, ctx, e, set, nameField) {
     if (variant === 'ramjet') g.append(note('The thrust is what it gives near Mach 2.5. Standing still it gives nothing, at Mach 1 about a sixth, at Mach 1.5 half. Put a turbojet or turbofan beside it to take off and speed up; a plane with nothing but ramjets gets a booster until then.'));
   }
   if (e.estimated) g.append(html(`<span class="faint small">Thrust was estimated from the Flyout engine. Change it if you know better.</span>`));
+  if (e.type === 'jet' && variant !== 'rocket') g.append(airFields(ctx, e, set));
   host.append(g);
   const startedCentred = Math.abs((e.position || [0])[0]) < 0.01;
   host.append(group('Placement', vec3('Position', e.position, (v, f) => set(it => {
@@ -1218,29 +1442,44 @@ function rotorFields(host, ctx, r, set, nameField) {
       num('Rotor speed', r.rpm, (v, f) => set(it => { it.rpm = v; }, f), { unit: 'rpm', step: 5, min: 100, max: 8000, digits: 0 })),
     select('Turns', r.direction || 'ccw', [['ccw', main ? 'Counter-clockwise from above' : 'Counter-clockwise'], ['cw', main ? 'Clockwise from above' : 'Clockwise']], v => set(it => { it.direction = v; }, true)),
     html(`<dl class="kv"><dt>Tip speed</dt><dd>${fmt(tip, 0)} m/s</dd><dt>Disc area</dt><dd>${fmt(Math.PI * R * R, 1)} m²</dd></dl>`),
-    html(`<span class="faint small">${main ? 'Tip speeds of 190 to 230 m/s are usual. Two main rotors turning opposite ways (one above the other, or front and back) need no tail rotor.' : 'It pushes sideways to stop the main rotor turning the helicopter. Bigger and further back pushes harder.'}</span>`));
+    html(`<span class="faint small">${main ? 'Tip speeds of 190 to 230 m/s are usual. Two main rotors turning opposite ways (one above the other, front and back or side by side) need no tail rotor; nor do more, up to eight. Each lifts where it stands, with 2 to 8 blades.' : 'It pushes sideways to stop the main rotor turning the helicopter. Bigger and further back pushes harder.'}</span>`));
   host.append(g);
+  if (r.role !== 'notar') {
+    // How it looks; nothing here changes how it flies.
+    const l = { ...LOOK, ...r.look }, put = (k, v, f, draw) => set(it => { it.look = { ...LOOK, ...it.look, [k]: v }; }, f, draw), tint = l.tip_color, fan = r.role === 'fan';
+    const look = group('Head and blades');
+    if (!fan) look.append(select('Rotor head', l.head, HEADS.filter(h => h[0] !== 'seesaw' || Math.round(+r.blades) === 2), v => put('head', v, true)), select('Blade ends', l.tip, TIPS, v => put('tip', v, true)),
+      row2(num('Blades begin at', l.root_cut_pct, (v, f) => put('root_cut_pct', v, f), { unit: '%', step: 1, min: 8, max: 40, digits: 0 }), num('Width at the tip', l.tip_chord_pct, (v, f) => put('tip_chord_pct', v, f), { unit: '%', step: 5, min: 40, max: 120, digits: 0 })));
+    if (main) look.append(row2(num('Hang at rest', l.droop_deg, (v, f) => put('droop_deg', v, f), { unit: '°', step: 0.5, min: 0, max: 8 }), num('Blades turned by', l.start_deg, (v, f) => put('start_deg', v, f), { unit: '°', step: 5, min: -180, max: 180, digits: 0 })), select('Mast fairing', l.fairing, FAIRINGS, v => put('fairing', v, true)));
+    look.append(colorField('Blade colour', l.blade_color || [0.082, 0.086, 0.088], (v, f) => put('blade_color', v.slice(0, 3), f)));
+    if (!fan) { look.append(check('Painted tips', !!tint, v => put('tip_color', v ? [0.80, 0.56, 0.08] : null, true, { outline: true }))); if (tint) look.append(colorField('Tip colour', tint, (v, f) => put('tip_color', v.slice(0, 3), f))); }
+    host.append(look, group('Try it', trySlider(ctx, 'rotors', 'Rotors turning')));
+  }
   if (main) host.append(group('Controls',
     row2(num('Mast tilt forward', r.tilt_deg ?? 0, (v, f) => set(it => { it.tilt_deg = v; }, f), { unit: '°', step: 0.5, min: -15, max: 15 }),
       num('Cyclic range', r.cyclic_deg ?? 10, (v, f) => set(it => { it.cyclic_deg = v; }, f), { unit: '°', step: 0.5, min: 2, max: 20 })),
     num('Collective range', r.collective_max_deg ?? 14, (v, f) => set(it => { it.collective_max_deg = v; }, f), { unit: '°', step: 0.5, min: 2, max: 25 })));
   else host.append(group('Push', check('Pushes to the left', r.push_left, v => set(it => { it.push_left = v; }, true))));
   host.append(group('Placement', vec3(main ? 'Hub' : 'Centre', r.position, (v, f) => set(it => { it.position = v; }, f, { outline: true }))));
-  host.append(note('Helicopters fly in the game from the helicopter update on. Until then the mod leaves them out, and the builder shows their hover numbers.'));
+  host.append(note('Helicopters fly in the game. The app\'s own flight is for planes only; here you see how this one hovers.'));
 }
 
 function gearFields(host, ctx, g, set, nameField) {
   host.append(group('', nameField(), select('Kind', g.kind, [['nose', 'Nose wheel'], ['main', 'Main wheels'], ['tail', 'Tail wheel'], ['skid', 'Skids (helicopter)'], ['other', 'Other']], v => set(it => { it.kind = v; if (v === 'nose') it.steerable = true; if (v === 'skid') { it.skid_length_m ||= 2.6; it.wheel_radius = 0.05; it.retractable = false; it.brakes = false; it.mirror = true; } }, true, { outline: true })),
     mirrorField(g, set, 'wheel')));
-  host.append(group('Placement and size', vec3('Mount point (top of the strut)', g.position, (v, f) => set(it => { it.position = v; }, f)),
+  host.append(modelGroup(ctx, g));
+  host.append(group('Placement and size', vec3('Mount point (top of the strut)', g.position, (v, f) => set((it, spec) => moveWithModels(spec, it, 'position', v), f)),
     row2(num('Strut length', g.strut_length, (v, f) => set(it => { it.strut_length = v; }, f), { unit: 'm', step: 0.02, min: 0.05 }),
       num('Wheel radius', g.wheel_radius, (v, f) => set(it => { it.wheel_radius = v; }, f), { unit: 'm', step: 0.01, min: 0.05 })),
-    num('Suspension travel', g.travel ?? 0.2, (v, f) => set(it => { it.travel = v; }, f), { unit: 'm', step: 0.01, min: 0, hint: 'the game keeps the stock leg\'s' })));
+    g.kind === 'skid' || Math.abs(g.position?.[0] || 0) < 0.05 ? null : num('Leg leans out of the body by', g.leg_in_m || 0, (v, f) => set(it => { it.leg_in_m = v || undefined; }, f), { unit: 'm', step: 0.05, min: 0, max: Math.abs(g.position[0]), title: 'How much nearer to the middle the top of the leg is than the wheel. 0: straight down' }),
+    g.kind === 'skid' ? null : select('Wheels on the leg', String(g.wheels || 0), [['0', 'As its size asks for'], ['1', 'One'], ['2', 'Two side by side'], ['4', 'Four on a beam'], ['6', 'Six on a beam']], v => set(it => { it.wheels = +v || undefined; }, true), '<span class="faint" title="How many wheels the leg stands on here, in pictures and in exported models. For now your plane wears the stock plane\'s legs in the game, with their own wheels.">in the game it wears the stock plane\'s legs for now</span>'),
+    num('Suspension travel', g.travel ?? 0.2, (v, f) => set(it => { it.travel = v; }, f), { unit: 'm', step: 0.01, min: 0, hint: 'for now it keeps the stock leg\'s in the game' })));
   if (g.kind === 'skid') host.append(group('Skid', num('Skid length', g.skid_length_m ?? 2.6, (v, f) => set(it => { it.skid_length_m = v; }, f), { unit: 'm', step: 0.05, min: 0.5, max: 8 }),
     html(`<span class="faint small">The tube's radius is the wheel radius above; its legs are the strut length.</span>`)));
   host.append(group('Behaviour', check('Steers', g.steerable, v => set(it => { it.steerable = v; }, true)), check('Brakes', g.brakes, v => set(it => { it.brakes = v; }, true)),
     check('Folds up in flight', g.retractable, v => set(it => { it.retractable = v; }, true), 'off: it stays down, with its drag'),
-    html(`<span class="faint small">In the game the stock plane's legs move under these wheels, with this height and wheel size, and springs for your plane's weight. Each leg steers and brakes as set here (a plane with no steering or no brakes at all keeps the stock plane's). How the legs look and fold is the stock plane's.</span>`)));
+    html(`<span class="faint small">Every wheel you place gets a leg in the game: the stock plane's move under them, and when it has fewer than you placed, more are made like them. On the plane's own airframe they have this height and wheel size, and springs for your plane's weight. Each leg steers and brakes as set here (a plane with no steering or no brakes at all keeps the stock plane's). For now the legs look and fold as the stock plane's do.</span>`),
+    g.kind !== 'skid' && g.retractable !== false ? wheelSlider(ctx) : null));
   host.append(group('', button('Auto-place all gear', 'magic', () => ctx.actions.autoGear()),
     html(`<span class="faint small">A nose wheel and two main wheels where they balance the plane, with struts long enough to clear the ground.</span>`)));
 }
@@ -1254,9 +1493,40 @@ function bayDoors(ctx) {
   return el;
 }
 
+/** How the doors of the plane's bays end, and the colour inside (`spec.bay_doors`): one setting for the whole plane. */
+function bayLook(ctx, set) {
+  const d = ctx.spec.bay_doors || {}, ends = d.ends || 'straight', deep = d.deep_m ?? 0.15, teeth = d.teeth ?? 4, put = change => (v, f = true) => set((it, spec) => { spec.bay_doors = { ends, deep_m: deep, teeth, ...(spec.bay_doors || {}), ...change(v) }; }, f);
+  const el = html('<div></div>');
+  el.append(select('Ends of the bay doors', ends, [['straight', 'Straight'], ['pointed', 'Pointed'], ['saw', 'Sawtooth']], put(v => ({ ends: v }))));
+  const depth = num(ends === 'saw' ? 'Teeth are deep' : 'Point is deep', deep, put(v => ({ deep_m: v })), { unit: 'm', step: 0.01, min: 0.02, max: 0.8, title: 'How far the ends run out in front and behind' });
+  if (ends === 'saw') el.append(row2(num('Teeth', teeth, put(v => ({ teeth: v })), { step: 1, min: 2, max: 8, digits: 0, title: 'Over the width of both doors' }), depth)); else if (ends === 'pointed') el.append(depth);
+  el.append(colorField('Inside', d.color || [0.78, 0.79, 0.77], put(v => ({ color: v.slice(0, 3) }))), html('<span class="faint small">For all the plane\'s bays. Radar sees slanted edges less, which is why stealth jets have them; here it is only looks.</span>'));
+  return el;
+}
+
+/** What the intakes let in against what the engines want (kg of air a second), and a way out when it is too little. Nothing for an engine out in the open. */
+function airFields(ctx, e, set) {
+  return live(ctx, a => {
+    const air = a?.intakes, wants = Object.values(air?.by_engine || {}).reduce((t, v) => t + v, 0);
+    if (!(air?.by_engine?.[e.id] > 0) || !(air.lets_in_kg_s > 0)) return html('<span></span>');
+    const by = wants / air.lets_in_kg_s, small = by > 1.005, el = html(`<div><dl class="kv"><dt>Air the intakes let in</dt><dd>${fmt(air.lets_in_kg_s, 0)} kg/s</dd><dt>Air the engines want</dt><dd>${fmt(wants, 0)} kg/s</dd></dl></div>`);
+    if (small) el.append(note(`The intakes are too small: ${Math.round(100 / by)} % of the air gets in.${e.design ? ' The engines give that much less thrust.' : ' The plane keeps the thrust you typed in.'}`, 'warn'), btnRow(button('Make the intakes bigger', 'engine', () => set((it, spec) => widenIntakes(spec, by * 1.02), true), { title: `Opens them ${Math.round((by * 1.02 - 1) * 100)} % wider` })));
+    return el;
+  });
+}
+
+function tankFields(host, ctx, t, set, nameField) {
+  const size = kg => { const [w, h, l] = tankSize({ ...t, kg }); return `${Math.round(litres(kg)).toLocaleString('en-US')} litres, ${fmt(w, 2)} × ${fmt(h, 2)} × ${fmt(l, 2)} m`; }, holds = html(`<span class="faint small">${size(t.kg)}</span>`);
+  host.append(group('', nameField(), mirrorField(t, set, 'tank')));
+  host.append(group('Fuel', num(t.mirror ? 'Fuel in each' : 'Fuel in it', t.kg, (v, f) => { holds.textContent = size(v); set(it => { it.kg = v; }, f, f ? undefined : { inspector: false }); }, { unit: 'kg', step: 10, min: 1, max: 200000, digits: 0 }), holds,
+    select('Form', t.form || 'block', FORMS, v => set(it => { it.form = v; }, true)), live(ctx, x => balanceBar(x?.flight)),
+    html('<span class="faint small">The plane carries what its tanks hold. In the game a tank in a wing sits in that part of the wing and one in the body in the body part round it: when it is hit it leaks and can burn there, and it goes when that part breaks off. All tanks empty together, in the app and in the game.</span>')));
+  host.append(group('Placement', vec3('Position', t.position, (v, f) => set(it => { it.position = v; }, f))));
+}
+
 function hardpointFields(host, ctx, h, set, nameField) {
   host.append(group('', nameField(), mirrorField(h, set, 'station'), check('Inside a weapons bay', h.internal, v => set(it => { it.internal = v; }, true), 'the store is carried inside, behind doors; the stock plane needs a bay for it'),
-    h.internal ? bayDoors(ctx) : html('')));
+    h.internal ? bayDoors(ctx) : html(''), h.internal ? bayLook(ctx, set) : html('')));
   host.append(group('Placement', vec3('Position', h.position, (v, f) => set(it => { it.position = v; }, f))));
   munitionFields(host, ctx, h);
   const box = group('Weapons it can carry');
@@ -1275,7 +1545,11 @@ function munitionFields(host, ctx, h) {
   const pick = select('Loaded with', m ? m.id : '', [['', "The game's weapons"], ...own.map(x => [x.id, x.name])], v => ctx.actions.carry(h.id, v));
   const start = html(`<label class="field"><span class="label">Make a new one</span><select aria-label="Make a new weapon"><option value="">Pick a kind…</option>${MUNITION_KINDS.map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join('')}</select></label>`);
   start.querySelector('select').addEventListener('change', e => { if (e.target.value) ctx.actions.newMunition(h.id, e.target.value); });
-  const box = group('Your own weapon', pick, own.length < 8 ? start : html('<span class="faint small">A plane can have up to 8 weapons of its own.</span>'));
+  const shown = m ? null : select('Shown in the view', STORES.some(([k]) => k === h.original_payload) ? h.original_payload : 'empty', STORES, v => ctx.change(s => {
+    const it = (s.hardpoints || []).find(x => x.id === h.id); if (!it) return;
+    it.original_payload = v; if (v !== 'empty' && !(it.allows || []).includes(v)) it.allows = [...(it.allows || []), v];
+  }, true), '<span class="faint" title="Only a picture: in the game you pick the pod or the tank in the loadout">ⓘ</span>');
+  const box = group('Your own weapon', pick, shown, own.length < 8 ? start : html('<span class="faint small">A plane can have up to 8 weapons of its own.</span>'));
   host.append(box);
   if (!m) { box.append(html('<span class="faint small">Shape your own missile or bomb. It shows here as it will in the game, and flies with the seeker of the game\'s weapon nearest to it.</span>')); return; }
 
@@ -1290,7 +1564,7 @@ function munitionFields(host, ctx, h) {
       ${r.top_speed ? `<dt>Top speed</dt><dd>${Math.round(r.top_speed * 3.6)} km/h (Mach ${(r.top_speed / 320).toFixed(1)})</dd>` : ''}
       <dt>Warhead</dt><dd>${kg(r.warhead_kg)}${m.piercing ? ', armour-piercing' : ''}</dd>
       <dt>Price each</dt><dd>$${r.price_m >= 1 ? `${r.price_m.toFixed(2)} million` : `${Math.max(1, Math.round(r.price_m * 1000))},000`}</dd>
-      <dt>Seeker from</dt><dd>${esc(r.based_on)}</dd></dl>`), ...(r.tips || []).map(t => note(esc(t), 'warn'))];
+      <dt>Seeker from</dt><dd>${esc(r.based_on)}</dd></dl>`), reachDrawing(r), ...(r.tips || []).map(t => note(esc(t), 'warn'))];
   });
   host.append(group(esc(m.name), text('Name', m.name, (v, f) => set(x => { x.name = v; }, f, { inspector: false })),
     select('Kind', m.kind, MUNITION_KINDS, v => ctx.change(s => {
@@ -1342,13 +1616,14 @@ function openingFields(host, ctx, o, set, nameField) {
   host.append(group('', nameField(),
     select('Start from', '', [['', 'A ready-made shape…'], ...READY_OPENINGS.map(([id, label]) => [id, label])], v => {
       const r = READY_OPENINGS.find(x => x[0] === v);
-      if (r) set(it => { const { mirror, ...rest } = r[2]; for (const k of ['depth_m', 'spacing_m']) delete it[k]; Object.assign(it, rest); }, true, { outline: true });
+      if (r) set(it => { const { mirror, ...rest } = r[2]; for (const k of ['depth_m', 'spacing_m', 'ribs', 'doors']) delete it[k]; Object.assign(it, rest); }, true, { outline: true });
     }),
     select('Kind', kind, OPENING_KINDS, v => set(it => {
       it.kind = v;
       // Glass gets a dark wall behind it (without one you look right through a hollow body), a hole gets a floor.
       if (v !== 'window' && !(+it.depth_m > 0)) it.depth_m = v === 'glass' ? 0.4 : 0.1;
       if (v === 'window') delete it.depth_m;
+      if (v !== 'hole') delete it.doors;
     }, true, { outline: true })),
     mirrorField(o, set, 'one')));
   host.append(group('Shape',
@@ -1358,7 +1633,12 @@ function openingFields(host, ctx, o, set, nameField) {
       num('Leans', (o.lean || 0) * 100, (v, f) => set(it => { it.lean = v / 100; }, f), { unit: '%', step: 5, min: -100, max: 100, digits: 0, title: 'Its top towards one side; below 0 towards the other' })),
     row2(num('Turned', o.rotation_deg || 0, (v, f) => set(it => { it.rotation_deg = v; }, f), { unit: '°', step: 5, min: -180, max: 180, digits: 0 }),
       n('Frame', 'frame_m', 0.025, 'm', { step: 0.005, max: 0.5, title: 'The raised rim round it; 0 has none' })),
-    kind === 'window' ? null : n(kind === 'hole' ? 'Depth' : 'Dark wall behind the glass at', 'depth_m', kind === 'hole' ? 0.1 : 0, 'm', { step: 0.05, min: kind === 'hole' ? 0.01 : 0, title: kind === 'hole' ? 'How deep it goes' : '0: no wall, you look right into the body' })));
+    kind === 'window' ? null : n(kind === 'hole' ? 'Depth' : 'Dark wall behind the glass at', 'depth_m', kind === 'hole' ? 0.1 : 0, 'm', { step: 0.05, min: kind === 'hole' ? 0.01 : 0, title: kind === 'hole' ? 'How deep it goes' : '0: no wall, you look right into the body' }),
+    kind === 'hole' ? n('Pointed ends', 'point_m', 0, 'm', { step: 0.05, min: 0, title: 'Its top and bottom run out to a point in the middle, as on a stealth jet\'s wheel doors; 0: straight' }) : null,
+    kind === 'hole' ? check('Ribs inside', o.ribs, v => set(it => { it.ribs = v || undefined; }, true), 'across its floor and up its walls, as in a wheel well') : null,
+    kind === 'hole' ? select('Doors', String(Math.max(0, Math.min(2, Math.round(+o.doors || 0)))), [['0', 'None: it stays open'], ['1', 'One'], ['2', 'Two, side by side']], v => set(it => { it.doors = +v || undefined; }, true),
+      '<span class="faint" title="Cut from the skin over the hole, with its shape and paint. They open and shut with the landing gear.">open with the wheels</span>') : null,
+    kind === 'hole' && +o.doors > 0 ? wheelSlider(ctx) : null));
   host.append(group('Row', row2(num('How many', count, (v, f) => set(it => { it.count = Math.round(v); if (v > 1 && !(+it.spacing_m > 0)) it.spacing_m = Math.round((+it.width_m || 0.26) * 200) / 100; }, f, { outline: f }), { step: 1, min: 1, max: MAX_IN_ROW, digits: 0 }),
     count > 1 ? n('Middle to middle', 'spacing_m', 0.5, 'm', { min: 0.02, max: 20 }) : null),
     count > 1 ? html('<span class="faint small">The row runs back from the first one, along the skin.</span>') : null));
@@ -1421,7 +1701,9 @@ function canopySize(ctx, c, set) {
     row2(field('Width', 'width_m', 0.4, 2, 'At most as wide as the top of the body'), field('Above the eye', 'above_m', 0.12, 0.8)),
     check('Broad frame, with grips and mirrors', now.frame_m > 0, v => put('frame_m', v ? 0.055 : undefined, true)),
     now.frame_m > 0 && +now.bows > 0 ? num('Bow width', now.bow_m || Math.round(now.frame_m * 550) / 1000, (v, fin) => put('bow_m', v, fin), { unit: 'm', step: 0.005, min: 0.015, max: 0.12, digits: 3, title: 'The posts the pilot looks past: slimmer lets them see more' }) : null,
-    select('Bows in the glass', String(now.bows), [['2', 'Two'], ['1', 'One, behind the seat'], ['0', 'None (one piece of glass)']], v => put('bows', +v, true))].filter(Boolean);
+    now.frame_m > 0 && +now.bows > 0 ? num('Mirrors', now.mirror_m ?? 0.16, (v, fin) => put('mirror_m', v, fin), { unit: 'm', step: 0.01, min: 0, max: 0.24, digits: 2, title: 'How wide the middle mirror on the bow ahead of the pilot is, the two beside it in proportion. 0: none' }) : null,
+    num('Solid end behind the glass', now.tail_m || 0, (v, fin) => put('tail_m', v > 0.05 ? v : undefined, fin), { unit: 'm', step: 0.05, min: 0, max: 3, digits: 2, title: 'The glass ends at a frame this far ahead of the tail, and a painted fairing runs on. 0: glass to the very end' }),
+    select('Bows in the glass', String(c.rear_seat ? now.bows : Math.min(2, now.bows)), c.rear_seat ? [['3', 'Three'], ['2', 'Two'], ['1', 'One, between the seats'], ['0', 'None (one piece of glass)']] : [['2', 'Two'], ['1', 'One, behind the seat'], ['0', 'None (one piece of glass)']], v => put('bows', +v, true))].filter(Boolean);
 }
 
 function cockpitFields(host, ctx, c, set) {
@@ -1440,6 +1722,11 @@ function cockpitFields(host, ctx, c, set) {
     check('Show the picture from the eye while working on the cockpit', ctx.actions.eyePicture?.() !== false, v => ctx.actions.eyePicture?.(v)),
     check('Fly from this cockpit in the game', c.own_view !== false, v => set(it => { it.own_view = v; }, true), '(untick to keep the stock plane\'s cockpit view)'),
     check('Open the body under the canopy', c.open === true, v => set(it => { it.open = v || undefined; }, true), '(cuts the skin away round the seat and builds a cockpit tub with frames and a sill in the hole)')));
+  const two = { behind_m: 1.4, up_m: 0.2, ...c.rear_seat }, seat = (k, v, f) => { if (f) ctx.actions.rearSeat?.({ ...two, [k]: v }); };
+  host.append(group('Second seat',
+    check('A seat behind the pilot', !!c.rear_seat, v => ctx.actions.rearSeat?.(v ? two : null), '(for an instructor: a longer opening and canopy, and a panel, seat and stick of its own)'),
+    c.rear_seat ? row2(num('Behind the pilot', two.behind_m, (v, f) => seat('behind_m', v, f), { unit: 'm', step: 0.05, min: 1.35, max: 2.4, digits: 2 }),
+      num('Higher by', two.up_m, (v, f) => seat('up_m', v, f), { unit: 'm', step: 0.05, min: 0, max: 0.5, digits: 2, title: 'So the one behind sees over the one in front' })) : null));
   host.append(live(ctx, a => {
     const s = a?.flight?.sight;
     if (!s) return null;
@@ -1458,7 +1745,7 @@ function cockpitFields(host, ctx, c, set) {
     return g;
   }));
   host.append(group('Cockpit kits',
-    btnRow(button('Analog jet', 'cockpit', () => ctx.actions.cockpitKit?.('analog-jet')), button('Glass cockpit', 'cockpit', () => ctx.actions.cockpitKit?.('glass')), button('Strike fighter', 'cockpit', () => ctx.actions.cockpitKit?.('strike'), { title: 'Square screens with keys all round, a keypad under the head-up display, a map between the knees, a side stick' }), button('Helicopter', 'cockpit', () => ctx.actions.cockpitKit?.('helicopter'))),
+    btnRow(button('Analog jet', 'cockpit', () => ctx.actions.cockpitKit?.('analog-jet')), button('Glass cockpit', 'cockpit', () => ctx.actions.cockpitKit?.('glass'), { title: 'Three screens with pages and a side stick. In a wide cabin with the pilot 0.3 m or more to one side, a second pilot beside them gets the same' }), button('Strike fighter', 'cockpit', () => ctx.actions.cockpitKit?.('strike'), { title: 'Square screens with keys all round, a keypad under the head-up display, a map between the knees, a side stick' }), button('Helicopter', 'cockpit', () => ctx.actions.cockpitKit?.('helicopter'))),
     html(`<span class="faint small">Puts a complete panel around the pilot's eye: consoles, dials or screens with pages (radar, targeting camera, flight, engine, fuel, weapons, threats), warning lights, stick, throttle and gear lever. It replaces the kit put in before; your own parts stay.</span>`)));
   const st = c.stock, stock = (fn, final = true) => set(it => { it.stock = { ...it.stock }; fn(it.stock); }, final);
   host.append(group('A stock plane\'s cockpit',
@@ -1638,8 +1925,16 @@ function instrumentFields(host, ctx, n, set, nameField) {
     g.append(select('Lights for', n.reads || 'master', WARNING_READS, v => set(it => { it.reads = v; }, true, { outline: true })));
     g.append(html(`<span class="faint small">A lamp that lights in the game when this happens. "Missile coming" follows the game's own missile warning.</span>`));
   } else if (kind === 'lever') {
-    g.append(select('Moves with', n.reads || '', LEVER_MOTIONS, v => set(it => { if (v) it.reads = v; else delete it.reads; }, true, { outline: true })));
+    g.append(select('Moves with', n.reads || '', LEVER_MOTIONS, v => set(it => {
+      if (v) it.reads = v; else delete it.reads;
+      // A switch is as long as a finger's tip, and says what it is until it gets its own name.
+      if (SWITCHES.includes(v) && (+it.size || 0) > 0.06) it.size = 0.03;
+      if (v && (!it.name || it.name === 'Lever' || LEVER_NAMES.includes(it.name))) it.name = LEVER_NAMES[LEVER_MOTIONS.findIndex(m => m[0] === v)];
+    }, true, { outline: true })));
     g.append(html(`<span class="faint small">${esc(INSTRUMENT_HELP.lever)}</span>`));
+    if (n.reads === 'gear' || SWITCHES.includes(n.reads)) g.append(html(`<span class="faint small">The pilot can work it. Flying here: a click on it in the cockpit view. In the game: look at it, or put the pointer on it, and press [ (you can change the key in the mod's settings).</span>`));
+    if (ctx.spec.cockpit && missing(ctx.spec).length) g.append(button('Add the missing switches', 'plus', () => ctx.change(spec => { addSwitches(spec, n, ctx.actions.surface); }, true, { outline: true }),
+      { title: 'Engines, radar, lights, flight assist and guns: set on the panel or console round this lever' }));
   } else g.append(html(`<span class="faint small">${esc(INSTRUMENT_HELP[kind] || '')}</span>`));
   g.append(html(`<span class="faint small">OpenPlane draws this instrument in the game and moves it as you fly.</span>`));
   host.append(g);

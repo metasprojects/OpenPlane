@@ -25,22 +25,25 @@ namespace OpenPlane.Core.Tests
 
         private static PlaneSpec Everything()
         {
-            var s = Templates.Find("strike")!.Create();
+            var s = Templates.StrikeFighter();
             s.Id = "11111111-2222-3333-4444-555555555555"; s.Name = "Everything"; s.Author = "Tester"; s.Description = "All of it.";
             s.Sensors = new SensorSet { Own = true, Radar = true, RadarRangeKm = 83, RadarAngleDeg = 47, Irst = true, TargetingPod = true, RadarWarning = true, Countermeasures = true, Flares = 77, Jammer = true };
             s.Stealth = new StealthDef { Coating = StealthDef.Partial, HiddenIntakes = true, ShieldedExhaust = true };
-            s.Protection = new ProtectionDef { Armor = ProtectionDef.Medium, SelfSealing = true };
+            s.Protection = new ProtectionDef { Armor = ProtectionDef.Medium, SelfSealing = true, Cockpit = ProtectionDef.Heavy, Engines = ProtectionDef.Light, Wings = ProtectionDef.None };
             s.Game = new GameDef { PriceM = 41, Rank = 3 };
-            s.Handling.GLimit = 7.5; s.Handling.AoaLimitDeg = 24;
+            s.Handling.GLimit = 7.5; s.Handling.AoaLimitDeg = 24; s.Handling.RollRateDps = 210; s.Handling.PitchAnswer = 1.4; s.Handling.RollAnswer = 0.8; s.Handling.YawAnswer = 1.2; s.Handling.StickSmoothingS = 0.15; s.Handling.Computer = 0.6;
             s.Cockpit!.Open = true; s.Cockpit.Hud = CockpitDef.HudNone; s.Cockpit.Hmd = false;
             s.Cockpit.Stock = new StockCockpitDef { Plane = "Fighter1", Scale = 0.9, Shift = new[] { 0, 0.04, -0.02 }, Interior = false, Dials = false };
             s.Paint.Skin = "riveted"; s.Paint.Wear = 40;
+            s.Tanks.Add(new TankSpec { Id = "tank1", Name = "Fuel tank 1", Position = new[] { 0, 0.1, 1.5 }, Kg = 1800 }); s.Tanks.Add(new TankSpec { Id = "tank2", Name = "Fuel tank 2", Position = new[] { 2.6, 0, -1.8 }, Mirror = true, Kg = 900 });
             s.Loadout = new LoadoutDef { Never = new List<string> { WeaponKinds.NeverKinds[0] } };
             var wing = s.Wings.First(w => !w.Vertical && w.Mirror);
+            wing.HoldsG = 12.5;
             wing.Section = new WingSection { Camber = 0.03, CamberAt = 0.35, Reflex = 0.01, Sharp = true, TipThickness = 0.05 };
             wing.Swing = new SwingDef { Pivot = new[] { 1.7, 0, -1 }, SweptDeg = 33, Mode = SwingDef.Manual, ForwardMach = 0.5, SweptMach = 1.1 };
             s.Wings.Add(new WingSpec { Id = "stub", Name = "Stub wing", Root = new[] { 0.5, 0.6, 4 }, Span = 1.5, RootChord = 1, TipChord = 0.6, Fold = new FoldDef { At = 0.55, AngleDeg = 95 } });
             foreach (var e in s.Engines) { e.VectoringDeg = 17; e.VectoringYaw = true; }
+            foreach (var g in s.Gear.Where(g => g.Mirror)) { g.LegInM = 0.3; g.Wheels = 4; }
             s.Hardpoints[0].Internal = true; s.Hardpoints.Last().Allows = new List<string> { WeaponKinds.IrMissile };
             s.Guns.Add(new GunSpec { Id = "turret", Turret = Turrets.All[1].Key, CaliberMm = 20, Position = new double[] { 0, -1, 4 } });
             s.Guns.Add(new GunSpec { Id = "hidden", HideBarrel = true, CaliberMm = 27, Position = new[] { 0.6, 0.2, 3 }, Mirror = true });
@@ -51,7 +54,7 @@ namespace OpenPlane.Core.Tests
                 Id = "own-page", Name = "Own page", Kind = "screen", Reads = InstrumentDef.OwnPage, Pages = new List<string> { InstrumentDef.OwnPage, "nav" }, Position = new[] { 0.3, 0.8, 5 },
                 Readouts = new List<ReadoutDef> { new ReadoutDef { Reads = "rpm", X = 0.25, Y = -0.5, Size = 0.2, Bar = true, Bare = true } },
             });
-            s.Openings.Add(new OpeningSpec { Id = "row", Name = "Row", Kind = OpeningSpec.Glass, Position = new[] { 0.9, 0.1, 1 }, RotationDeg = 5, WidthM = 0.2, HeightM = 0.31, Corners = 0.4, Taper = 0.2, Lean = -0.1, FrameM = 0.01, DepthM = 0.2, Count = 3, SpacingM = 0.4, Mirror = true, FrameMaterialId = s.Materials.FirstOrDefault()?.Id });
+            s.Openings.Add(new OpeningSpec { Id = "row", Name = "Row", Kind = OpeningSpec.Glass, Position = new[] { 0.9, 0.1, 1 }, RotationDeg = 5, WidthM = 0.2, HeightM = 0.31, Corners = 0.4, Taper = 0.2, Lean = -0.1, FrameM = 0.01, DepthM = 0.2, Ribs = true, Count = 3, SpacingM = 0.4, Mirror = true, FrameMaterialId = s.Materials.FirstOrDefault()?.Id });
             s.Shapes.Add(Box("door", 1.2, -1.2, 2, 0.4, new MotionDef { Driver = MotionDef.Gear, Pivot = new[] { 1.4, -1.0, 2 }, Axis = new double[] { 0, 0, 1 }, Amount = 85, From = 0.1, To = 0.6, Seconds = 1.5 }, mirror: true));
             s.Shapes.Add(Box("lamp", 1.25, -1.5, 2, 0.1, new MotionDef { Driver = MotionDef.None, AttachedTo = "door" }, mirror: true));
             s.Shapes.Add(Box("dish", 0, 1.6, -3, 0.5, new MotionDef { Driver = MotionDef.Spin, Pivot = new[] { 0, 1.6, -3 }, Axis = new double[] { 0, 1, 0 }, Amount = 30 }));
@@ -137,6 +140,7 @@ namespace OpenPlane.Core.Tests
         [Theory]
         [InlineData("heli-scout")]
         [InlineData("heli-attack")]
+        [InlineData("heli-transport")]
         [InlineData("heli-utility")]
         public void AFinishedHelicopterKeepsItsRotorsAndSkids(string id)
         {

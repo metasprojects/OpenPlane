@@ -33,7 +33,7 @@ public static class ShapeEndpoints
             return ApiJson.Ok(RunOp(body));
         });
 
-        // A 3D model as a shape: .obj, .stl, .glb or .gltf (by the name's extension), ?units= auto|m|cm|mm|in|ft, ?up= auto|y|z.
+        // A 3D model as a shape: .obj, .stl, .glb, .gltf or .fbx (by the name's extension), ?units= auto|m|cm|mm|in|ft, ?up= auto|y|z.
         // import-obj is the 0.1 name, kept for old pages.
         async Task<IResult> ImportModel(HttpRequest req)
         {

@@ -30,7 +30,7 @@ namespace OpenPlane.Core.Tests
         [Fact]
         public void TheOpeningReachesThePanel()
         {
-            var shorts = new System.Collections.Generic.List<string>();
+            var shorts = new System.Collections.Generic.List<string>(); var cabins = new System.Collections.Generic.List<string>();
             foreach (var t in Templates.All.Concat(Templates.Helicopters))
             {
                 var s = t.Create();
@@ -39,9 +39,46 @@ namespace OpenPlane.Core.Tests
                 var o = OpenPlane.Core.Skin.CockpitOpening.Plan(g.Design, g.Meshes);
                 var eye = s.Cockpit.EyeOrDefault();
                 _out.WriteLine($"{t.Id}: " + (o == null ? "closed" : $"{o.Z0 - eye[2]:0.00} to {o.Z1 - eye[2]:0.00}, {o.X1 - o.X0:0.00} wide, floor {o.Floor - eye[1]:0.00}"));
+                // A crew inside the body, behind windows cut in its skin (the Heron, the Shrike), has a roof and no hole under a canopy.
+                if (o == null && s.Openings.Any(w => w.Kind == OpeningSpec.Glass)) { cabins.Add(t.Id); continue; }
                 if (o == null || o.Z1 - eye[2] < 0.60) shorts.Add(t.Id);
             }
             Assert.True(shorts.Count == 0, string.Join(", ", shorts));
+            Assert.Equal(new[] { "bomber", "heli-attack", "heli-transport" }, cabins);
+        }
+
+        /// <summary>Under a canopy that ends in a point the opening narrows with it: no hole beside the glass, and nothing but the hole is cut.</summary>
+        [Fact]
+        public void TheOpeningStaysUnderTheGlass()
+        {
+            foreach (var t in Templates.All.Where(t => t.Id != "blank"))
+            {
+                var g = DesignGenerator.Generate(t.Create());
+                var (cut, o) = OpenPlane.Core.Skin.CockpitOpening.Cut(g.Design, g.Meshes);
+                if (o == null) { _out.WriteLine($"{t.Id}: no opening"); continue; }
+                double mid = (o.X0 + o.X1) / 2, top = o.Top + 1.5;
+                bool Glass(double x, double y, double z) => OpenPlane.Core.Skin.CockpitOpening.UnderGlass(g.Design, g.Meshes, x, y, z);
+                int bare = 0, all = 0;
+                for (int i = 1; i < 40; i++)
+                    foreach (double s in new[] { -1.0, 1.0 })
+                    {
+                        double z = o.Z0 + (o.Z1 - o.Z0) * i / 40; all++;
+                        if (!Glass(mid + s * (o.HalfAt(z) - 0.02), o.SkinAt(mid + s * (o.HalfAt(z) - 0.02), z) - 0.05 ?? o.Floor, z)) bare++;
+                    }
+                double Area(System.Collections.Generic.IEnumerable<MeshData> of, bool inside) => of.Where(m => m.Role == null && m.Motion == null).Sum(m => Enumerable.Range(0, m.Triangles.Length / 3).Sum(k =>
+                {
+                    double[] P(int c) { int v = m.Triangles[k * 3 + c] * 3; return new double[] { m.Vertices[v], m.Vertices[v + 1], m.Vertices[v + 2] }; }
+                    double[] a = P(0), b = P(1), c = P(2);
+                    if (inside && !o.Holds((a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3)) return 0;
+                    double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], wx = c[0] - a[0], wy = c[1] - a[1], wz = c[2] - a[2];
+                    double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx; return System.Math.Sqrt(nx * nx + ny * ny + nz * nz) / 2;
+                }));
+                double hole = Area(g.Meshes, false) - Area(cut, false), flat = Enumerable.Range(0, 200).Sum(i => 2 * o.HalfAt(o.Z0 + (o.Z1 - o.Z0) * (i + 0.5) / 200)) * (o.Z1 - o.Z0) / 200;
+                _out.WriteLine($"{t.Id}: {o.X1 - o.X0:0.00} x {o.Z1 - o.Z0:0.00} m, narrows {o.RearSlope:0.00} behind {o.ZRear - o.Z0:0.00} m and {o.FrontSlope:0.00} ahead of {o.Z1 - o.ZFront:0.00} m; {bare} of {all} places at its edge without glass; cut {hole:0.000} m2 of skin for a hole of {flat:0.000} m2");
+                Assert.True(bare <= all / 10, $"{t.Id}: {bare} of {all}");
+                // What is cut is the opening, seen from above: not less, and not much more (a rounded back, the skin of one more piece).
+                Assert.InRange(hole, flat * 0.97, flat * 2.6);
+            }
         }
 
         /// <summary>The panel stands in a cowl that comes down to the body's edge and runs forward onto the nose: nothing floats.</summary>
@@ -58,6 +95,20 @@ namespace OpenPlane.Core.Tests
             Assert.True(tip[2] > eye[2] + 0.85, "it doesn't reach the nose");
             Assert.True(at.Where(v => v[2] > tip[2] - 0.01).Max(v => v[1]) < (o.SkinAt(eye[0], tip[2]) ?? 9) + 0.03, "it ends in the air");
             Inside(s, "cowl " + kind);
+
+            // Ahead of the opening it covers the skin out to the glass and ends there: no black patch with an edge of its own across the nose.
+            var flat = new MeshData { Vertices = at.SelectMany(v => v).Select(v => (float)v).ToArray(), Triangles = cowl.Faces.SelectMany(f => Enumerable.Range(1, f.Length - 2).SelectMany(i => new[] { f[0], f[i], f[i + 1] })).ToArray() };
+            var glass = s.Shapes.First(x => x.Id == CanopyFit.GlassId); var rim = Enumerable.Range(0, glass.Vertices.Count / 29).Select(i => glass.Vertices[i * 29]).Select(v => (Half: System.Math.Abs(v[0]), Z: v[2] + glass.Position[2])).OrderBy(v => v.Z).ToList();
+            double Glass(double z) { int i = rim.FindIndex(r => r.Z >= z); var (a, b) = (rim[i - 1], rim[i]); return a.Half + (b.Half - a.Half) * (z - a.Z) / (b.Z - a.Z); }
+            int seen = 0;
+            for (double z = o.Z1 + 0.02; z < tip[2] - 0.05; z += 0.03)
+                for (double x = 0; x < 0.6; x += 0.02)
+                {
+                    double? skin = o.SkinAt(eye[0] + x, z), over = OpenPlane.Core.Skin.CockpitOpening.HighestAt(new[] { flat }, eye[0] + x, z, eye[1] + 0.3); if (skin == null) break;
+                    if (x < Glass(z) - 0.035) { seen++; Assert.True(over > skin, $"{kind}: the skin comes through the cowl at {x:0.00}, {z - eye[2]:0.00}"); }
+                    if (x > Glass(z) + 0.005) Assert.False(over > skin + 0.001, $"{kind}: the cowl lies outside the glass at {x:0.00}, {z - eye[2]:0.00}");
+                }
+            Assert.True(seen > 20, "nothing was looked at");
         }
 
         /// <summary>"Seat the pilot": the body's edge comes to the shoulder from a seat too high or too low, and kit and canopy follow.</summary>

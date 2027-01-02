@@ -3,6 +3,7 @@ import { api, getStatus } from './api.js';
 import { hydrateIcons, icon } from './icons.js';
 import { toast, showError, esc, html, confirmDialog, dialogOpen, modal } from './ui.js';
 import { feedback } from './feedback.js';
+import { watchBlender } from './fromblender.js';
 
 const screens = {
   home: () => import('./screens/home.js'),
@@ -246,19 +247,20 @@ export function chooseFilesToImport() {
     e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
   });
   window.addEventListener('dragleave', e => { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) overlay.hidden = true; });
-  window.addEventListener('drop', e => {
+  window.addEventListener('drop', async e => {
     if (!hasFiles(e)) { if (!editable(e.target)) e.preventDefault(); return; }
     e.preventDefault();
     depth = 0; overlay.hidden = true;
     if (dialogOpen()) return;
-    const files = [...e.dataTransfer.files];
-    // The builder takes pictures (reference images) and .obj files (shapes) itself.
-    if (files.length && window.openplaneBuilder?.acceptDrop?.(files)) return;
+    const files = [...e.dataTransfer.files], held = [...e.dataTransfer.items].filter(i => i.kind === 'file').map(i => i.getAsFileSystemHandle?.());   // (only now: the list is gone after a wait)
+    // The builder takes pictures (reference images) and 3D models itself.
+    if (files.length && await window.openplaneBuilder?.acceptDrop?.(files, await Promise.all(held.map(h => h?.catch?.(() => null) ?? h)))) return;
     if (files.length) importFiles(files);
   });
 })();
 
 // ---------------------------------------------------------------- start
+watchBlender();
 window.addEventListener('hashchange', route);
 // The skip link moves keyboard focus to the screen without changing the address.
 document.querySelector('.skip-link')?.addEventListener('click', e => { e.preventDefault(); document.getElementById('main')?.focus(); });

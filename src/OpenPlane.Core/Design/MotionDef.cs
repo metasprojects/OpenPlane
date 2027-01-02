@@ -30,6 +30,9 @@ namespace OpenPlane.Core.Design
         /// <summary>The part of the driver's way it moves in (0 to 1), so a door can open before the leg comes; for speed, the two Mach numbers.</summary>
         public double From { get; set; }
         public double To { get; set; } = 1;
+        /// <summary>It is drawn at the far end of its way, as a landing gear leg is, down: with the driver at 1 it stays as drawn, at 0 it has moved.</summary>
+        public bool Reverse { get; set; }
+        public bool ShouldSerializeReverse() => Reverse;
         /// <summary>How long it takes over its whole way, at least (s).</summary>
         public double Seconds { get; set; } = 0.5;
         /// <summary>The builder: the shape it hangs on and moves with (a shape's id).</summary>
@@ -52,17 +55,24 @@ namespace OpenPlane.Core.Design
                 Axis = (axis.LengthSquared > 1e-12 ? axis.Normalized : new Math.Vec3(1, 0, 0)).ToArray(),
                 Amount = m.Driver == Spin ? In(m.Amount, -6000, 6000, 0) : m.Slide ? In(m.Amount, -20, 20, 0) : In(m.Amount, -360, 360, 0),
                 From = In(m.From, 0, speed ? 5 : 1, 0), To = In(m.To, 0, speed ? 6 : 1, 1), Seconds = In(m.Seconds, 0, 30, 0.5),
-                AttachedTo = m.AttachedTo, ParentMesh = m.ParentMesh,
+                Reverse = m.Reverse && !IsStick(m.Driver) && m.Driver != Spin && m.Driver != Tilt && m.Driver != None, AttachedTo = m.AttachedTo, ParentMesh = m.ParentMesh,
             };
             if (r.To - r.From < 0.01) r.To = r.From + 0.01;
             if (r.Amount == 0) r.Driver = None;
             return r.Driver == None && string.IsNullOrEmpty(r.AttachedTo) && r.ParentMesh == null ? null : r;
         }
 
+        public MotionDef Clone()
+        {
+            var c = (MotionDef)MemberwiseClone();
+            c.Pivot = (double[])Pivot.Clone(); c.Axis = (double[])Axis.Clone();
+            return c;
+        }
+
         /// <summary>The same movement on the other side of the plane. (The stick's roll and yaw work the other way round there.)</summary>
         public MotionDef Mirrored()
         {
-            var r = (MotionDef)MemberwiseClone();
+            var r = Clone();
             r.Pivot = new[] { -Pivot[0], Pivot[1], Pivot[2] };
             r.Axis = Slide ? new[] { -Axis[0], Axis[1], Axis[2] } : new[] { Axis[0], -Axis[1], -Axis[2] };
             if (Driver == Roll || Driver == Yaw) r.Amount = -Amount;

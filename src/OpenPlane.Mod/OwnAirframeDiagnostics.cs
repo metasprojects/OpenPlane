@@ -89,6 +89,7 @@ namespace OpenPlane.Mod
             _sb.Append($"[OwnDiag] {Name} t={t:0.00}: speed {v.magnitude:0} m/s, radar alt {_aircraft.radarAlt:0}, pitch {pitch:0} roll {roll:0} aoa {aoa:0.0}, " +
                        $"slip {slip:0.0}, input p{inp.pitch:0.00} r{inp.roll:0.00} y{inp.yaw:0.00} t{inp.throttle:0.00}, g {g:0.0}, disabled {_aircraft.disabled}");
             foreach (var p in _aircraft.pilots ?? new Pilot[0]) if (p != null) _sb.Append($", pilot hp {p.hitPoints:0}");
+            Rotor();
             var rt = GetComponent<OwnAirframeRuntime>();
             if (rt != null)
             {
@@ -113,6 +114,30 @@ namespace OpenPlane.Mod
                 _sb.Append($"; worst joint {worstName} {worst:0.000} m; surfaces: {string.Join(", ", surfaces)}");
             }
             Plugin.Log.LogInfo(_sb.ToString());
+        }
+
+        private RotorShaft[]? _shafts; private DuctedFan[]? _fans;
+
+        /// <summary>A helicopter: what turns its body about the balance point (kN·m: nose down, nose right, left roll), against its inertia (t·m²).</summary>
+        private void Rotor()
+        {
+            _shafts ??= GetComponentsInChildren<RotorShaft>(true); _fans ??= GetComponentsInChildren<DuctedFan>(true);
+            var rb = _aircraft!.rb; if (_shafts.Length == 0 || rb == null) return;
+            var t = rb.transform; var spin = t.InverseTransformDirection(rb.angularVelocity);
+            string F(Vector3 v, string f = "0.0") => $"({v.x.ToString(f)},{v.y.ToString(f)},{v.z.ToString(f)})";
+            _sb.Append($"; HELO {rb.mass:0} kg, inertia {F(rb.inertiaTensor / 1000f)}, turns {F(spin * Mathf.Rad2Deg)} deg/s");
+            foreach (var s in _shafts)
+            {
+                if (s == null || s.detached || s.unitPart == null || s.unitPart.rb == null || s.frameSamples < 1) { _sb.Append(", rotor off"); continue; }
+                float damp = s.angularSpeed * 0.5f * s.momentOfInertia / 1000f;
+                _sb.Append($", rotor {(s.unitPart.rb == rb ? "" : "on its own body ")}{s.currentThrust / 1000f:0.0} kN, {s.GetRPMRatio() * 100:0} %, collective {s.swashPlateCollective:0.00}, tilt {s.swashPlatePitch:0.00}/{s.swashPlateRoll:0.00}, " +
+                           $"turns it {F(t.InverseTransformDirection(s.forceAndTorque.torque / s.frameSamples) / 1000f)}, damps ({-damp * spin.x:0.0},{-damp * spin.z:0.0}), blades {string.Join("/", (s.rotors ?? new SwashRotor[0]).Where(r => r != null).Select(r => (r.flapAngle * Mathf.Rad2Deg).ToString("0.0")))}");
+            }
+            foreach (var f in _fans)
+            {
+                if (f == null || f.unitPart == null || f.thrustVector == null) continue;
+                _sb.Append($", fan {f.currentThrust / 1000f:0.0} kN turns it {F(t.InverseTransformDirection(Vector3.Cross(f.thrustVector.position - rb.worldCenterOfMass, f.thrustVector.forward * f.currentThrust)) / 1000f)}{(f.unitPart.rb == rb ? "" : " (own body)")}");
+            }
         }
     }
 

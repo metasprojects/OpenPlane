@@ -2,6 +2,8 @@
 // hatches, control-surface gaps, touched-up paint, oil and soot, and the service lettering of a military jet. It is drawn into
 // the paint sheet, over whatever colours are there. No three.js here, so node can run it too.
 import { noise } from './camo.js';
+import { buildWing } from './geometry.js';
+import { hasStations } from './wingstations.js';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -118,6 +120,7 @@ export function skinAt(net, u, v, pu, pv, wideHere, o, out) {
     if (rim > line * bold) { line = Math.max(line, rim); bold = 0.8; }
     if (net.walk && !side) foot = smooth(1.5, 0.1, u) * smooth(0.12, 0.3, q) * smooth(0.85, 0.6, q);
   }
+  out.wing = wing ? 1 : 0; out.front = wing ? q * wideHere : u; out.back = wing ? (1 - q) * wideHere : net.long - u;
   out.line = line; out.bold = bold; out.screw = screw * (0.35 + 0.65 * bold); out.tone = tone; out.smear = smear; out.patch = cell.patch; out.edge = edge; out.foot = foot; out.nose = net.nose ? clamp((net.nose - u) / px + 0.5, 0, 1) : 0;
   return out;
 }
@@ -145,10 +148,21 @@ export function netsFor(spec, size, o = USUAL) {
   return nets;
 }
 
-/** Turns a colour into the same paint with the skin drawn on it. `hot`: soot, 0..1; `up`: how much the skin faces the sky. */
-export function shadeSkin(c, s, x, y, z, up, hot, o) {
-  const w = o.wear;
+/** How bright the drawn lines leave the paint (1: as it was): seams, screws, and the panels' own slightly different greys. */
+export function lineShade(s, o) {
   let k = 1 + s.tone * o.tone;
+  if (s.edge > 0) k *= 1 - 0.17 * s.edge;
+  if (s.nose > 0) k *= 1 - 0.09 * s.nose;
+  return k * (1 - s.line * (s.bold ?? 1) * o.dark) * (1 - s.screw * 0.26);
+}
+
+/** How deep the skin is cut there, 0..1: what the light catches. */
+export const lineDepth = s => Math.min(1, Math.max(s.line * (0.45 + 0.55 * (s.bold ?? 1)), s.screw * 0.45));
+
+/** What weather and use do to the paint: `out` gets how bright they leave its red, green and blue. `hot`: soot, 0..1; `up`: how much the skin faces the sky. */
+export function wearShade(out, s, x, y, z, up, hot, o) {
+  const w = o.wear;
+  let k = 1;
   // Paint fades unevenly: wide soft clouds, smaller ones in them, and a grain that keeps it from looking like plastic.
   k += ((noise(x * 0.9 + 3, y * 0.9, z * 0.55, 11) - 0.5) * 0.13 + (noise(x * 3.1, y * 3.1, z * 1.7, 23) - 0.5) * 0.075 + (noise(x * 24, y * 24, z * 19, 31) - 0.5) * 0.022) * w;
   // Rubbed and touched up by hand: blots of fresher, darker paint that keep to no seam, most where people work on it.
@@ -161,14 +175,16 @@ export function shadeSkin(c, s, x, y, z, up, hot, o) {
   k *= 1 - streak * 0.11 * w * (up < 0.2 ? 1.3 : 0.7);
   if (s.foot > 0) k *= 1 - s.foot * 0.17 * w * smooth(0.35, 0.7, noise(x * 5, y * 5, z * 5, 63));
   if (hot > 0) k *= 1 - 0.6 * hot * (0.55 + 0.45 * noise(x * 4, y * 4, z * 0.8, 77));
-  if (s.edge > 0) k *= 1 - 0.17 * s.edge;
-  if (s.nose > 0) k *= 1 - 0.09 * s.nose;
-  k *= 1 - s.line * (s.bold ?? 1) * o.dark;
-  k *= 1 - s.screw * 0.26;
-  for (let i = 0; i < 3; i++) c[i] = clamp(c[i] * k, 0, 255);
   // Old oil is brown, not grey.
   const brown = (s.smear * 0.04 + streak * 0.03 + hot * 0.06) * w;
-  c[2] *= 1 - brown; c[1] *= 1 - brown * 0.45;
+  out[0] = k; out[1] = k * (1 - brown * 0.45); out[2] = k * (1 - brown);
+  return out;
+}
+
+/** Turns a colour into the same paint with the skin and its wear drawn on it. */
+export function shadeSkin(c, s, x, y, z, up, hot, o) {
+  const k = lineShade(s, o), w = wearShade([1, 1, 1], s, x, y, z, up, hot, o);
+  for (let i = 0; i < 3; i++) c[i] = clamp(c[i] * k * w[i], 0, 255);
   return c;
 }
 
@@ -176,8 +192,8 @@ export function shadeSkin(c, s, x, y, z, up, hot, o) {
  * The service lettering of a combat plane, found from its parts: { text or sign, at (a point of the skin), normal, up, h (metres
  * high), color }. `hit(origin, direction)` finds the skin.
  */
-export function serviceMarks(spec, hit, { color = '#23272b', number = '05', unit = 'MP' } = {}) {
-  const out = [], red = '#8f2a22';
+export function serviceMarks(spec, hit, { color = '#23272b', number = '05', unit = 'MP', badge = false, fine = Infinity } = {}) {
+  const out = [], red = '#8f2a22', type = /^[A-Z]{1,4}-?\d{1,3}[A-Z]?\b/i.exec(spec.name || '')?.[0].toUpperCase();   // the plane's own designation, as far as its name has one
   // Details on the skin, such as a gun's mouth: lettering moves down past them instead of running over them.
   const fitted = (spec.shapes || []).filter(s => !s.interior && Array.isArray(s.vertices) && s.vertices.length).map(s => {
     const p = s.position || [0, 0, 0], k = s.scale || [1, 1, 1];
@@ -185,65 +201,101 @@ export function serviceMarks(spec, hit, { color = '#23272b', number = '05', unit
     return { x: Math.abs(p[0]), y: p[1], z: p[2], long: reach[2], wide: Math.max(reach[0], reach[1]) };
   }).filter(s => s.long < 1);
   const inTheWay = (at, h, long) => fitted.some(s => Math.abs(Math.abs(at[0]) - s.x) < s.wide + 0.15 && Math.abs(at[1] - s.y) < s.wide + h / 2 + 0.02 && Math.abs(at[2] - s.z) < s.long + long / 2);
-  // A big sign or number on a sharp edge would fold over it: it moves up or down, whichever is nearer, to where the skin is flat enough.
-  const flat = (z, y, tall, key) => {
-    const on = [0, 0.5, -0.5].map(k => hit([4, y + k * tall, z], [-1, 0, 0])), n = on[0]?.normal;
-    return on.every(p => p && p.key === key && p.normal[0] * n[0] + p.normal[1] * n[1] + p.normal[2] * n[2] > 0.9);
+  // A big sign or number on a sharp edge would fold over it: it moves up or down, whichever is nearer, to where the skin is flat enough from one
+  // end of it to the other (the edge ahead of a wing climbs across a long line of words) and no detail is in the way, or to the best place there is.
+  const flat = (z, y, tall, long, key, from) => {
+    // A thin edge may lie between the sign's rim and its middle: looked at every 4 cm.
+    const n = hit([from, y, z], [-1, 0, 0])?.normal, rows = Math.max(2, Math.ceil(tall / 0.04));
+    let least = n ? 1 : -1;
+    for (const e of [0, 0.5, -0.5]) for (let i = 0; i <= rows && least > -1; i++) { const p = hit([from, y + (i / rows - 0.5) * tall, z + e * long], [-1, 0, 0]); least = Math.min(least, p && p.key === key ? p.normal[0] * n[0] + p.normal[1] * n[1] + p.normal[2] * n[2] : -1); }
+    return least;
   };
-  const side = (z, y, opts) => {
-    const tall = opts.h || 0.05;
-    let h = hit([4, y, z], [-1, 0, 0]);
-    if (h && tall > 0.1 && !flat(z, y, tall, h.key)) for (let off = 0.03; off < 0.5; off += 0.03) { const to = [y + off, y - off].find(v => flat(z, v, tall, h.key)); if (to !== undefined) { y = to; h = hit([4, y, z], [-1, 0, 0]); break; } }
-    const long = opts.text ? Math.max(...opts.text.split('|').map(t => t.length)) * tall / opts.text.split('|').length * 0.75 : tall;
-    for (let down = 0.04; h && down <= 0.32 && inTheWay(h.point, tall, long); down += 0.04) h = hit([4, y - down, z], [-1, 0, 0]);
+  const side = (z, y, opts, top = Infinity, from = 4) => {   // top: nothing of it above this height (the canopy would lie over it); from: how far out to look from
+    const tall = opts.h || 0.05, long = opts.text ? Math.max(...opts.text.split('|').map(t => t.length)) * tall / opts.text.split('|').length * 0.75 : tall;
+    let h = hit([from, y, z], [-1, 0, 0]);
+    if (h && tall > 0.1) {
+      const good = v => { const p = v + tall / 2 <= top && hit([from, v, z], [-1, 0, 0]); return p ? flat(z, v, tall, long, h.key, from) - (inTheWay(p.point, tall, long) ? 1 : 0) : -2; };
+      let best = good(y), to = y;
+      for (let off = 0.03; off < 0.5 && best <= 0.9; off += 0.03) for (const v of [y + off, y - off]) { const f = good(v); if (f > best + 0.02) { best = f; to = v; } if (best > 0.9) break; }
+      if (to !== y) h = hit([from, to, z], [-1, 0, 0]);
+    } else for (let down = 0.04; h && down <= 0.32 && inTheWay(h.point, tall, long); down += 0.04) h = hit([from, y - down, z], [-1, 0, 0]);
     if (h && Math.abs(h.normal[0]) > 0.25) out.push({ at: h.point, normal: h.normal, up: [0, 1, 0], h: 0.05, color, mirror: true, ...opts });
   };
-  const top = (x, z, opts) => { const h = hit([x, 5, z], [0, -1, 0]); if (h) out.push({ at: h.point, normal: h.normal, up: [0, 0, 1], h: 0.05, color, mirror: true, ...opts }); };
+  // From above: a place where the whole line lies on one flat piece of skin, up to 40 cm further out (not across the foot of a fin), or none.
+  const level = (x, z, { h = 0.05, text = '' }) => {
+    const rows = text.split('|'), wide = Math.max(...rows.map(t => t.length)) * h / rows.length * 0.375;
+    const p = [[0, 0], [-wide, 0], [wide, 0], [-wide / 2, 0], [wide / 2, 0]].map(([a]) => hit([x + a, 5, z], [0, -1, 0]));
+    return p[0] && p.every(q => q && q.normal[0] * p[0].normal[0] + q.normal[1] * p[0].normal[1] + q.normal[2] * p[0].normal[2] > 0.9 && Math.abs(q.point[1] - p[0].point[1]) < 0.03 + wide * 0.8) ? p[0] : null;
+  };
+  const top = (x, z, opts) => { let h = null; for (let out = 0; out < 0.41 && !h; out += 0.05) h = level(x + Math.sign(x) * out, z, opts); if (h) out.push({ at: h.point, normal: h.normal, up: [0, 0, 1], h: 0.05, color, mirror: true, ...opts }); };
   const under = (x, z, opts) => { const h = hit([x, -5, z], [0, 1, 0]); if (h) out.push({ at: h.point, normal: h.normal, up: [0, 0, 1], h: 0.05, color, mirror: true, ...opts }); };
   const c = spec.cockpit, eye = c?.eye || (c && [c.position[0], c.position[1] + 0.7, c.position[2]]);
   if (eye) {
     // Counted from the body's edge beside the pilot, wherever they sit.
     const rim = hit([0.4, eye[1], eye[2]], [0, -1, 0]), edge = rim && rim.point[1] > eye[1] - 0.9 ? rim.point[1] : eye[1] - 0.5;
-    side(eye[2] + 0.55, edge - 0.12, { sign: 'rescue', h: 0.16, color: '#c9a227' });
-    side(eye[2] + 0.02, edge - 0.10, { sign: 'seat', h: 0.20, color: red });
-    side(eye[2] - 0.55, edge - 0.12, { text: 'CANOPY JETTISON|PUSH TO OPEN DOOR|PULL HANDLE 2 M', h: 0.13 });
-    side(eye[2] + 1.35, edge - 0.30, { text: 'NO STEP', h: 0.045 });
+    side(eye[2] + 0.55, edge - 0.12, { sign: 'rescue', h: 0.16, color: '#c9a227' }, edge);
+    side(eye[2] + 0.02, edge - 0.10, { sign: 'seat', h: 0.20, color: red }, edge);
+    side(eye[2] - 0.55, edge - 0.12, { text: 'CANOPY JETTISON|PUSH TO OPEN DOOR|PULL HANDLE 2 M', h: 0.13 }, edge);
+    // The squadron's badge, if it has one, stands below the windscreen.
+    if (badge) side(eye[2] + 1.45, edge - 0.27, { sign: 'badge', h: 0.30, color: '#1c2b47' }, edge - 0.06); else side(eye[2] + 1.35, edge - 0.30, { text: 'NO STEP', h: 0.045 });
     side(eye[2] + 2.0, edge - 0.55, { text: 'STATIC PORT|KEEP CLEAN|DO NOT PAINT', h: 0.085 });
-    side(eye[2] + 2.85, edge - 0.62, { text: 'CAUTION|RADIATION HAZARD', h: 0.07, color: red });
+    if (spec.sensors?.radar !== false) side(eye[2] + 2.85, edge - 0.62, { text: 'CAUTION|RADIATION HAZARD', h: 0.07, color: red });
     side(eye[2] + 0.95, edge - 0.55, { text: number, h: 0.34, bold: true });
   }
   for (const w of spec.wings || []) {
     const root = w.root, sweep = Math.tan((w.sweep_deg || 0) * Math.PI / 180), a = (w.dihedral_deg || 0) * Math.PI / 180;
     if (!root || !w.span) continue;
     const chord = s => w.root_chord + (w.tip_chord - w.root_chord) * s;
+    // A wing with points along it has its own outline: a share of its length lies on one of its panels.
+    const pieces = hasStations(w) ? buildWing(w).filter(p => !/ \(left\)$/.test(p.name || '')) : null, mid = (p, end) => [0, 1, 2].map(k => (p[`${end}_leading`][k] + p[`${end}_trailing`][k]) / 2);
+    const longs = pieces?.map(p => { const a = mid(p, 'root'), b = mid(p, 'tip'); return Math.hypot(b[0] - a[0], b[1] - a[1]); }), whole = longs?.reduce((t, v) => t + v, 0);
+    const onPiece = (s, f) => {
+      let i = 0, left = s * whole; while (i + 1 < pieces.length && left > longs[i]) left -= longs[i++];
+      const p = pieces[i], t = left / Math.max(1e-6, longs[i]), at = end => p.root_leading.map((_, k) => { const a = p[`root_${end}`][k]; return a + (p[`tip_${end}`][k] - a) * t; }), a = at('leading'), b = at('trailing');
+      return a.map((v, k) => v + (b[k] - v) * f);
+    };
     if (Math.abs(w.dihedral_deg || 0) < 25 && !w.vertical) {
-      const at = (s, f) => [root[0] + w.span * s * Math.cos(a), root[2] - w.span * s * sweep - chord(s) * f];
+      const at = (s, f) => { if (pieces) { const q = onPiece(s, f); return [q[0], q[2]]; } return [root[0] + w.span * s * Math.cos(a), root[2] - w.span * s * sweep - chord(s) * f]; };
       for (const s of [0.2, 0.55, 0.85]) { const [x, z] = at(s, 0.66); top(x, z, { text: 'NO STEP', h: 0.05 }); }
       for (const s of [0.3, 0.7]) { const [x, z] = at(s, 0.86); top(x, z, { text: 'NO PUSH', h: 0.045 }); }
       if (w.span > 3) { let [x, z] = at(0.12, 0.35); top(x, z, { text: 'FUEL JP-8|PRESSURE FILL', h: 0.09 }); [x, z] = at(0.5, 0.4); under(x, z, { text: 'HOIST POINT', h: 0.045 }); [x, z] = at(0.32, 0.5); under(x, z, { text: 'JACK HERE|MAX 90 KN', h: 0.09, color: red }); }
     } else {
       // A fin: the unit's letters, the number and the maker's plate on its outer side.
       const t = w.vertical ? Math.PI / 2 - Math.abs(a) : Math.abs(a), sy = Math.sign(w.dihedral_deg || 1) * (w.vertical && w.dihedral_deg < 0 ? -1 : 1);
-      const at = (s, f) => [root[0] + w.span * s * Math.cos(t), root[1] + w.span * s * Math.sin(t) * sy, root[2] - w.span * s * sweep - chord(s) * f];
+      const at = (s, f) => pieces ? onPiece(s, f) : [root[0] + w.span * s * Math.cos(t), root[1] + w.span * s * Math.sin(t) * sy, root[2] - w.span * s * sweep - chord(s) * f];
       if (w.span < 1.5) continue;
       const mark = (s, f, o) => {
         const p = at(s, f), n = [Math.sin(t), -Math.cos(t) * sy, 0], h = hit(p.map((v, i) => v + n[i] * 0.8), n.map(v => -v));
         if (h) out.push({ at: h.point, normal: h.normal, up: [0, 1, 0], h: 0.05, color, mirror: true, ...o });
       };
-      mark(0.56, 0.36, { text: unit, h: 0.52, bold: true }); mark(0.31, 0.42, { text: `OP-25|${number.padStart(4, '0')}`, h: 0.24 }); mark(0.2, 0.85, { text: 'NO PUSH', h: 0.045 });
+      // (On a small fin the letters are smaller, and far enough back to stay off its leading edge.)
+      const c = chord(0.56), h = Math.min(0.52, 0.36 * c); mark(0.56, Math.min(0.5, Math.max(0.36, (h * 0.62 + sweep * h / 2 + 0.05) / c)), { text: unit, h, bold: true }); mark(0.31, 0.42, { text: `${type ? type + '|' : ''}${number.padStart(4, '0')}`, h: type ? 0.24 : 0.12 }); mark(0.2, 0.85, { text: 'NO PUSH', h: 0.045 });
     }
   }
+  const props = (spec.engines || []).length > 0 && spec.engines.every(e => e.type === 'prop');
   for (const e of spec.engines || []) {
-    const [x, , z] = e.position;
+    const [x, y, z] = e.position;
+    // (A propeller's engine has its doors and its heat behind it in the cowl, and the danger is ahead.)
+    if (e.type === 'prop') { if (Math.abs(x) < 0.3) side(z - 0.95, y - 0.14, { sign: 'propeller', h: 0.12, color: red }); under(x + 0.05, z - 1.5, { text: 'ENGINE ACCESS|OPEN BEFORE RUN', h: 0.09 }); continue; }
     under(x + 0.05, z + 1.9, { text: 'ENGINE ACCESS|OPEN BEFORE RUN', h: 0.09 }); under(x + 0.3, z + 0.7, { text: 'HOT', h: 0.07, color: red }); top(x + 0.1, z + 1.3, { text: 'FIRE ACCESS', h: 0.05, color: red });
   }
   for (const f of spec.fuselages || []) {
     if (!f.open_nose || !(f.rings || []).length) continue;
     const r = f.rings.reduce((p, q) => (q.z > p.z ? q : p)), back = Math.min(0, ...(r.points || []).map(p => p[2] || 0)), z = r.z + f.position[2] + Math.min(-0.75, back - 0.3), ys = (r.points || []).map(p => p[1]), y = r.y + f.position[1] + (ys.length ? (Math.min(...ys) + Math.max(...ys)) / 2 : 0);
-    side(z, y + 0.1, { sign: 'intake', h: 0.2, color: red }); side(z - 1.5, y, { text: 'GROUND HERE', h: 0.045 });
+    // (Looked at from beyond the duct's own outer wall: from nearer, an engine far out on the wing would get them on the cone inside it.)
+    const wall = Math.abs(f.position[0]) + Math.max(0, ...f.rings.map(q => (q.points?.length ? Math.max(...q.points.map(p => Math.abs(p[0]))) : (q.width || 0) / 2))), from = Math.max(4, wall + 0.5);
+    if (!props) side(z, y + 0.1, { sign: 'intake', h: 0.2, color: red }, Infinity, from); side(z - 1.5, y, { text: 'GROUND HERE', h: 0.045 }, Infinity, from);
   }
   for (const g of spec.gear || []) under(g.position[0], g.position[2] + 0.35, { text: g.kind === 'nose' ? 'TIRE 2.4 MPA' : 'TIRE 2.1 MPA|N2 ONLY', h: g.kind === 'nose' ? 0.045 : 0.09 });
-  return out;
+  return readable(out, fine);
+}
+
+/**
+ * Only lettering that can be read on a sheet with `fine` pixels a metre: letters of fewer than 16 pixels are made larger, by half at most, and words that
+ * stay under 13 pixels are left out (on the plane they would be a smear).
+ */
+export function readable(marks, fine) {
+  return marks.flatMap(m => { const px = m.text ? m.h / m.text.split('|').length * fine : 99, k = px < 16 ? Math.min(1.5, 16 / px) : 1; return px * k < 13 ? [] : k > 1 ? [{ ...m, h: m.h * k }] : [m]; });
 }
 
 /** Draws a mark: { canvas, ratio (width for a height of 1) }. `make(w, h)` gives a canvas. */
@@ -270,10 +322,26 @@ export function drawMark(m, make, high = 128) {
     say(g, 'DANGER', w / 2, high * 0.16, high * 0.17, '#e8e6df'); say(g, 'EJECTION', w / 2, high * 0.34, high * 0.115, '#e8e6df'); say(g, 'SEAT', w / 2, high * 0.48, high * 0.115, '#e8e6df');
     return { canvas: c, ratio: 1.15 };
   }
-  // A jet intake: the warning in a frame with an arrow at the opening.
+  if (m.sign === 'badge') {
+    // A training squadron's badge of our own: a small round bird with its tail up, over two lines of air, looking ahead on both sides.
+    const c = make(high, high), g = c.getContext('2d'), s = high / 100, light = '#e9ebe8', warm = '#8a4a22', disc = (x, y, r, col) => { g.fillStyle = col; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); };
+    if (m.flip) { g.translate(high, 0); g.scale(-1, 1); }
+    g.scale(s, s); disc(50, 50, 49, m.color); disc(50, 50, 45, light); disc(50, 50, 41.5, m.color); disc(50, 50, 39, '#8fb4cc');
+    g.strokeStyle = light; g.lineWidth = 3; g.lineCap = 'round';
+    for (const [x, y, w] of [[18, 70, 44], [30, 78, 36]]) { g.beginPath(); g.moveTo(x, y); g.lineTo(x + w, y); g.stroke(); }
+    g.fillStyle = warm; g.beginPath(); g.moveTo(34, 50); g.lineTo(17, 24); g.lineTo(28, 21); g.lineTo(44, 42); g.fill();            // the tail, cocked up
+    g.beginPath(); g.ellipse(49, 52, 20, 14.5, -0.12, 0, Math.PI * 2); g.fill(); disc(65, 41, 10.5, warm);                      // body and head
+    g.fillStyle = '#f0d9b0'; g.beginPath(); g.ellipse(55, 57, 12, 8, -0.25, 0, Math.PI * 2); g.fill();                         // the pale breast
+    g.fillStyle = '#5b2f14'; g.beginPath(); g.moveTo(55, 47); g.quadraticCurveTo(42, 40, 27, 53); g.quadraticCurveTo(42, 60, 55, 47); g.fill();   // the wing
+    g.fillStyle = '#23272b'; g.beginPath(); g.moveTo(74, 37.5); g.lineTo(87, 38); g.lineTo(74.5, 42.5); g.fill();                  // the beak
+    g.strokeStyle = '#f0d9b0'; g.lineWidth = 2; g.beginPath(); g.moveTo(59, 36); g.lineTo(71, 35.5); g.stroke(); disc(68, 39.5, 1.9, '#16181a');
+    g.strokeStyle = '#23272b'; g.lineWidth = 2; for (const x of [47, 54]) { g.beginPath(); g.moveTo(x, 65); g.lineTo(x - 1, 70); g.stroke(); }
+    return { canvas: c, ratio: 1 };
+  }
+  // A jet intake or a propeller: the warning in a frame with an arrow at it.
   const w = high * 2.1, c = make(Math.round(w), high), g = c.getContext('2d');
   g.fillStyle = m.color; g.beginPath(); g.moveTo(2, 2); g.lineTo(w * 0.8, 2); g.lineTo(w - 2, high / 2); g.lineTo(w * 0.8, high - 2); g.lineTo(2, high - 2); g.fill();
-  say(g, 'DANGER', w * 0.42, high * 0.34, high * 0.30, '#e8e6df'); say(g, 'JET INTAKE', w * 0.42, high * 0.68, high * 0.24, '#e8e6df');
+  say(g, 'DANGER', w * 0.42, high * 0.34, high * 0.30, '#e8e6df'); say(g, m.sign === 'propeller' ? 'PROPELLER' : 'JET INTAKE', w * 0.42, high * 0.68, high * 0.24, '#e8e6df');
   return { canvas: c, ratio: 2.1 };
 }
 

@@ -30,7 +30,10 @@ namespace OpenPlane.Core.Builder
         private readonly double[] _eye;
         private readonly List<(string id, string name, string material, KitMesh mesh)> _parts = new List<(string, string, string, KitMesh)>();
 
-        public CockpitFittings(PlaneSpec s, double[] eye) { _s = s; _eye = eye; }
+        /// <summary>In front of every name: the second seat's parts are told apart by it.</summary>
+        private readonly string _of;
+
+        public CockpitFittings(PlaneSpec s, double[] eye, string of = "") { _s = s; _eye = eye; _of = of; }
 
         private KitMesh Part(string id, string name, string material)
         {
@@ -52,7 +55,7 @@ namespace OpenPlane.Core.Builder
                     var c = Colours[material];
                     _s.Materials.Add(new MaterialDef { Id = material, Name = c.name, Color = new[] { c.r, c.g, c.b, 1.0 }, Metallic = c.metal, Smoothness = c.smooth });
                 }
-                _s.Shapes.Add(mesh.ToShape(idPrefix + id, name, _eye, material));
+                _s.Shapes.Add(mesh.ToShape(idPrefix + id, _of.Length == 0 ? name : _of + char.ToLowerInvariant(name[0]) + name.Substring(1), _eye, material));
             }
         }
 
@@ -159,7 +162,8 @@ namespace OpenPlane.Core.Builder
         /// <see cref="EndPanel"/>, from the body itself. <paramref name="inner"/>: half the board's width at its foot;
         /// <paramref name="under"/>, <paramref name="end"/>: how far the shield's underside lies below its top, at the board and at its far end.
         /// </summary>
-        public void Cowl(CockpitRoom room, Skin.CockpitOpening o, double wall, double top, double bottom, double face, double half, double inner, double k, double under, double end, System.Func<double, double, double> drop)
+        /// <param name="nose">False for a panel with a seat ahead of it instead of the nose: only the quarter panels.</param>
+        public void Cowl(CockpitRoom room, Skin.CockpitOpening o, double wall, double top, double bottom, double face, double half, double inner, double k, double under, double end, System.Func<double, double, double> drop, bool nose = true)
         {
             double ex = _eye[0], ey = _eye[1], ez = _eye[2], edge = System.Math.Min(0.40, System.Math.Min(o.X1 - ex, ex - o.X0) - 0.004);
             if (edge < 0.15) return;
@@ -172,17 +176,51 @@ namespace OpenPlane.Core.Builder
             double Under(double z) => top - k * (under + (end - under) * System.Math.Max(0, System.Math.Min(1, (z - face) / (0.17 * k))));
             double z0 = face + 0.012, z1 = face + 0.62, sill = Sill(z0);
             while (z1 > face + 0.25 && o.SkinAt(ex, ez + z1) == null) z1 -= 0.05;
-            if (sill < Under(z0) - 0.04)
+            if (nose && sill < Under(z0) - 0.04)
             {
                 bool roofed = !double.IsPositiveInfinity(room.Half(-0.10, 0.20));
                 const int Long = 14, Round = 18;
                 var rows = new List<Math.Vec3[]>();
-                for (int i = 0; i <= Long; i++)
+                // Ahead of the opening it lies on the skin as far out as the glass stands, so its edge runs under the canopy's rail and not across the nose.
+                double hole = o.Z1 - ez;
+                double Skin(double x, double z) => (o.SkinAt(ex + x, ez + z) ?? double.NaN) - ey;
+                double Foot(double z)
                 {
-                    double t = i / (double)Long, z = z0 + (z1 - z0) * t, low = Sill(z), mid = (o.SkinAt(ex, ez + z) ?? ey + low) - ey, fall = System.Math.Max(0, (t - 0.28) / 0.72);
+                    double x = System.Math.Min(edge, 0.12);
+                    for (int i = 0; i < 6; i++)
+                    {
+                        double y = System.Math.Min(Skin(-x, z), Skin(x, z));
+                        if (double.IsNaN(y)) return 0;
+                        double now = System.Math.Min(room.Half(y + 0.03, z), 0.48);
+                        if (System.Math.Abs(now - x) < 0.002) return now;
+                        x = now;
+                    }
+                    return x;
+                }
+                while (roofed && z1 > hole + 0.06 && (double.IsPositiveInfinity(room.Half(Skin(0, z1) + 0.03, z1)) || Foot(z1) < 0.06)) z1 -= 0.02;
+                var along = Enumerable.Range(0, Long + 1).Select(i => z0 + (z1 - z0) * i / Long).ToList();
+                if (hole > z0 + 0.01 && hole < z1 - 0.01) { along.RemoveAll(z => System.Math.Abs(z - hole) < 0.012); along.Add(hole - 0.004); along.Add(hole + 0.004); along.Sort(); }
+                foreach (double z in along)
+                {
+                    double t = (z - z0) / (z1 - z0), low = Sill(z), mid = (o.SkinAt(ex, ez + z) ?? ey + low) - ey, fall = System.Math.Max(0, (t - 0.28) / 0.72);
                     double high = System.Math.Max(mid + 0.012, Under(z) + (mid + 0.012 - Under(z)) * fall * fall * (3 - 2 * fall));
                     while (roofed && high > mid + 0.012 && double.IsPositiveInfinity(room.Half(high + 0.02, z))) high -= 0.02;
                     double wide = System.Math.Min(edge + 0.005, half * k + 0.03) - 0.10 * fall;
+                    if (roofed && z > hole && Foot(z) is double stands && stands > 0.03)
+                    {
+                        // (The last row goes under the skin, and so does every row's edge.)
+                        double side = System.Math.Min(Skin(-stands, z), Skin(stands, z)); bool tip = z >= along[along.Count - 1] - 1e-9;
+                        rows.Add(Enumerable.Range(0, Round + 1).Select(n =>
+                        {
+                            double a = System.Math.PI * n / Round, c = System.Math.Cos(a), x = System.Math.Sign(c) * System.Math.Pow(System.Math.Abs(c), 0.42) * stands, on = Skin(x, z);
+                            if (double.IsNaN(on)) on = side;
+                            double y = side + (high - side) * System.Math.Pow(System.Math.Max(0, System.Math.Sin(a)), 0.62);
+                            if (z < face + 0.20 * k) y = System.Math.Min(y, Under(z) + k * drop(System.Math.Abs(x) / k, half));
+                            y = tip || n == 0 || n == Round ? on - 0.012 : System.Math.Max(y, on + 0.004);
+                            return new Math.Vec3(System.Math.Sign(x) * System.Math.Min(System.Math.Abs(x), room.Half(System.Math.Max(y, on + 0.03), z)), y, z);
+                        }).ToArray());
+                        continue;
+                    }
                     rows.Add(Enumerable.Range(0, Round + 1).Select(n =>
                     {
                         double a = System.Math.PI * n / Round, c = System.Math.Cos(a), y = low + (high - low) * System.Math.Pow(System.Math.Max(0, System.Math.Sin(a)), 0.62), x = System.Math.Pow(System.Math.Abs(c), 0.42) * wide;
@@ -315,8 +353,8 @@ namespace OpenPlane.Core.Builder
             Say("EMERG JETT", x, y - 0.0520, face - 0.004, 0.0044);
         }
 
-        /// <summary>The hook and brake handles at the panel's right edge.</summary>
-        public void HandlePanel(double x, double y, double face)
+        /// <summary>The hook and brake handles at the panel's right edge, with three toggles; <paramref name="live"/> leaves the places of those free for switches that work.</summary>
+        public void HandlePanel(double x, double y, double face, bool live = false)
         {
             Dark.Box(x, y, face - 0.0005, 0.070, 0.112, 0.007, 0.002);
             Hazard(x + 0.014, y + 0.012, face - 0.003, 0.028, 0.066);
@@ -324,8 +362,13 @@ namespace OpenPlane.Core.Builder
             Steel.Tube(0.0036, 8, new[] { x + 0.014, y + 0.032, face - 0.004 }, new[] { x + 0.014, y + 0.030, face - 0.040 });
             h.Box(x + 0.014, y + 0.024, face - 0.044, 0.017, 0.040, 0.011, 0.004);
             Say("HOOK", x + 0.014, y - 0.029, face - 0.004, 0.0056);
-            for (int i = 0; i < 3; i++) { Steel.Round(x - 0.020, y + 0.036 - i * 0.032, face - 0.005, 0.0046, 0.004, 'z', sides: 10); Keys.Round(x - 0.020, y + 0.040 - i * 0.032, face - 0.013, 0.0017, 0.016, 'z', 0.0026, 8, tilt: 25); }
-            Say("PARK", x - 0.020, y + 0.0505, face - 0.004, 0.0044); Say("PROBE", x - 0.018, y + 0.0185, face - 0.004, 0.0044); Say("ECM", x - 0.020, y - 0.0135, face - 0.004, 0.0044); Say("OFF", x - 0.020, y - 0.0420, face - 0.004, 0.0044);
+            if (!live)
+            {
+                for (int i = 0; i < 3; i++) { Steel.Round(x - 0.020, y + 0.036 - i * 0.032, face - 0.005, 0.0046, 0.004, 'z', sides: 10); Keys.Round(x - 0.020, y + 0.040 - i * 0.032, face - 0.013, 0.0017, 0.016, 'z', 0.0026, 8, tilt: 25); }
+                Say("PARK", x - 0.020, y + 0.0505, face - 0.004, 0.0044); Say("PROBE", x - 0.018, y + 0.0185, face - 0.004, 0.0044); Say("ECM", x - 0.020, y - 0.0135, face - 0.004, 0.0044); Say("OFF", x - 0.020, y - 0.0420, face - 0.004, 0.0044);
+                return;
+            }
+            Say("ENG", x - 0.020, y + 0.0505, face - 0.004, 0.0044); Say("RADAR", x - 0.018, y + 0.0185, face - 0.004, 0.0044); Say("LIGHTS", x - 0.018, y - 0.0135, face - 0.004, 0.0044); Say("OFF", x - 0.020, y - 0.0420, face - 0.004, 0.0044);
         }
 
         /// <summary>A row of round guarded buttons (which engine burns, which pylon drops), each with its name.</summary>
@@ -347,11 +390,16 @@ namespace OpenPlane.Core.Builder
             // Its housing is sunk in the hood; solid cheeks carry the glass.
             Math.Vec3[] Row(double z, double head, double w) => new[] { new Math.Vec3(-w, shieldTop - 0.040, z), new Math.Vec3(w, shieldTop - 0.040, z), new Math.Vec3(w, shieldTop + head, z), new Math.Vec3(-w, shieldTop + head, z) };
             double body = half + 0.003;
-            Dark.Loft(new[] { Row(glassZ - 0.033, -0.002, body), Row(glassZ - 0.005, 0.012, body), Row(glassZ + 0.115, 0.012, body), Row(glassZ + 0.195, -0.012, body * 0.85) });
+            // Its top falls away with the pilot's look over the nose: level, it stood in the way from 9 degrees down.
+            const double near = 0.010, far = -0.009;
+            double Lid(double ahead) => shieldTop + near + (far - near) * (ahead + 0.005) / 0.120;
+            Dark.Loft(new[] { Row(glassZ - 0.033, -0.002, body), Row(glassZ - 0.005, near, body), Row(glassZ + 0.115, far, body), Row(glassZ + 0.195, -0.026, body * 0.85) });
             var cheek = new[] { (shieldTop, glassZ - 0.017), (shieldTop, glassZ + 0.105), (shieldTop + 0.030, glassZ + 0.095), (glassY + 0.030, glassZ + 0.017), (glassY + 0.030, glassZ - 0.005) };
             foreach (int s in new[] { -1, 1 })
                 Dark.Loft(new[] { -0.003, 0.003 }.Select(w => cheek.Select(p => new Math.Vec3(s * (half + 0.004) + w, p.Item1, p.Item2)).ToArray()).ToList());
-            Steel.Round(0, shieldTop + 0.013, glassZ + 0.040, width * 0.30, 0.004, 'y', sides: 24);
+            // The lens lies in that slope.
+            Steel.Loft(new[] { -0.002, 0.0012 }.Select(h => Enumerable.Range(0, 24).Select(i => i * System.Math.PI / 12).Select(a => (x: System.Math.Cos(a) * width * 0.28, z: 0.042 - System.Math.Sin(a) * width * 0.28))
+                .Select(c => new Math.Vec3(c.x, Lid(c.z) + h, glassZ + c.z)).ToArray()).ToList());
             foreach (int s in new[] { -1, 1 })
             {
                 double x = s * (half + 0.006);

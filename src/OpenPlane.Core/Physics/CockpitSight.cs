@@ -54,6 +54,7 @@ namespace OpenPlane.Core.Physics
         {
             if (d.Cockpit == null || d.Cockpit.OwnView == false || meshes == null || meshes.Count == 0) return null;
             var eye = Vec3.FromArray(d.Cockpit.EyeOrDefault());
+            var rear = d.Cockpit.RearEye() is { } r ? Vec3.FromArray(r) : (Vec3?)null; double further = rear is Vec3 back ? eye.Z - back.Z : 0;
             var near = new List<Tri>(); var ahead = new List<Tri>();
             for (int k = 0; k < meshes.Count; k++)
             {
@@ -66,7 +67,7 @@ namespace OpenPlane.Core.Physics
                     double x0 = v[t[i] * 3], x1 = v[t[i + 1] * 3], x2 = v[t[i + 2] * 3], z0 = v[t[i] * 3 + 2], z1 = v[t[i + 1] * 3 + 2], z2 = v[t[i + 2] * 3 + 2];
                     double lx = System.Math.Min(x0, System.Math.Min(x1, x2)) - eye.X, hx = System.Math.Max(x0, System.Math.Max(x1, x2)) - eye.X;
                     double lz = System.Math.Min(z0, System.Math.Min(z1, z2)) - eye.Z, hz = System.Math.Max(z0, System.Math.Max(z1, z2)) - eye.Z;
-                    bool close = lx < 1.5 && hx > -1.5 && lz < 2 && hz > -1.5;
+                    bool close = lx < 1.5 && hx > -1.5 && lz < 2 && hz > -1.5 - further;
                     // (Straight ahead only a narrow strip counts, however far it goes.)
                     bool front = hz > 0 && lx < 1.2 && hx > -1.2;
                     if (!close && !front) continue;
@@ -80,8 +81,7 @@ namespace OpenPlane.Core.Physics
             }
 
             // The skin inside an open cockpit is cut away.
-            bool Cut(Tri t, Vec3 at) => opening != null && meshes[t.Of].Role == null && at.X > opening.X0 && at.X < opening.X1 && at.Z > opening.Z0 && at.Z < opening.Z1
-                                        && at.Y > opening.Floor && at.Y < opening.Top;
+            bool Cut(Tri t, Vec3 at) => opening != null && meshes[t.Of].Role == null && opening.Holds(at.X, at.Y, at.Z);
             int First(List<Tri> among, Vec3 dir, double from, double to, bool glass, Vec3? seat = null)
             {
                 var origin = seat ?? eye;
@@ -144,6 +144,8 @@ namespace OpenPlane.Core.Physics
                 var at = Vec3.FromArray(n.Position);
                 // A pilot who sits to one side has a copilot on the other: what is in front of that seat is read from there.
                 var seat = System.Math.Abs(eye.X) > 0.18 && System.Math.Abs(at.X + eye.X) < System.Math.Abs(at.X - eye.X) - 0.02 ? new Vec3(-eye.X, eye.Y, eye.Z) : eye;
+                // And one who sits behind has a panel of their own, behind the front seat.
+                if (rear is Vec3 second && at.Z < eye.Z - 0.35) seat = second;
                 var to = at - seat; double far = to.Length;
                 var one = new SeenInstrument { Id = n.Id, Name = n.Name, DistanceM = far, AcrossDeg = far > 1e-6 ? 2 * System.Math.Atan(n.Size / 2 / far) * 180 / System.Math.PI : 180 };
                 s.Instruments.Add(one);

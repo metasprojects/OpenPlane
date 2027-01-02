@@ -88,6 +88,11 @@ export function gear(analysis) {
   };
 }
 
+export function tank(analysis, wing = false) {
+  const L = layout(analysis), f = analysis?.flight, y = round(L.cgY || 0);
+  return { id: newId('tank'), name: wing ? 'Wing tank' : 'Fuel tank', position: [wing ? round(Math.max(0.8, (f?.span_m || 8) * 0.18)) : 0, y, round(L.cgZ)], mirror: wing, kg: 500, form: wing ? 'flat' : 'block' };
+}
+
 export function hardpoint(analysis) {
   const L = layout(analysis);
   return {

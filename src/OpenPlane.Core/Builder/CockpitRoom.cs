@@ -46,6 +46,7 @@ namespace OpenPlane.Core.Builder
         {
             bool Glass(ShapeSpec x) => x.Material == ShapeSpec.Glass || s.Materials.Any(m => m.Id == x.MaterialId && m.Kind == MaterialDef.Glass);
             var glass = new PlaneSpec { Name = s.Name, Materials = s.Materials, Paint = s.Paint, Shapes = s.Shapes.Where(x => x != null && !x.Interior && Glass(x)).ToList() };
+            double back = -0.8 - (s.Cockpit?.RearSeat?.Within().BehindM ?? 0);
             void Take(IEnumerable<MeshData> meshes, List<List<(Vec3, Vec3, Vec3)>> into)
             {
                 foreach (var m in meshes)
@@ -55,7 +56,7 @@ namespace OpenPlane.Core.Builder
                     {
                         Vec3 V(int k) { int j = m.Triangles[i + k] * 3; return new Vec3(m.Vertices[j] - eye[0], m.Vertices[j + 1] - eye[1], m.Vertices[j + 2] - eye[2]); }
                         var (a, b, c) = (V(0), V(1), V(2));
-                        if (System.Math.Max(a.Z, System.Math.Max(b.Z, c.Z)) < -0.8 || System.Math.Min(a.Z, System.Math.Min(b.Z, c.Z)) > 1.1) continue;
+                        if (System.Math.Max(a.Z, System.Math.Max(b.Z, c.Z)) < back || System.Math.Min(a.Z, System.Math.Min(b.Z, c.Z)) > 1.1) continue;
                         near.Add((a, b, c));
                     }
                     if (near.Count > 0) into.Add(near);

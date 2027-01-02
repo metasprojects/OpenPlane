@@ -46,7 +46,7 @@ namespace OpenPlane.Core.Tests
             Assert.InRange(y.GameMarginPercent - x.GameMarginPercent, -1, 1);
             // A surface across the hinge is two lengths of itself, with the same controls.
             var both = b.Design.Wings.Where(w => w.Name == b.Design.Wings[0].Name).ToList();
-            Assert.Equal(a.Design.Wings[0].Surfaces.SelectMany(s => s.Inputs).Select(i => i.Axis).Distinct().OrderBy(s => s), both.SelectMany(w => w.Surfaces).SelectMany(s => s.Inputs).Select(i => i.Axis).Distinct().OrderBy(s => s));
+            Assert.Equal(a.Design.Wings.Where(w => w.Name == a.Design.Wings[0].Name).SelectMany(w => w.Surfaces).SelectMany(s => s.Inputs).Select(i => i.Axis).Distinct().OrderBy(s => s), both.SelectMany(w => w.Surfaces).SelectMany(s => s.Inputs).Select(i => i.Axis).Distinct().OrderBy(s => s));
         }
 
         [Fact]

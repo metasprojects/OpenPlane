@@ -169,12 +169,15 @@ namespace OpenPlane.Mod
             }
         }
 
-        /// <summary>Makes a lever move with the plane's controls (throttle, gear or stick).</summary>
-        internal static void AddLeverMotion(Transform root, string reads)
+        /// <summary>Makes a lever move with the plane's controls (throttle, gear or stick) or with what it switches; the pilot can work those and the gear lever.</summary>
+        internal static void AddLeverMotion(Transform root, string reads, float size)
         {
-            if (reads != "throttle" && reads != "gear" && reads != "stick") return;
+            if (Array.IndexOf(OpenPlane.Core.Design.InstrumentDef.LeverMotions, reads) < 0) return;
             var d = root.gameObject.AddComponent<LeverDriver>();
             d.Reads = reads;
+            if (reads == "throttle" || reads == "stick") return;
+            var c = root.gameObject.AddComponent<CockpitControl>();
+            c.Works = reads; c.Reach = size * 0.8f; c.Size = Mathf.Max(0.012f, size * 0.4f);
         }
     }
 
@@ -301,7 +304,7 @@ namespace OpenPlane.Mod
         public string Reads = "throttle";
         private Aircraft? _aircraft;
         private Quaternion _rest;
-        private float _gear;
+        private float _gear, _on = -1;
 
         private void Start() { _aircraft = LivePlane.Of(this); _rest = transform.localRotation; }
 
@@ -321,6 +324,11 @@ namespace OpenPlane.Mod
                     case "gear":
                         _gear = Mathf.MoveTowards(_gear, a.gearDeployed ? 1f : 0f, Time.deltaTime * 2f);
                         turn = Quaternion.Euler(Mathf.Lerp(-30f, 30f, _gear), 0, 0);   // up with the gear up, down with it down
+                        break;
+                    case "engine": case "radar": case "lights": case "assist": case "guns":
+                        float want = CockpitControl.On(a, Reads) ? 1f : 0f;
+                        _on = _on < 0 ? want : Mathf.MoveTowards(_on, want, Time.deltaTime * 9f);
+                        turn = Quaternion.Euler(Mathf.Lerp(25f, -25f, _on), 0, 0);   // on forward (up on a panel), off back
                         break;
                     default:
                         turn = Quaternion.Euler(Mathf.Clamp(a.controlInputs.pitch, -1f, 1f) * 14f, -Mathf.Clamp(a.controlInputs.roll, -1f, 1f) * 14f, 0);
